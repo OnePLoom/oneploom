@@ -1,0 +1,65 @@
+"""확인한 DB에서 현재 연결을 읽는다. 생성, 이전과 승인한 변경의 적용은 별도 처리다."""
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+
+from .connection import parse_settings
+from .project import Problem, windows_path
+
+
+@dataclass
+class SavedSettings:
+    """같은 DB 조회에서 읽은 변경 번호와 운영 값. 실행 허가나 현재 WIKI 접근 가능성은 아니다."""
+
+    revision: int
+    values: dict
+
+
+def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
+    """storage.transaction 안에서 대상과 값을 대조한다. 빈 설정으로 보충하거나 DB를 고치지 않는다."""
+    if not db.in_transaction:
+        raise Problem("state_transaction_required", "연결 조회는 확인한 DB 트랜잭션 안에서 실행해야 합니다.")
+    if (not isinstance(project_id, str) or not project_id.strip()
+            or any(ord(c) < 32 for c in project_id) or not isinstance(root, Path)):
+        raise Problem("invalid_state_request", "조회할 프로젝트 식별자와 경로를 확인해 주세요.", 2)
+    rows = db.execute(
+        "SELECT singleton, project_id, project_root, revision, wiki_path, codex_path, "
+        "launch_args, launch_context FROM current_connection"
+    ).fetchmany(2)
+    if not rows:
+        raise Problem("connection_state_missing", "상태 DB에 현재 연결 기록이 없습니다. 최초 연결 준비 또는 복구 상태를 확인해 주세요.", 3)
+    if len(rows) != 1:
+        raise Problem("invalid_connection_state", "상태 DB의 현재 연결이 하나로 정해져 있지 않습니다. 기존 기록을 보존해 주세요.")
+    singleton, stored_id, stored_root, revision, wiki, codex, args, context = rows[0]
+    if (type(singleton) is not int or singleton != 1 or type(revision) is not int
+            or not 0 <= revision < 2**63 or not isinstance(stored_id, str) or not stored_id.strip()
+            or any(ord(c) < 32 for c in stored_id)):
+        raise Problem("invalid_connection_state", "현재 연결의 식별 또는 변경 번호 형식이 올바르지 않습니다.")
+    if stored_id != project_id:
+        raise Problem("state_mismatch", "상태 DB의 연결이 다른 프로젝트에 속합니다. 기존 기록을 사용하지 않습니다.")
+    try:
+        windows_path(stored_root, absolute=True)
+        windows_path(str(root), absolute=True)
+        if not root.is_dir() or not Path(stored_root).samefile(root):
+            raise ValueError("different working copy")
+    except (ValueError, OSError) as error:
+        raise Problem("state_mismatch", "상태 DB의 작업 사본과 현재 프로젝트를 대조할 수 없습니다. 경로 변경 또는 복구가 필요한지 확인해 주세요.") from error
+
+    values = {}
+    if wiki is not None:
+        values["wiki_path"] = wiki
+    if codex is not None:
+        values["codex_path"] = codex
+    if args is not None or context is not None:
+        try:
+            if not isinstance(args, str):
+                raise ValueError("launch_args must be JSON text")
+            values["launch"] = {"args": json.loads(args), "context": context}
+        except (ValueError, RecursionError) as error:
+            raise Problem("invalid_connection_state", "저장된 실행 옵션의 JSON 형식이 올바르지 않습니다.") from error
+    try:
+        parse_settings(values)
+    except Problem as error:
+        raise Problem("invalid_connection_state", "저장된 운영 연결의 형식이 올바르지 않습니다. 원본을 보존하고 확인해 주세요.") from error
+    return SavedSettings(revision, values)
