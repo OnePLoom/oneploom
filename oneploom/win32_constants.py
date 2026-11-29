@@ -1,0 +1,72 @@
+"""파일 접근에서 사용하는 Windows SDK 정의.
+
+표준 라이브러리의 stat.FILE_ATTRIBUTE_*와 IO_REPARSE_TAG_*는 사용처에서
+직접 가져온다. 이 파일은 공개 표준 라이브러리에 없는 SDK 값만 정의하며
+Windows DLL을 불러오거나 파일에 접근하지 않는다.
+
+정의의 출처:
+https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants
+https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
+https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile
+https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes
+https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class
+https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
+"""
+
+import ctypes
+
+
+# 접근 권한, 공유 모드와 Win32 열기 옵션.
+FILE_TRAVERSE = 0x00000020
+GENERIC_READ = 0x80000000
+GENERIC_WRITE = 0x40000000
+DELETE = 0x00010000
+WRITE_DAC = 0x00040000
+WRITE_OWNER = 0x00080000
+SYNCHRONIZE = 0x00100000
+FILE_SHARE_READ = 0x00000001
+FILE_SHARE_WRITE = 0x00000002
+OPEN_EXISTING = 3
+FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+FILE_TYPE_DISK = 1
+FILE_NAME_NORMALIZED = 0x0
+VOLUME_NAME_DOS = 0x0
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+# Native API의 생성 옵션과 결과. Win32의 열기 옵션과 값/의미를 혼용하지 않는다.
+OBJ_CASE_INSENSITIVE = 0x00000040
+OBJ_DONT_REPARSE = 0x00001000
+FILE_CREATE = 2
+FILE_CREATED = 2
+FILE_OPEN_REPARSE_POINT = 0x00200000
+FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020
+FILE_NON_DIRECTORY_FILE = 0x00000040
+FileRenameInformation = 10  # FILE_INFORMATION_CLASS의 SDK 열거자 이름을 유지한다.
+STATUS_SUCCESS = 0
+
+ERROR_SUCCESS = 0
+ERROR_FILE_NOT_FOUND = 2
+ERROR_PATH_NOT_FOUND = 3
+ERROR_ACCESS_DENIED = 5
+ERROR_NOT_SAME_DEVICE = 17
+ERROR_SHARING_VIOLATION = 32
+ERROR_LOCK_VIOLATION = 33
+ERROR_FILE_EXISTS = 80
+ERROR_ALREADY_EXISTS = 183
+
+MAX_UNICODE_NAME_BYTES = 0xFFFF - 2  # USHORT 최대 길이에서 UTF-16 종료 문자 2바이트를 뺀다.
+
+# 파일 상태, 접근 제어와 재분석 지점 검사.
+FILE_OPENED = 1
+FILE_SHARE_DELETE = 0x00000004
+DACL_SECURITY_INFORMATION = 0x00000004
+FSCTL_SET_REPARSE_POINT = 0x000900A4
+FSCTL_DELETE_REPARSE_POINT = 0x000900AC
+ERROR_INSUFFICIENT_BUFFER = 122
+ERROR_INVALID_NAME = 123
+
+# NTSTATUS는 Win32 오류 코드와 다른 값이다. RtlNtStatusToDosError로 변환한다.
+STATUS_ACCESS_DENIED = 0xC0000022
+STATUS_SHARING_VIOLATION = 0xC0000043
+STATUS_INVALID_PARAMETER = 0xC000000D

@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import oneploom.files as files
+from oneploom import win32_constants as win32
 from oneploom.files import file_api, protected_file
 from oneploom.project import Problem
 
@@ -222,7 +224,6 @@ with protected_file(Path(sys.argv[1])) as stream:
         self.folder.rename(self.root / "moved")
 
     def test_actual_path_mismatch_rejects_and_releases(self):
-        import oneploom.files as files
         original = files.open_existing
 
         def changed(api, path, **options):
@@ -268,15 +269,17 @@ with protected_file(Path(sys.argv[1])) as stream:
             moved.rename(self.folder)
 
     def test_open_errors_release_previously_held_parents(self):
-        for code, reason in ((2, "file_not_found"), (5, "file_access_denied"),
-                             (32, "file_busy"), (123, "file_open_failed")):
+        for code, reason in ((win32.ERROR_FILE_NOT_FOUND, "file_not_found"),
+                             (win32.ERROR_ACCESS_DENIED, "file_access_denied"),
+                             (win32.ERROR_SHARING_VIOLATION, "file_busy"),
+                             (win32.ERROR_INVALID_NAME, "file_open_failed")):
             api = Mock(wraps=file_api())
             create = api.CreateFileW._mock_wraps
 
             def fail_target(path, *args):
                 if Path(path) == self.path:
                     ctypes.set_last_error(code)
-                    return ctypes.c_void_p(-1).value
+                    return win32.INVALID_HANDLE_VALUE
                 return create(path, *args)
 
             api.CreateFileW.side_effect = fail_target
