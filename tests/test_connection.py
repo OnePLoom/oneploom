@@ -80,7 +80,7 @@ class ConnectionTests(unittest.TestCase):
     def test_internal_wiki_uses_project_base_without_local_file(self):
         before = self.snapshot()
         with contextlib.chdir(self.base):
-            result = resolve_connection(self.root, self.module)
+            result = resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(result.wiki_root, self.wiki)
         self.assertEqual(result.map_path, self.mapping)
         self.assertIsNone(result.codex_path)
@@ -94,7 +94,7 @@ class ConnectionTests(unittest.TestCase):
         self.module.wiki["path"] = None
         self.module.local = {"wiki_path": str(external)}
         before = self.snapshot()
-        result = resolve_connection(self.root, self.module)
+        result = resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(result.wiki_root, external)
         self.assertEqual(result.map_path, external / "구성/위치표.json")
         self.assertEqual(before, self.snapshot())
@@ -102,7 +102,7 @@ class ConnectionTests(unittest.TestCase):
     def test_internal_and_external_settings_are_not_silently_prioritized(self):
         self.module.local = {"wiki_path": str(self.wiki)}
         with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module)
+            resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(caught.exception.reason, "connection_conflict")
         self.assertEqual(caught.exception.code, 3)
         self.assertEqual(self.module.local, {"wiki_path": str(self.wiki)})
@@ -110,7 +110,7 @@ class ConnectionTests(unittest.TestCase):
     def test_external_wiki_missing_registration_is_not_internal_fallback(self):
         self.module.wiki["path"] = None
         with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module)
+            resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(caught.exception.reason, "wiki_not_connected")
         self.assertEqual(caught.exception.code, 3)
 
@@ -119,7 +119,7 @@ class ConnectionTests(unittest.TestCase):
         for value in [None, "", "docs", "C:docs", "\\docs", "https://SECRET_VALUE", "\\\\host\\share"]:
             self.module.local = {"wiki_path": value}
             with self.subTest(value=value), self.assertRaises(Problem) as caught:
-                resolve_connection(self.root, self.module)
+                resolve_connection(self.root, self.module, self.module.local or {})
             self.assertEqual(caught.exception.reason, "invalid_config")
             self.assertNotIn("SECRET_VALUE", str(caught.exception))
 
@@ -127,7 +127,7 @@ class ConnectionTests(unittest.TestCase):
         self.module.wiki["path"] = "missing"
         before = self.snapshot()
         with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module)
+            resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(caught.exception.reason, "wiki_not_found")
         self.assertFalse((self.root / "missing").exists())
         self.assertEqual(before, self.snapshot())
@@ -135,7 +135,7 @@ class ConnectionTests(unittest.TestCase):
     def test_file_is_not_wiki_directory(self):
         self.module.wiki["path"] = "문서 WIKI/구성/위치표.json"
         with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module)
+            resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(caught.exception.reason, "invalid_wiki")
 
     def test_internal_junction_cannot_escape_project_or_select_root(self):
@@ -143,20 +143,20 @@ class ConnectionTests(unittest.TestCase):
             self.junction(self.root / name, target)
             self.module.wiki["path"] = name
             with self.subTest(target=target), self.assertRaises(Problem) as caught:
-                resolve_connection(self.root, self.module)
+                resolve_connection(self.root, self.module, self.module.local or {})
             self.assertEqual(caught.exception.reason, "wiki_outside_project")
 
     def test_internal_junction_within_project_returns_real_location(self):
         self.junction(self.root / "alias", self.wiki)
         self.module.wiki["path"] = "alias"
-        result = resolve_connection(self.root, self.module)
+        result = resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(result.wiki_root, self.wiki)
         self.assertEqual(result.map_path, self.mapping)
 
     def test_missing_map_is_not_replaced_by_another_file(self):
         self.module.wiki["map"] = "missing.json"
         with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module)
+            resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(caught.exception.reason, "wiki_map_not_found")
         self.assertTrue(self.mapping.is_file())
         self.assertFalse((self.wiki / "missing.json").exists())
@@ -164,7 +164,7 @@ class ConnectionTests(unittest.TestCase):
     def test_directory_is_not_map_file(self):
         self.module.wiki["map"] = "구성"
         with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module)
+            resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(caught.exception.reason, "invalid_wiki_map")
 
     def test_map_junction_cannot_escape_wiki(self):
@@ -172,7 +172,7 @@ class ConnectionTests(unittest.TestCase):
         self.junction(self.wiki / "outside", self.base)
         self.module.wiki["map"] = "outside/outside.json"
         with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module)
+            resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(caught.exception.reason, "map_outside_wiki")
         self.assertEqual((self.base / "outside.json").read_text(), "unchanged")
 
@@ -181,26 +181,26 @@ class ConnectionTests(unittest.TestCase):
             with self.subTest(kind=kind), patch("oneploom.project.ctypes.WinDLL") as native:
                 native.return_value.GetDriveTypeW.return_value = kind
                 with self.assertRaises(Problem) as caught:
-                    resolve_connection(self.root, self.module)
+                    resolve_connection(self.root, self.module, self.module.local or {})
                 self.assertEqual(caught.exception.reason, "unsupported_wiki_location")
                 self.assertEqual(caught.exception.code, 5)
 
     def test_access_error_is_not_missing_folder(self):
         with patch.object(Path, "resolve", side_effect=PermissionError), self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module)
+            resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(caught.exception.reason, "wiki_access_failed")
 
     def test_map_read_error_preserves_source(self):
         before = self.snapshot()
         with patch.object(Path, "open", side_effect=PermissionError), self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module)
+            resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(caught.exception.reason, "wiki_map_access_failed")
         self.assertEqual(before, self.snapshot())
 
     def test_interrupt_during_read_is_not_reported_as_success(self):
         before = self.snapshot()
         with patch.object(Path, "open", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            resolve_connection(self.root, self.module)
+            resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(before, self.snapshot())
 
 
