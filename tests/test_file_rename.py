@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import oneploom.files as files
+from oneploom import win32_constants as win32
 from oneploom.files import file_api, file_state, protected_file, rename_file
 from oneploom.project import Problem
 
@@ -25,20 +26,22 @@ def set_junction(path, target=None):
                                     wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
                                     ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
     api.DeviceIoControl.restype = wintypes.BOOL
-    handle = api.CreateFileW(str(path), 0x40000000, 7, None, 3, 0x00200000 | 0x02000000, None)
-    if handle == ctypes.c_void_p(-1).value:
+    share = win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE | win32.FILE_SHARE_DELETE
+    flags = win32.FILE_FLAG_OPEN_REPARSE_POINT | win32.FILE_FLAG_BACKUP_SEMANTICS
+    handle = api.CreateFileW(str(path), win32.GENERIC_WRITE, share, None, win32.OPEN_EXISTING, flags, None)
+    if handle == win32.INVALID_HANDLE_VALUE:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         if target is None:
-            value = struct.pack("<IHH", 0xA0000003, 0, 0)
-            control = 0x900AC  # FSCTL_DELETE_REPARSE_POINT: 폴더 삭제가 아니라 연결 정보 해제
+            value = struct.pack("<IHH", stat.IO_REPARSE_TAG_MOUNT_POINT, 0, 0)
+            control = win32.FSCTL_DELETE_REPARSE_POINT  # 폴더 삭제가 아니라 연결 정보 해제
         else:
             substitute = ("\\??\\" + str(target)).encode("utf-16-le")
             display = str(target).encode("utf-16-le")
             paths = substitute + b"\0\0" + display + b"\0\0"
-            value = struct.pack("<IHHHHHH", 0xA0000003, 8 + len(paths), 0,
+            value = struct.pack("<IHHHHHH", stat.IO_REPARSE_TAG_MOUNT_POINT, 8 + len(paths), 0,
                                 0, len(substitute), len(substitute) + 2, len(display)) + paths
-            control = 0x900A4  # FSCTL_SET_REPARSE_POINT
+            control = win32.FSCTL_SET_REPARSE_POINT
         buffer = ctypes.create_string_buffer(value)
         returned = wintypes.DWORD()
         if not api.DeviceIoControl(handle, control, buffer, len(value), None, 0,
@@ -337,10 +340,11 @@ except OSError:
 
         def security(path):
             size = wintypes.DWORD()
-            security_api.GetFileSecurityW(str(path), 4, None, 0, ctypes.byref(size))
-            self.assertEqual(ctypes.get_last_error(), 122)
+            security_api.GetFileSecurityW(str(path), win32.DACL_SECURITY_INFORMATION, None, 0, ctypes.byref(size))
+            self.assertEqual(ctypes.get_last_error(), win32.ERROR_INSUFFICIENT_BUFFER)
             buffer = ctypes.create_string_buffer(size.value)
-            self.assertTrue(security_api.GetFileSecurityW(str(path), 4, buffer, len(buffer), ctypes.byref(size)))
+            self.assertTrue(security_api.GetFileSecurityW(str(path), win32.DACL_SECURITY_INFORMATION,
+                                                        buffer, len(buffer), ctypes.byref(size)))
             return buffer.raw[:size.value]
 
         result = subprocess.run(["icacls.exe", str(self.path), "/inheritance:d"], capture_output=True)
