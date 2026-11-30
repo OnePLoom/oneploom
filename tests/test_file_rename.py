@@ -12,10 +12,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import oneploom.files as files
-from oneploom import win32_constants as win32
-from oneploom.files import file_api, file_state, protected_file, rename_file
-from oneploom.project import Problem
+import oneploom.platforms.windows.files as files
+from oneploom.platforms.windows import constants as win32
+from oneploom.platforms.windows.files import file_api, file_state, protected_file, rename_file
+from oneploom.errors import Problem
 
 
 def set_junction(path, target=None):
@@ -239,7 +239,7 @@ class RenameTests(unittest.TestCase):
             return rename(*args)
 
         with protected_file(self.path, rename=True) as stream:
-            with patch("oneploom.files.rename_handle", side_effect=race), self.assertRaises(Problem) as caught:
+            with patch("oneploom.platforms.windows.files.rename_handle", side_effect=race), self.assertRaises(Problem) as caught:
                 rename_file(stream, destination, expected=file_state(stream))
             self.assertEqual(caught.exception.reason, "file_destination_exists")
         self.assertEqual(self.path.read_bytes(), self.original)
@@ -257,7 +257,7 @@ class RenameTests(unittest.TestCase):
 
         with protected_file(self.path, rename=True) as stream:
             state = file_state(stream)
-            with patch("oneploom.files.rename_handle", side_effect=race):
+            with patch("oneploom.platforms.windows.files.rename_handle", side_effect=race):
                 rename_file(stream, destination, expected=state)
             self.path.write_bytes(b"new independent file")
             self.assertEqual(file_state(stream), state)
@@ -287,7 +287,7 @@ class RenameTests(unittest.TestCase):
 
         with protected_file(self.path, rename=True) as stream:
             state = file_state(stream)
-            with patch("oneploom.files.rename_handle", side_effect=race):
+            with patch("oneploom.platforms.windows.files.rename_handle", side_effect=race):
                 rename_file(stream, destination, expected=state)
         self.assertFalse(self.path.exists())
         with protected_file(destination) as stream:
@@ -295,7 +295,7 @@ class RenameTests(unittest.TestCase):
             self.assertEqual(stream.read(), self.original)
 
     def test_empty_parent_is_protected_without_child_file_handle(self):
-        from oneploom.files import protected_parents
+        from oneploom.platforms.windows.files import protected_parents
         folder = self.root / "empty"
         folder.mkdir()
         source = "import os,sys; os.rename(sys.argv[1],sys.argv[2])"
@@ -325,7 +325,7 @@ except OSError:
             return rename(*args)
 
         with protected_file(self.path, rename=True) as stream:
-            with patch("oneploom.files.rename_handle", side_effect=attempt):
+            with patch("oneploom.platforms.windows.files.rename_handle", side_effect=attempt):
                 rename_file(stream, destination, expected=file_state(stream))
         folder.rename(self.root / "released")
 
@@ -377,7 +377,7 @@ except OSError:
                              (32, "file_busy"), (17, "unsupported_file_location"),
                              (87, "file_rename_failed")):
             with protected_file(self.path, rename=True) as stream:
-                with self.subTest(code=code), patch("oneploom.files.rename_handle", return_value=code):
+                with self.subTest(code=code), patch("oneploom.platforms.windows.files.rename_handle", return_value=code):
                     with self.assertRaises(Problem) as caught:
                         rename_file(stream, destination, expected=file_state(stream))
                 self.assertEqual(caught.exception.reason, reason)
@@ -396,7 +396,7 @@ except OSError:
             return check(api, handle, path, **options)
 
         with protected_file(self.path, rename=True) as stream:
-            with patch("oneploom.files.check_handle", side_effect=failed), self.assertRaises(Problem) as caught:
+            with patch("oneploom.platforms.windows.files.check_handle", side_effect=failed), self.assertRaises(Problem) as caught:
                 rename_file(stream, destination, expected=file_state(stream))
             self.assertEqual(caught.exception.reason, "file_information_failed")
         self.assertFalse(self.path.exists())
@@ -426,7 +426,7 @@ set_junction(Path(sys.argv[1]), Path(sys.argv[2]))
 
         try:
             with protected_file(self.path, rename=True) as stream:
-                with patch("oneploom.files.rename_handle", side_effect=redirect):
+                with patch("oneploom.platforms.windows.files.rename_handle", side_effect=redirect):
                     with self.assertRaises(Problem) as caught:
                         rename_file(stream, destination, expected=file_state(stream))
                 self.assertEqual(caught.exception.reason, "file_rename_failed")
@@ -448,7 +448,7 @@ set_junction(Path(sys.argv[1]), Path(sys.argv[2]))
 
         with protected_file(self.path, rename=True) as stream:
             api.CloseHandle.side_effect = fail_after_close
-            with patch("oneploom.files.file_api", return_value=api), self.assertRaises(Problem) as caught:
+            with patch("oneploom.platforms.windows.files.file_api", return_value=api), self.assertRaises(Problem) as caught:
                 rename_file(stream, destination, expected=file_state(stream))
             self.assertEqual(caught.exception.reason, "file_close_failed")
         self.assertFalse(self.path.exists())
@@ -466,7 +466,7 @@ set_junction(Path(sys.argv[1]), Path(sys.argv[2]))
                 raise KeyboardInterrupt()
 
             with protected_file(self.path, rename=True) as stream:
-                with patch("oneploom.files.rename_handle", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+                with patch("oneploom.platforms.windows.files.rename_handle", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
                     rename_file(stream, destination, expected=file_state(stream))
             current = destination if after else self.path
             self.assertEqual(current.read_bytes(), self.original)
@@ -478,7 +478,7 @@ set_junction(Path(sys.argv[1]), Path(sys.argv[2]))
         source = """
 import os,sys
 from pathlib import Path
-from oneploom.files import protected_file, file_state, rename_file
+from oneploom.platforms.windows.files import protected_file, file_state, rename_file
 with protected_file(Path(sys.argv[1]), rename=True) as stream:
     state = file_state(stream)
     if sys.argv[3] == 'after':

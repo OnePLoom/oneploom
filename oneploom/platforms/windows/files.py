@@ -9,8 +9,9 @@ import os
 from pathlib import Path
 import stat
 
-from . import win32_constants as win32
-from .project import Problem, check_local_path, windows_path
+from . import constants as win32
+from ...errors import Problem
+from .paths import check_local_path, windows_path
 
 
 READ_BUFFER_SIZE = 128 * 1024  # 내부 읽기 버퍼이며 파일 크기 제한이 아니다.

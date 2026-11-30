@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.cli import main, parse_args
-from oneploom.project import Problem, choose_project
+from oneploom.errors import Problem
+from oneploom.project import choose_project
 
 
 class Terminal(io.StringIO):

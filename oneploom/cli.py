@@ -6,9 +6,10 @@ import os
 from pathlib import Path
 import sys
 
-from .project import Problem, choose_project, find_module, read_catalog, resolve_project
+from .errors import Problem
+from .project import choose_project, find_module, read_catalog, resolve_project
 from .connection import resolve_connection
-from .windows import catalog_path
+from .platforms.windows.paths import catalog_path
 
 
 class Parser(argparse.ArgumentParser):

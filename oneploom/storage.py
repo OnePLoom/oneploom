@@ -6,9 +6,10 @@ from pathlib import Path
 import stat
 import sys
 
-from .project import Problem, check_local_path, windows_path
-from . import files
-from . import win32_constants as win32
+from .errors import Problem
+from .platforms.windows.paths import check_local_path, windows_path
+from .platforms.windows import files
+from .platforms.windows import constants as win32
 from .plan_store import TaskPlan, prepare_task
 
 

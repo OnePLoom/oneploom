@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 
 from .connection import parse_settings
-from .project import Problem, windows_path
+from .errors import Problem
+from .platforms.windows.paths import windows_path
 
 
 @dataclass

@@ -4,7 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from .project import Module, Problem, check_local_path, windows_path
+from .errors import Problem
+from .platforms.windows.paths import check_local_path, windows_path
+from .project import Module
 
 
 @dataclass

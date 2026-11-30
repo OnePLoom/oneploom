@@ -11,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.connection import execution_settings, resolve_connection
-from oneploom.project import Module, Problem
+from oneploom.errors import Problem
+from oneploom.project import Module
 
 
 class ExecutionSettingsTests(unittest.TestCase):
@@ -178,7 +179,7 @@ class ConnectionTests(unittest.TestCase):
 
     def test_network_or_unknown_drive_is_unsupported(self):
         for kind in (0, 1, 4):
-            with self.subTest(kind=kind), patch("oneploom.project.ctypes.WinDLL") as native:
+            with self.subTest(kind=kind), patch("oneploom.platforms.windows.paths.ctypes.WinDLL") as native:
                 native.return_value.GetDriveTypeW.return_value = kind
                 with self.assertRaises(Problem) as caught:
                     resolve_connection(self.root, self.module, self.module.local or {})

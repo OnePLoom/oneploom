@@ -136,6 +136,22 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 
 이 절은 이 저장소의 개발 운영 기준이다. 배포 제품이 제공할 원격 연계 기능의 범위와 구현 상태는 개발 WIKI의 해당 설계가 소유한다.
 
+## 코드 구성
+
+제품 코드는 `oneploom/` 패키지에 두고 실제 책임이 생긴 부분을 하위 패키지로 묶는다. 파일 이동 때는 import, 테스트의 오류 주입 위치와 별도 프로세스의 호출도 함께 바꾼다. 폴더만 나누고 기존의 불필요한 의존을 남기지 않는다.
+
+| 위치 | 책임 |
+| --- | --- |
+| [cli.py](oneploom/cli.py) | 명령 해석과 사용자 입출력 |
+| [project.py](oneploom/project.py), [connection.py](oneploom/connection.py) | 프로젝트 발견, 설정과 WIKI 연결 확인 |
+| [errors.py](oneploom/errors.py) | 설명과 종료 상태로 전달할 공통 `Problem` 오류 |
+| [platforms/windows/paths.py](oneploom/platforms/windows/paths.py) | Windows 경로 형식, 로컬 드라이브와 사용자 데이터 위치 확인 |
+| [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일 보호와 생성, 이름 변경 |
+| [platforms/windows/constants.py](oneploom/platforms/windows/constants.py) | 경로/파일 API에서 사용하는 표준 라이브러리에 없는 Windows SDK 정의 |
+| [storage.py](oneploom/storage.py), [plan_store.py](oneploom/plan_store.py), [connection_store.py](oneploom/connection_store.py) | DB 수명, 작업/계획/확인과 연결 값의 저장/조회 |
+
+공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. SQL은 현재 저장 모듈 옆의 제품 정의를 사용한다. 배포 패키지의 포함 여부는 별도 배포 검사에서 확인한다.
+
 ## 검사와 문서
 
 Windows에서 저장소 루트를 작업 폴더로 두고 다음 검사를 실행한다. Python 표준 라이브러리만 사용하며 Git과 Windows PowerShell이 필요하다.
@@ -144,7 +160,7 @@ Windows에서 저장소 루트를 작업 폴더로 두고 다음 검사를 실�
 py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 ```
 
-`tests/test_cli.py`는 입력과 선택, `tests/test_project.py`는 경로/설정과 실제 Git 경계, `tests/test_windows.py`는 사용자 폴더 조회, `tests/test_process.py`는 실제 Python/PowerShell 프로세스와 파일 접근 실패를 확인한다. 합성 Git 작업 사본은 임시 폴더에서 만들고 검사 후 정리한다. 기존 프로젝트와 사용자 설정을 수정하지 않는다. Windows 이외의 OS에서 건너뛴 검사를 통과로 세지 않는다.
+`tests/test_cli.py`는 입력과 선택, `tests/test_project.py`는 프로젝트 경로/설정과 실제 Git 경계, `tests/test_windows.py`는 Windows 경로 형식과 사용자 폴더 조회, `tests/test_process.py`는 실제 Python/PowerShell 프로세스와 파일 접근 실패를 확인한다. 합성 Git 작업 사본은 임시 폴더에서 만들고 검사 후 정리한다. 기존 프로젝트와 사용자 설정을 수정하지 않는다. Windows 이외의 OS에서 건너뛴 검사를 통과로 세지 않는다.
 
 `tests/test_connection.py`는 등록된 WIKI와 위치표의 경계/읽기 확인을, `tests/test_storage.py`는 기존 SQLite 파일의 조회/쓰기와 트랜잭션 실패 처리를 확인한다. 저장 검사는 작은 합성 관계로 파일 DB를 만들며 전체 제품 DDL의 검증은 아니다. 별도 시험 자식 프로세스의 비정상 종료와 실제 journal 복구를 확인하고, 설정 부재나 저장/취소/종료 오류의 일부는 주입 검사로 구분한다. 시험 자식의 정지 감지 시간은 제품 명령의 시간 제한으로 사용하지 않는다.
 

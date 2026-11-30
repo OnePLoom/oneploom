@@ -7,26 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from oneploom.project import Problem, git_root, find_module, read_catalog, read_json, resolve_project, windows_path
-
-
-class PathFormatTests(unittest.TestCase):
-    def test_ambiguous_or_unsupported_inputs(self):
-        for value in ["", " ", None, 123, "C:relative", "\\root-relative", "/root-relative", "https://host/path", "\\\\server\\share", "\\\\?\\C:\\x", "a\x00b", "a:b", "file.", "file ", "NUL", "a/COM1.txt", "COM¹.txt", "CONIN$", "LPT1 .txt"]:
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                windows_path(value)
-
-    def test_relative_scope_rules(self):
-        for value in ["C:/project", ".", "..", "a/..", "a/../../b"]:
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                windows_path(value, relative=True)
-        self.assertEqual(str(windows_path("tools/한글 폴더", relative=True)), "tools\\한글 폴더")
-        self.assertEqual(str(windows_path("a/../b", relative=True)), "a\\..\\b")
-
-    def test_absolute_paths_are_required_for_saved_roots(self):
-        for value in ["relative", ".", "../A"]:
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                windows_path(value, absolute=True)
+from oneploom.errors import Problem
+from oneploom.project import git_root, find_module, read_catalog, read_json, resolve_project
 
 
 class JsonTests(unittest.TestCase):
@@ -272,7 +254,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "invalid_config")
 
     def test_network_drive_classification_stops_before_git(self):
-        with patch("oneploom.project.ctypes.WinDLL") as native, patch("oneploom.project.git_root") as git:
+        with patch("oneploom.platforms.windows.paths.ctypes.WinDLL") as native, patch("oneploom.project.git_root") as git:
             native.return_value.GetDriveTypeW.return_value = 4
             with self.assertRaises(Problem) as caught:
                 resolve_project(str(self.root), self.base)

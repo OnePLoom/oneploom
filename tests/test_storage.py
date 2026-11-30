@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from oneploom.project import Problem
+from oneploom.errors import Problem
 from oneploom.storage import transaction
 
 
@@ -288,7 +288,7 @@ class StorageTests(unittest.TestCase):
         script = """
 import sys
 from pathlib import Path
-from oneploom.project import Problem
+from oneploom.errors import Problem
 from oneploom.storage import transaction
 try:
     with transaction(Path(sys.argv[1]), db_id='test-db', schema_version=1, write=True):
