@@ -25,7 +25,7 @@ class PlanDecisionTests(unittest.TestCase):
         self.schema = (Path(__file__).resolve().parents[1] / "oneploom/plan_decisions.sql").read_text(encoding="utf-8")
         with closing(sqlite3.connect(self.path, autocommit=True)) as db:
             db.execute("PRAGMA foreign_keys=ON")
-            # 공통 생성기는 아직 없다. 필요한 부모 관계만 fixture이고 확인 이력은 제품 DDL이다.
+            # 확인 이력만 고립해 검사하는 부모 fixture다. 전체 결합은 test_task_plan이 검사한다.
             db.executescript("""
                 CREATE TABLE metadata(singleton INTEGER PRIMARY KEY, db_id TEXT, schema_version INTEGER);
                 INSERT INTO metadata VALUES(1, 'decision-test', 1);

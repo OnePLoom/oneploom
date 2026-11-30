@@ -9,6 +9,80 @@ from .project import Problem
 
 
 @dataclass(frozen=True)
+class TaskPlan:
+    """첫 작업과 변경 계획의 입력. 단위 구성과 공개, 확인은 별도 단계다."""
+
+    task_id: str
+    plan_id: str
+    target: dict
+    request: dict
+    reason: str
+    context: dict
+    details: dict
+
+    def records(self):
+        """쓰기 전에 값을 검증하고 비교 가능한 JSON으로 고정한다."""
+        if not all(_identifier(v) for v in (self.task_id, self.plan_id)) or not _text(self.reason):
+            raise Problem("invalid_task_request", "작업/계획 식별자와 계획 이유를 확인해 주세요.", 2)
+        return (self.task_id, _json_object(self.target), _json_object(self.request),
+                self.plan_id, self.reason, _json_object(self.context), _json_object(self.details))
+
+
+def _json_object(value):
+    try:
+        if type(value) is not dict:
+            raise ValueError
+        # 먼저 직렬화해 순환 참조, 과도한 깊이와 비유한 수를 거부한다.
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+        encoded.encode("utf-8")
+        pending = [value]
+        while pending:
+            item = pending.pop()
+            if type(item) is dict:
+                if any(type(key) is not str for key in item):
+                    raise ValueError
+                pending.extend(item.values())
+            elif type(item) is list:
+                pending.extend(item)
+            elif item is not None and type(item) not in (str, int, float, bool):
+                raise ValueError
+        return encoded
+    except (TypeError, ValueError, UnicodeError, RecursionError) as error:
+        raise Problem("invalid_task_request", "작업과 계획 상세에는 UTF-8 JSON 객체가 필요합니다. 값과 키 형식을 확인해 주세요.", 2) from error
+
+
+def prepare_task(db, task: TaskPlan):
+    """같은 트랜잭션에서 첫 작업과 계획을 저장한다. 재전달은 원본만 대조한다.
+
+    현재 계획으로 공개하기 전의 초안이다. 후속 준비가 단위와 변경, 검사 의무를
+    채운 뒤 현재 참조를 연결해야 한다. 이 반환은 사용자 확인이나 적용 허가가 아니다.
+    """
+    if not db.in_transaction:
+        raise Problem("state_transaction_required", "작업 준비는 DB의 쓰기 트랜잭션 안에서 실행해야 합니다.")
+    if not isinstance(task, TaskPlan):
+        raise Problem("invalid_task_request", "첫 작업과 계획 입력을 확인해 주세요.", 2)
+    task_id, target, request, plan_id, reason, context, details = task.records()
+    saved_task = db.execute("SELECT target_json, request_json FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    saved_plan = db.execute(
+        "SELECT task_id, kind, previous_id, reason, context_json, details_json FROM plans WHERE id = ?",
+        (plan_id,),
+    ).fetchone()
+    expected_plan = (task_id, "change", None, reason, context, details)
+    if saved_task is not None or saved_plan is not None:
+        if saved_task != (target, request) or saved_plan != expected_plan:
+            raise Problem("task_conflict", "같은 식별자의 작업이나 첫 계획이 다르거나 일부만 있습니다. 기존 기록을 보존합니다.")
+        return plan_id
+    created_at = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    db.execute("INSERT INTO tasks(id, target_json, request_json, created_at) VALUES(?, ?, ?, ?)",
+               (task_id, target, request, created_at))
+    db.execute(
+        "INSERT INTO plans(id, task_id, kind, reason, context_json, details_json, created_at) "
+        "VALUES(?, ?, 'change', ?, ?, ?, ?)", (plan_id, task_id, reason, context, details, created_at),
+    )
+    return plan_id
+
+
+@dataclass(frozen=True)
 class DecisionRequest:
     """새 기록 ID와 준비 때 확인한 작업/계획/직전 결정. ID 자체는 허가 증명이 아니다."""
 

@@ -28,7 +28,7 @@ class DatabaseCreationTests(unittest.TestCase):
         self.path = self.root / "새 기록 # 10%.db"
 
     def initialize(self, db):
-        # 초기 스키마/작업 생성기는 아직 없다. 파일과 트랜잭션을 대조하는 작은 fixture다.
+        # 파일과 트랜잭션에 집중하는 작은 fixture다. 제품 초기화는 test_database_initialization이 검사한다.
         db.execute("CREATE TABLE metadata(singleton INTEGER PRIMARY KEY, schema_version INTEGER, db_id TEXT)")
         db.execute("INSERT INTO metadata VALUES(1, 1, 'creation-test')")
         db.execute("CREATE TABLE initial_record(id TEXT PRIMARY KEY)")
