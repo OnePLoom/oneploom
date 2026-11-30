@@ -9,7 +9,8 @@ import sqlite3
 import tempfile
 import unittest
 
-from oneploom.plan_store import DecisionRequest, prepare_task, save_decisions
+from oneploom.plans.models import DecisionRequest
+from oneploom.plans.store import prepare_task, save_decisions
 from oneploom.errors import Problem
 from oneploom.storage import SCHEMA_VERSION, initialize_database, transaction
 from tests.test_database_initialization import task_plan

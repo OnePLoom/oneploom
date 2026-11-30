@@ -10,7 +10,8 @@ import sys
 import tempfile
 import unittest
 
-from oneploom.plan_store import DecisionRequest, save_decisions
+from oneploom.plans.models import DecisionRequest
+from oneploom.plans.store import save_decisions
 from oneploom.errors import Problem
 from oneploom.storage import transaction
 
@@ -22,10 +23,10 @@ class PlanDecisionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.path = self.root / "승인 # 10%.db"
-        self.schema = (Path(__file__).resolve().parents[1] / "oneploom/plan_decisions.sql").read_text(encoding="utf-8")
+        self.schema = (Path(__file__).resolve().parents[2] / "oneploom/plan_decisions.sql").read_text(encoding="utf-8")
         with closing(sqlite3.connect(self.path, autocommit=True)) as db:
             db.execute("PRAGMA foreign_keys=ON")
-            # 확인 이력만 고립해 검사하는 부모 fixture다. 전체 결합은 test_task_plan이 검사한다.
+            # 확인 이력만 고립해 검사하는 부모 fixture다. 전체 결합은 test_task이 검사한다.
             db.executescript("""
                 CREATE TABLE metadata(singleton INTEGER PRIMARY KEY, db_id TEXT, schema_version INTEGER);
                 INSERT INTO metadata VALUES(1, 'decision-test', 1);
@@ -163,7 +164,8 @@ class PlanDecisionTests(unittest.TestCase):
         source = """
 import os, sys
 from pathlib import Path
-from oneploom.plan_store import DecisionRequest, save_decisions
+from oneploom.plans.models import DecisionRequest
+from oneploom.plans.store import save_decisions
 from oneploom.storage import transaction
 with transaction(Path(sys.argv[1]), db_id='decision-test', schema_version=1, write=True) as db:
     save_decisions(db, [DecisionRequest('decision-a','task-a','plan-a'),
@@ -175,7 +177,7 @@ os._exit(24)
         for when, code, count in (("before", 23, 0), ("after", 24, 2)):
             with self.subTest(when=when):
                 result = subprocess.run([sys.executable, "-B", "-c", source, str(self.path), when],
-                                        cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=30)
+                                        cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, code, result.stderr.decode(errors="replace"))
                 # 소유가 확인된 시험 DB다. 제품의 자동 복구 허가를 증명하는 검사는 아니다.
                 with self.tx(write=True) as db:
@@ -187,7 +189,8 @@ os._exit(24)
         source = """
 import sys
 from pathlib import Path
-from oneploom.plan_store import DecisionRequest, save_decisions
+from oneploom.plans.models import DecisionRequest
+from oneploom.plans.store import save_decisions
 from oneploom.errors import Problem
 from oneploom.storage import transaction
 try:
@@ -202,7 +205,7 @@ except Problem as e:
             save_decisions(db, [self.first], operation="wiki.connect", decision="approved",
                            scope_hash="a" * 64, evidence={"channel": "terminal", "response": "y"})
             result = subprocess.run([sys.executable, "-B", "-c", source, str(self.path)],
-                                    cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=30)
+                                    cwd=Path(__file__).resolve().parents[2], capture_output=True, timeout=30)
             self.assertEqual(result.returncode, 3)
             self.assertEqual(result.stdout.strip(), b"state_busy")
         with self.assertRaises(Problem) as caught:

@@ -10,7 +10,8 @@ from .errors import Problem
 from .platforms.windows.paths import check_local_path, windows_path
 from .platforms.windows import files
 from .platforms.windows import constants as win32
-from .plan_store import TaskPlan, prepare_task
+from .plans.models import TaskPlan
+from .plans.store import prepare_task, task_record
 
 
 SCHEMA_VERSION = 1
@@ -100,7 +101,7 @@ def initialize_database(path: Path, *, db_id: str, task: TaskPlan) -> None:
     _check_request(db_id, SCHEMA_VERSION, True)
     if not isinstance(task, TaskPlan):
         raise Problem("invalid_task_request", "첫 작업과 계획 입력을 확인해 주세요.", 2)
-    expected = task.records()
+    expected = task_record(task)
     try:
         schema = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
                            for name in ("schema.sql", "connection.sql", "plan_decisions.sql"))

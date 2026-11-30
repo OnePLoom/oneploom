@@ -148,9 +148,12 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [platforms/windows/paths.py](oneploom/platforms/windows/paths.py) | Windows 경로 형식, 로컬 드라이브와 사용자 데이터 위치 확인 |
 | [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일 보호와 생성, 이름 변경 |
 | [platforms/windows/constants.py](oneploom/platforms/windows/constants.py) | 경로/파일 API에서 사용하는 표준 라이브러리에 없는 Windows SDK 정의 |
-| [storage.py](oneploom/storage.py), [plan_store.py](oneploom/plan_store.py), [connection_store.py](oneploom/connection_store.py) | DB 수명, 작업/계획/확인과 연결 값의 저장/조회 |
+| [plans/models.py](oneploom/plans/models.py) | 작업, 계획, 확인 입력 자료형과 의미별 고정 값 |
+| [plans/validation.py](oneploom/plans/validation.py) | 입력 형식, 고정 값, 선행 관계와 검사 의무의 검증 |
+| [plans/store.py](oneploom/plans/store.py) | 검증한 계획/확인 기록의 DB 저장과 재전달 대조 |
+| [storage.py](oneploom/storage.py), [connection_store.py](oneploom/connection_store.py) | DB 수명과 초기화, 연결 값의 조회 |
 
-공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. SQL은 현재 저장 모듈 옆의 제품 정의를 사용한다. 배포 패키지의 포함 여부는 별도 배포 검사에서 확인한다.
+공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. SQL은 현재 `oneploom/`의 제품 정의를 사용한다. DB 기반과 프로젝트 연결의 후속 분리, 배포 패키지의 SQL 포함 여부는 각각 해당 변경에서 검증한다.
 
 ## 검사와 문서
 
@@ -172,15 +175,17 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 
 `tests/test_database_creation.py`는 새 DB 파일의 보호와 SQLite 연결을 함께 검사한다. 기존 파일/폴더 보존, 늦은 부모 정션, 다른 프로세스의 이름 변경/삭제/교체, SQLite 작성자 잠금과 초기화 전후 종료를 확인한다. 초기 기록은 작은 합성 관계이며 전체 제품 생성기 검사가 아니다. 기존 후보의 배타적 접근은 그대로 검사하고, DB용 공유가 원시 파일 쓰기나 새 하드 링크를 차단하지 않는 한계도 구분한다. 빈 파일이나 생성 도중 남은 파일은 정상 DB로 재사용하지 않는다.
 
-`tests/test_database_initialization.py`는 제품 SQL 정의로 새 DB와 첫 작업/계획을 생성하고 재연결해 확인한다. 구조/기록 생성 실패의 원자성, 기존 파일 보존, COMMIT 전후의 실제 시험 프로세스 종료와 재조회, 저장/종료 오류를 검사한다. `tests/test_task_plan.py`는 같은 DB의 후속 작업, 동일 입력 재전달, 다른 내용/일부 기록 충돌과 승인/취소 뒤 계획의 고정을 확인한다. 초안 준비를 사용자 확인이나 설치 완료로 처리하지 않으며, 상태 위치의 소유/제외 확인과 CLI 초기화/재개는 별도 검증 대상이다.
+`tests/test_database_initialization.py`는 제품 SQL 정의로 새 DB와 첫 작업/계획을 생성하고 재연결해 확인한다. 구조/기록 생성 실패의 원자성, 기존 파일 보존, COMMIT 전후의 실제 시험 프로세스 종료와 재조회, 저장/종료 오류를 검사한다. `tests/plans/test_task.py`는 같은 DB의 후속 작업, 동일 입력 재전달, 다른 내용/일부 기록 충돌과 승인/취소 뒤 계획의 고정을 확인한다. 초안 준비를 사용자 확인이나 설치 완료로 처리하지 않으며, 상태 위치의 소유/제외 확인과 CLI 초기화/재개는 별도 검증 대상이다.
 
-`tests/test_plan_preparation.py`는 첫 변경 계획의 단위와 선행 관계, 변경 순서, 적용/복원 검사 의무를 함께 저장하고 마지막에 현재 계획을 연결하는 내부 처리를 검사한다. 동일 재전달의 무변경, 누락/중복/순환과 다른 계획의 후보 거부, 오래된 요청/일부 기록 보존, 단계별 저장 오류와 취소 및 COMMIT 전후 실제 자식 프로세스 종료를 확인한다. JSON 상세의 업무 의미, 실제 후보 파일의 유효성, 확인 범위 해시와 CLI 적용은 이 검사의 범위가 아니다.
+`tests/plans/test_preparation.py`는 첫 변경 계획의 단위와 선행 관계, 변경 순서, 적용/복원 검사 의무를 함께 저장하고 마지막에 현재 계획을 연결하는 내부 처리를 검사한다. 동일 재전달의 무변경, 누락/중복/순환과 다른 계획의 후보 거부, 오래된 요청/일부 기록 보존, 단계별 저장 오류와 취소 및 COMMIT 전후 실제 자식 프로세스 종료를 확인한다. JSON 상세의 업무 의미, 실제 후보 파일의 유효성, 확인 범위 해시와 CLI 적용은 이 검사의 범위가 아니다.
 
 `tools/run_tests.py`는 환경 확인과 전체 테스트 발견, 결과 판정을 담당한다. 테스트가 없거나 하나라도 실패하거나 건너뛰면 성공으로 종료하지 않는다. 실행 위치가 달라도 스크립트가 속한 저장소를 검사한다. `tests/test_runner.py`는 합성 테스트를 별도 Python 프로세스로 실행해 이 판정과 중단 처리를 확인한다. 일부 테스트만 직접 실행한 결과는 전체 검사 통과와 구분한다.
 
 `tests/test_connection_store.py`는 실제 Windows DB에서 현용 연결을 읽어 기존 WIKI 검사로 전달한다. 제품의 연결 테이블 정의를 사용하고, 다른 프로젝트/작업 사본, 없는 행/테이블, 형식 차이, 잘못된 저장 값과 읽기 전후 원본 보존을 확인한다. 공통 DB 최초 생성/이전/변경 저장과 CLI 전환의 완료를 뜻하지 않는다. UTF-8 설정 입력의 문자 검사와 기존 Windows 파일 API의 오류 계약도 함께 확인한다.
 
-`tests/test_plan_store.py`는 기존 계획에 연결하는 승인/취소 이력의 묶음 저장을 확인한다. 부모 작업/계획은 합성 관계이며 확인 이력은 제품 SQL을 사용한다. 동일 입력의 재전달, 변경된 계획/결정 거부, 실제 별도 프로세스의 잠금/종료와 전체 취소를 검사한다. 두 번째 저장의 실패는 주입 검사다. 사용자 확인 화면, 범위 해시 계산, 최초 DB 준비/이전과 파일 적용은 이 검사의 범위가 아니다.
+`tests/plans/test_decisions.py`는 기존 계획에 연결하는 승인/취소 이력의 묶음 저장을 확인한다. 부모 작업/계획은 합성 관계이며 확인 이력은 제품 SQL을 사용한다. 동일 입력의 재전달, 변경된 계획/결정 거부, 실제 별도 프로세스의 잠금/종료와 전체 취소를 검사한다. 두 번째 저장의 실패는 주입 검사다. 사용자 확인 화면, 범위 해시 계산, 최초 DB 준비/이전과 파일 적용은 이 검사의 범위가 아니다.
+
+`tests/plans/test_values.py`는 실제 제품 SQL의 허용값과 표준 Enum의 일치, 문자열/Enum 재전달의 DB 보존, 잘못된 고정 값의 거부와 자료형/검증 모듈의 독립성을 확인한다. 일반 JSON 상세에 Enum을 암묵적으로 허용하지 않는 경계도 검사한다.
 
 현재 자동 검사는 개발 작업본의 발견, WIKI 경로 확인과 내부 저장 기반을 다룬다. 설치, 연결 변경의 전체 흐름, PATH 등록, 실제 Codex 대화와 배포 패키지 검증을 대신하지 않는다. 문서 변경은 링크/경로, 요구와 결정의 상태, 실제 검증 범위와 자격증명 포함 여부를 확인한다.
 
