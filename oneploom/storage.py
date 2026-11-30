@@ -1,4 +1,4 @@
-"""기존 상태 DB에서 짧은 조회/저장 묶음을 실행한다. 생성과 파일 반영은 맡지 않는다."""
+"""상태 DB의 새 파일 확보와 기존 DB의 짧은 조회/저장 묶음을 관리한다."""
 
 from contextlib import contextmanager
 import os
@@ -7,6 +7,33 @@ import stat
 import sys
 
 from .project import Problem, check_local_path, windows_path
+from . import files
+from . import win32_constants as win32
+
+
+@contextmanager
+def reserve_database(path: Path):
+    """SQLite 초기화/백업에 사용할 새 파일만 확보하고 이름과 부모를 보호한다.
+
+    호출자는 최초 생성의 승인, 위치/소유와 제외 효력을 먼저 확인한다. 부모는
+    존재해야 하며 기존 파일은 빈 파일이어도 재사용하지 않는다. 반환한 경로를
+    SQLite의 mode=rw로 열고, 모든 연결을 이 문맥 안에서 닫아야 한다.
+    읽기/쓰기는 SQLite와 공유한다. 임의 원시 쓰기나 늦은 하드 링크까지 차단하지
+    않으며 승인/실행 소유와 SQLite 트랜잭션을 대신하지 않는다.
+    이 함수는 스키마/초기 기록을 만들지 않고 오류 뒤 파일을 삭제하지 않는다.
+    정상 종료도 DB 초기화 완료가 아니다. 호출자가 실제 기록을 검증해야 한다.
+    """
+    files.check_file_path(path)
+    import msvcrt
+
+    api = files.file_api()
+    with files.protected_parents(api, path) as parent:
+        access = win32.GENERIC_READ | win32.GENERIC_WRITE | win32.SYNCHRONIZE
+        share = win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE
+        handle = files.create_handle(parent, path.name, access=access, share=share)
+        with files.checked_stream(api, handle, path) as stream:
+            yield path
+            files.check_handle(api, msvcrt.get_osfhandle(stream.fileno()), path, directory=False)
 
 
 def state_path(path: Path) -> Path:

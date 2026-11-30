@@ -218,8 +218,8 @@ def protected_file(path: Path, *, rename=False):
             yield stream
 
 
-def create_handle(parent, name):
-    """보호한 부모 안에 없는 이름만 새로 만든다. 기존 파일/폴더를 열거나 덮지 않는다."""
+def create_handle(parent, name, *, access, share=0):
+    """보호한 부모의 새 이름만 연다. 접근과 공유는 사용 목적을 아는 내부 호출자가 정한다."""
     api = ctypes.WinDLL("ntdll", use_last_error=True)
     api.NtCreateFile.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
                                 ctypes.POINTER(ObjectAttributes), ctypes.POINTER(IoStatus),
@@ -242,13 +242,11 @@ def create_handle(parent, name):
                                   None, None)
     handle = wintypes.HANDLE()
     status = IoStatus()
-    # 신규 후보에만 읽기/쓰기, 이름 변경, 권한 복원 접근을 요청한다. 특권 활성화는 없다.
-    # 동기 입출력에는 GENERIC_READ/WRITE 외 SYNCHRONIZE를 명시해야 한다.
-    access = win32.GENERIC_READ | win32.GENERIC_WRITE | win32.SYNCHRONIZE | win32.DELETE | win32.WRITE_DAC | win32.WRITE_OWNER
+    # 동기 입출력에 필요한 SYNCHRONIZE도 호출자의 접근에 포함한다. 특권 활성화는 없다.
     options = win32.FILE_OPEN_REPARSE_POINT | win32.FILE_SYNCHRONOUS_IO_NONALERT | win32.FILE_NON_DIRECTORY_FILE
     result = api.NtCreateFile(ctypes.byref(handle), access, ctypes.byref(attributes),
-                              ctypes.byref(status), None, stat.FILE_ATTRIBUTE_NORMAL, 0, win32.FILE_CREATE,
-                              options, None, 0)  # 공유 없음, 확장 속성 입력 없음
+                              ctypes.byref(status), None, stat.FILE_ATTRIBUTE_NORMAL, share, win32.FILE_CREATE,
+                              options, None, 0)  # 기존 이름은 열지 않으며 확장 속성 입력은 없다.
     if result != win32.STATUS_SUCCESS or status.status or status.information != win32.FILE_CREATED:
         if handle.value is not None:
             close_handle(file_api(), handle)
@@ -275,7 +273,9 @@ def candidate_file(path: Path):
     check_file_path(path)
     api = file_api()
     with protected_parents(api, path) as parent:
-        handle = create_handle(parent, path.name)
+        access = (win32.GENERIC_READ | win32.GENERIC_WRITE | win32.SYNCHRONIZE
+                  | win32.DELETE | win32.WRITE_DAC | win32.WRITE_OWNER)
+        handle = create_handle(parent, path.name, access=access)
         with checked_stream(api, handle, path, writable=True) as stream:
             yield stream
 
