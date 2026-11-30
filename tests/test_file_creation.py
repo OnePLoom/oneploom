@@ -119,10 +119,10 @@ class CreationTests(unittest.TestCase):
     def test_late_other_process_creation_is_preserved(self):
         create = files.create_handle
 
-        def race(*args):
+        def race(*args, **kwargs):
             p = self.run_child("from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(b'late')", self.path)
             self.assertEqual(p.returncode, 0, p.stderr)
-            return create(*args)
+            return create(*args, **kwargs)
 
         with patch("oneploom.files.create_handle", side_effect=race):
             with self.assertRaises(Problem) as caught, candidate_file(self.path):
@@ -135,9 +135,9 @@ class CreationTests(unittest.TestCase):
         outside.mkdir()
         create = files.create_handle
 
-        def race(*args):
+        def race(*args, **kwargs):
             set_junction(self.folder, outside)
-            return create(*args)
+            return create(*args, **kwargs)
 
         try:
             with patch("oneploom.files.create_handle", side_effect=race):
