@@ -9,6 +9,10 @@ import sys
 from .project import Problem, check_local_path, windows_path
 from . import files
 from . import win32_constants as win32
+from .plan_store import TaskPlan, prepare_task
+
+
+SCHEMA_VERSION = 1
 
 
 @contextmanager
@@ -76,6 +80,59 @@ def transaction(path: Path, *, db_id: str, schema_version: int, write: bool = Fa
     사용자 대기나 AI 호출, 별도의 트랜잭션 제어/ATTACH를 넣지 않는다.
     이 함수의 성공은 DB 저장의 성공이며 실제 파일 변경의 성공은 아니다.
     """
+    _sqlite()
+    _check_request(db_id, schema_version, write)
+    path = state_path(path)
+    with _transaction(path, write=write) as connection:
+        check_identity(connection, db_id, schema_version)
+        yield connection
+
+
+def initialize_database(path: Path, *, db_id: str, task: TaskPlan) -> None:
+    """없는 파일에 구조와 첫 작업/계획을 함께 저장하고 재연결해 확인한다.
+
+    호출자가 상태 위치의 소유, 제외와 최초 생성 허용을 확인한 뒤 사용한다.
+    이미 있는 파일은 비어 있어도 열지 않는다. 오류 뒤 파일/보조 파일을 보존하며,
+    재시도는 초기화를 반복하기 전에 기존 기록을 조회해야 한다.
+    """
+    _sqlite()
+    _check_request(db_id, SCHEMA_VERSION, True)
+    if not isinstance(task, TaskPlan):
+        raise Problem("invalid_task_request", "첫 작업과 계획 입력을 확인해 주세요.", 2)
+    expected = task.records()
+    try:
+        schema = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
+                           for name in ("schema.sql", "connection.sql", "plan_decisions.sql"))
+    except (OSError, UnicodeError) as error:
+        raise Problem("state_schema_unavailable", "DB 구조 정의를 읽지 못했습니다. 배포 파일을 확인해 주세요.", 3) from error
+
+    with reserve_database(path):
+        with _transaction(path, write=True) as db:
+            if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is not None:
+                raise Problem("state_initialization_conflict", "새 DB 파일에 다른 구조가 있습니다. 덮거나 합치지 않습니다.")
+            # autocommit=True이므로 executescript가 기존 BEGIN을 암묵적으로 COMMIT하지 않는다.
+            # 배포 SQL에는 트랜잭션 제어를 넣지 않는다. 사용자 값은 아래에서 바인딩한다.
+            db.executescript(schema)
+            if not db.in_transaction:
+                raise Problem("state_transaction_ended", "DB 구조 생성 중 트랜잭션이 종료됐습니다. 남은 파일을 확인해 주세요.")
+            db.execute("INSERT INTO metadata(singleton, schema_version, db_id) VALUES(1, ?, ?)",
+                       (SCHEMA_VERSION, db_id))
+            prepare_task(db, task)
+            if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise Problem("state_constraint_failed", "초기 기록의 참조가 올바르지 않아 저장하지 않습니다.")
+            check_identity(db, db_id, SCHEMA_VERSION)
+        with transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION) as db:
+            actual = db.execute(
+                "SELECT t.id, t.target_json, t.request_json, p.id, p.reason, p.context_json, p.details_json "
+                "FROM tasks t JOIN plans p ON p.task_id = t.id WHERE t.id = ? AND p.id = ?",
+                (task.task_id, task.plan_id),
+            ).fetchone()
+            if actual != expected:
+                raise Problem("state_initialization_conflict", "저장 뒤 첫 작업/계획이 준비한 내용과 다릅니다. 남은 기록을 확인해 주세요.")
+
+
+def _sqlite():
+    """파일을 만들거나 열기 전에 필요한 실행 환경을 확인한다."""
     if os.name != "nt":
         raise Problem("unsupported_platform", "현재 상태 저장 구현의 지원 대상은 Windows입니다.", 5)
     if sys.version_info < (3, 12):
@@ -84,11 +141,24 @@ def transaction(path: Path, *, db_id: str, schema_version: int, write: bool = Fa
         import sqlite3
     except ImportError as error:
         raise Problem("sqlite_unavailable", "현재 Python에 sqlite3가 없습니다. sqlite3를 포함한 Python을 준비해 주세요.", 3) from error
+    return sqlite3
+
+
+def _check_request(db_id, schema_version, write):
     if (not isinstance(db_id, str) or not db_id.strip()
             or type(schema_version) is not int or not 0 < schema_version < 2**63
             or type(write) is not bool):
         raise Problem("invalid_state_request", "DB 식별자, 지원 형식 번호와 조회/쓰기 구분을 확인해 주세요.", 2)
-    path = state_path(path)
+    try:
+        db_id.encode("utf-8")
+    except UnicodeError as error:
+        raise Problem("invalid_state_request", "DB 식별자는 UTF-8로 표현 가능해야 합니다.", 2) from error
+
+
+@contextmanager
+def _transaction(path: Path, *, write: bool):
+    """확인한 기존 파일 또는 직접 확보한 새 파일의 공통 SQL 수명을 관리한다."""
+    sqlite3 = _sqlite()
     # as_uri가 경로의 #, %와 공백 등을 인코딩한다. URI 옵션을 입력 문자열에 붙이지 않는다.
     uri = path.as_uri() + ("?mode=rw" if write else "?mode=ro")
     connection = None
@@ -107,7 +177,6 @@ def transaction(path: Path, *, db_id: str, schema_version: int, write: bool = Fa
                 raise Problem("unsupported_state_settings", "SQLite 저장 동기화 설정을 확인할 수 없습니다.", 5)
         connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
-            check_identity(connection, db_id, schema_version)
             yield connection
             if not connection.in_transaction:
                 raise Problem("state_transaction_ended", "저장 코드가 트랜잭션을 먼저 종료했습니다. 작업 식별자로 실제 기록을 다시 확인해야 합니다.")
