@@ -11,7 +11,8 @@ import unittest
 
 from oneploom.connection import parse_settings, resolve_connection
 from oneploom.connection_store import read_settings
-from oneploom.project import Module, Problem
+from oneploom.errors import Problem
+from oneploom.project import Module
 from oneploom.storage import transaction
 
 

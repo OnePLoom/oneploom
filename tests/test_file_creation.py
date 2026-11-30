@@ -11,10 +11,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import oneploom.files as files
-from oneploom import win32_constants as win32
-from oneploom.files import candidate_file, file_api, file_state, protected_file
-from oneploom.project import Problem
+import oneploom.platforms.windows.files as files
+from oneploom.platforms.windows import constants as win32
+from oneploom.platforms.windows.files import candidate_file, file_api, file_state, protected_file
+from oneploom.errors import Problem
 from tests.test_file_rename import set_junction
 
 
@@ -99,7 +99,7 @@ class CreationTests(unittest.TestCase):
                   Path(r"\\server\share\file"), Path(r"\\?\C:\file"),
                   self.folder / "file:stream")
         for value in values:
-            with self.subTest(value=value), patch("oneploom.files.create_handle") as create:
+            with self.subTest(value=value), patch("oneploom.platforms.windows.files.create_handle") as create:
                 with self.assertRaises(Problem), candidate_file(value):
                     self.fail("invalid location accepted")
                 create.assert_not_called()
@@ -124,7 +124,7 @@ class CreationTests(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             return create(*args, **kwargs)
 
-        with patch("oneploom.files.create_handle", side_effect=race):
+        with patch("oneploom.platforms.windows.files.create_handle", side_effect=race):
             with self.assertRaises(Problem) as caught, candidate_file(self.path):
                 self.fail("late file overwritten")
         self.assertEqual(caught.exception.reason, "file_destination_exists")
@@ -140,7 +140,7 @@ class CreationTests(unittest.TestCase):
             return create(*args, **kwargs)
 
         try:
-            with patch("oneploom.files.create_handle", side_effect=race):
+            with patch("oneploom.platforms.windows.files.create_handle", side_effect=race):
                 with self.assertRaises(Problem) as caught, candidate_file(self.path):
                     self.fail("late junction followed")
             self.assertEqual(caught.exception.reason, "file_create_failed")
@@ -188,7 +188,7 @@ except OSError:
         source = """
 from pathlib import Path
 import os,sys
-from oneploom.files import candidate_file
+from oneploom.platforms.windows.files import candidate_file
 with candidate_file(Path(sys.argv[1])) as stream:
     stream.write(b'partial')
     os.fsync(stream.fileno())
@@ -207,14 +207,14 @@ with candidate_file(Path(sys.argv[1])) as stream:
                 raise Problem("file_path_changed", "injected")
             return check(*args, **kwargs)
 
-        with patch("oneploom.files.check_handle", side_effect=fail_file):
+        with patch("oneploom.platforms.windows.files.check_handle", side_effect=fail_file):
             with self.assertRaises(Problem), candidate_file(self.path):
                 self.fail("unchecked file used")
         self.assertEqual(self.path.read_bytes(), b"")
         self.folder.rename(self.root / "released")
 
     def test_conversion_failure_retains_file_and_closes_handle(self):
-        for index, target in enumerate(("msvcrt.open_osfhandle", "oneploom.files.os.fdopen")):
+        for index, target in enumerate(("msvcrt.open_osfhandle", "oneploom.platforms.windows.files.os.fdopen")):
             path = self.folder / str(index)
             with patch(target, side_effect=OSError("injected")):
                 with self.assertRaises(OSError), candidate_file(path):
@@ -233,7 +233,7 @@ with candidate_file(Path(sys.argv[1])) as stream:
             def api(name, **kwargs):
                 return native if name == "ntdll" else load(name, **kwargs)
 
-            with self.subTest(status=status), patch("oneploom.files.ctypes.WinDLL", side_effect=api):
+            with self.subTest(status=status), patch("oneploom.platforms.windows.files.ctypes.WinDLL", side_effect=api):
                 with self.assertRaises(Problem) as caught, candidate_file(self.path):
                     self.fail("creation error ignored")
                 self.assertEqual(caught.exception.reason, reason)
@@ -256,7 +256,7 @@ with candidate_file(Path(sys.argv[1])) as stream:
         def api(name, **kwargs):
             return native if name == "ntdll" else load(name, **kwargs)
 
-        with patch("oneploom.files.ctypes.WinDLL", side_effect=api):
+        with patch("oneploom.platforms.windows.files.ctypes.WinDLL", side_effect=api):
             with self.assertRaises(Problem) as caught, candidate_file(self.path):
                 self.fail("unconfirmed create accepted")
         self.assertEqual(caught.exception.reason, "file_create_failed")
@@ -302,7 +302,7 @@ with candidate_file(Path(sys.argv[1])) as stream:
             wrapper.close.side_effect = fail_close
             return wrapper
 
-        with patch("oneploom.files.os.fdopen", side_effect=failing_stream):
+        with patch("oneploom.platforms.windows.files.os.fdopen", side_effect=failing_stream):
             with self.assertRaises(Problem) as caught, candidate_file(self.path) as stream:
                 stream.write(b"prepared")
         self.assertEqual(caught.exception.reason, "file_close_failed")

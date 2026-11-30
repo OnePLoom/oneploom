@@ -11,10 +11,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from oneploom import files
-from oneploom import win32_constants as win32
-from oneploom.files import candidate_file
-from oneploom.project import Problem
+from oneploom.platforms.windows import files
+from oneploom.platforms.windows import constants as win32
+from oneploom.platforms.windows.files import candidate_file
+from oneploom.errors import Problem
 from oneploom.storage import reserve_database, transaction
 from tests.test_file_rename import set_junction
 
@@ -126,7 +126,7 @@ class DatabaseCreationTests(unittest.TestCase):
             return create(*args, **kwargs)
 
         try:
-            with patch("oneploom.files.create_handle", side_effect=race):
+            with patch("oneploom.platforms.windows.files.create_handle", side_effect=race):
                 with self.assertRaises(Problem) as caught, reserve_database(path):
                     self.fail("late junction followed")
             self.assertEqual(caught.exception.reason, "file_create_failed")

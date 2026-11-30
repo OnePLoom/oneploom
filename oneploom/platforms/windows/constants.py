@@ -1,10 +1,11 @@
-"""파일 접근에서 사용하는 Windows SDK 정의.
+"""경로와 파일 접근에서 사용하는 Windows SDK 정의.
 
 표준 라이브러리의 stat.FILE_ATTRIBUTE_*와 IO_REPARSE_TAG_*는 사용처에서
 직접 가져온다. 이 파일은 공개 표준 라이브러리에 없는 SDK 값만 정의하며
 Windows DLL을 불러오거나 파일에 접근하지 않는다.
 
 정의의 출처:
+https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getdrivetypew
 https://learn.microsoft.com/en-us/windows/win32/fileio/file-access-rights-constants
 https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew
 https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreatefile
@@ -70,3 +71,9 @@ ERROR_INVALID_NAME = 123
 STATUS_ACCESS_DENIED = 0xC0000022
 STATUS_SHARING_VIOLATION = 0xC0000043
 STATUS_INVALID_PARAMETER = 0xC000000D
+
+# GetDriveTypeW가 반환하는 로컬 드라이브 종류.
+DRIVE_REMOVABLE = 2
+DRIVE_FIXED = 3
+DRIVE_CDROM = 5
+DRIVE_RAMDISK = 6

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 from oneploom.plan_store import DecisionRequest, save_decisions
-from oneploom.project import Problem
+from oneploom.errors import Problem
 from oneploom.storage import transaction
 
 
@@ -188,7 +188,7 @@ os._exit(24)
 import sys
 from pathlib import Path
 from oneploom.plan_store import DecisionRequest, save_decisions
-from oneploom.project import Problem
+from oneploom.errors import Problem
 from oneploom.storage import transaction
 try:
     with transaction(Path(sys.argv[1]), db_id='decision-test', schema_version=1, write=True) as db:

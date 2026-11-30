@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.plan_store import TaskPlan
-from oneploom.project import Problem
+from oneploom.errors import Problem
 from oneploom.storage import SCHEMA_VERSION, initialize_database, transaction
 
 

@@ -12,10 +12,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import oneploom.files as files
-from oneploom import win32_constants as win32
-from oneploom.files import file_api, protected_file
-from oneploom.project import Problem
+import oneploom.platforms.windows.files as files
+from oneploom.platforms.windows import constants as win32
+from oneploom.platforms.windows.files import file_api, protected_file
+from oneploom.errors import Problem
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows 파일 보호 검사")
@@ -213,7 +213,7 @@ except OSError as error:
         source = """
 import os, sys
 from pathlib import Path
-from oneploom.files import protected_file
+from oneploom.platforms.windows.files import protected_file
 with protected_file(Path(sys.argv[1])) as stream:
     assert stream.read()
     os._exit(17)
@@ -233,7 +233,7 @@ with protected_file(Path(sys.argv[1])) as stream:
 
         self.other = self.folder / "other.json"
         self.other.write_bytes(b"other")
-        with patch("oneploom.files.open_existing", side_effect=changed), self.assertRaises(Problem) as caught:
+        with patch("oneploom.platforms.windows.files.open_existing", side_effect=changed), self.assertRaises(Problem) as caught:
             with protected_file(self.path):
                 self.fail("wrong actual file accepted")
         self.assertEqual(caught.exception.reason, "file_path_changed")
@@ -244,7 +244,7 @@ with protected_file(Path(sys.argv[1])) as stream:
         for method, value in (("GetFileInformationByHandle", 0), ("GetFinalPathNameByHandleW", 0)):
             api = Mock(wraps=file_api())
             getattr(api, method).return_value = value
-            with self.subTest(method=method), patch("oneploom.files.file_api", return_value=api):
+            with self.subTest(method=method), patch("oneploom.platforms.windows.files.file_api", return_value=api):
                 with self.assertRaises(Problem) as caught:
                     with protected_file(self.path):
                         self.fail("failed information ignored")
@@ -252,13 +252,13 @@ with protected_file(Path(sys.argv[1])) as stream:
             self.assertEqual(self.path.read_bytes(), self.original)
         api = Mock(wraps=file_api())
         api.GetFinalPathNameByHandleW.side_effect = [4, 4]
-        with patch("oneploom.files.file_api", return_value=api), self.assertRaises(Problem) as caught:
+        with patch("oneploom.platforms.windows.files.file_api", return_value=api), self.assertRaises(Problem) as caught:
             with protected_file(self.path):
                 self.fail("incomplete path accepted")
         self.assertEqual(caught.exception.reason, "file_information_failed")
 
     def test_failed_descriptor_or_stream_conversion_releases_owner_once(self):
-        for target in ("msvcrt.open_osfhandle", "oneploom.files.os.fdopen"):
+        for target in ("msvcrt.open_osfhandle", "oneploom.platforms.windows.files.os.fdopen"):
             with self.subTest(target=target), patch(target, side_effect=OSError("injected")):
                 with self.assertRaises(OSError):
                     with protected_file(self.path):
@@ -283,7 +283,7 @@ with protected_file(Path(sys.argv[1])) as stream:
                 return create(path, *args)
 
             api.CreateFileW.side_effect = fail_target
-            with self.subTest(code=code), patch("oneploom.files.file_api", return_value=api):
+            with self.subTest(code=code), patch("oneploom.platforms.windows.files.file_api", return_value=api):
                 with self.assertRaises(Problem) as caught:
                     with protected_file(self.path):
                         self.fail("open error ignored")
@@ -302,7 +302,7 @@ with protected_file(Path(sys.argv[1])) as stream:
             return 0
 
         api.CloseHandle.side_effect = fail_after_close
-        with patch("oneploom.files.file_api", return_value=api), self.assertRaises(Problem) as caught:
+        with patch("oneploom.platforms.windows.files.file_api", return_value=api), self.assertRaises(Problem) as caught:
             with protected_file(self.path):
                 pass
         self.assertEqual(caught.exception.reason, "file_close_failed")

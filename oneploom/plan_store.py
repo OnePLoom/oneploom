@@ -6,7 +6,7 @@ from graphlib import CycleError, TopologicalSorter
 import json
 import re
 
-from .project import Problem
+from .errors import Problem
 
 
 @dataclass(frozen=True)
