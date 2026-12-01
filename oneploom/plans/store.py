@@ -67,7 +67,8 @@ def _plan_rows(plan_id, verification, units):
     return {name: sorted(values) for name, values in rows.items()}
 
 
-def _stored_plan_rows(db, plan_id, verification_id):
+def read_plan_rows(db, plan_id, verification_id):
+    """계획 준비와 확인 범위 조회가 같은 관계와 정렬 기준을 사용한다."""
     return {
         "checks": db.execute("SELECT plan_id, check_id, requirement, reason, stage, execution_policy, details_json "
                              "FROM checks WHERE plan_id=? ORDER BY check_id", (verification_id,)).fetchall(),
@@ -103,7 +104,7 @@ def prepare_plan(db, task: TaskPlan, *, revision: int, verification: Verificatio
                          "FROM tasks WHERE id=?", (task.task_id,)).fetchone()
     saved = db.execute("SELECT task_id, kind, previous_id, reason, context_json, details_json FROM plans WHERE id=?",
                        (verification.id,)).fetchone()
-    existing = _stored_plan_rows(db, task.plan_id, verification.id)
+    existing = read_plan_rows(db, task.plan_id, verification.id)
     if current[:2] == (task.plan_id, verification.id):
         if saved != verification_row or existing != expected:
             raise Problem("plan_conflict", "같은 계획의 변경 단위 또는 검사 범위가 다릅니다. 기존 계획을 보존합니다.")
@@ -140,7 +141,7 @@ def prepare_plan(db, task: TaskPlan, *, revision: int, verification: Verificatio
     return task.plan_id
 
 
-def _current_decision(db, plan_id):
+def read_current_decision(db, plan_id):
     # 시각이나 문자열 ID 정렬을 최신 순서로 취급하지 않는다.
     rows = db.execute(
         "SELECT d.id, d.plan_id, d.previous_id, d.decision, d.scope_hash, d.evidence_json "
@@ -196,7 +197,7 @@ def save_decisions(db, requests, *, operation, decision, scope_hash, evidence):
         if plans[0][2] != request.plan_id:
             raise Problem("plan_changed", "준비 이후 현재 변경 계획이 달라졌습니다. 현재 계획을 다시 확인해 주세요.", 3)
 
-        current = _current_decision(db, request.plan_id)
+        current = read_current_decision(db, request.plan_id)
         expected = (request.id, request.plan_id, request.previous_id, decision.value, scope_hash, evidence_json)
         existing = db.execute(
             "SELECT id, plan_id, previous_id, decision, scope_hash, evidence_json "
