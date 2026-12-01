@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 from oneploom.plans.models import TaskPlan
 from oneploom.errors import Problem
-from oneploom.storage import SCHEMA_VERSION, initialize_database, transaction
+from oneploom.state.database import SCHEMA_VERSION, transaction
+from oneploom.state.initialization import initialize_database
 
 
 def task_plan(**changes):
@@ -86,6 +87,44 @@ class DatabaseInitializationTests(unittest.TestCase):
                     self.initialize()
                 self.assertEqual(self.path.read_bytes() if self.path.is_file() else None, before)
 
+    def test_resource_failure_at_each_sql_file_stops_before_database_creation(self):
+        read = Path.read_text
+        failures = (FileNotFoundError("missing resource"), PermissionError("denied resource"),
+                    UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid resource"))
+        for name in ("schema.sql", "connection.sql", "plan_decisions.sql"):
+            for failure in failures:
+                with self.subTest(name=name, failure=type(failure).__name__):
+                    def unavailable(path, *args, **kwargs):
+                        if path.name == name:
+                            raise failure
+                        return read(path, *args, **kwargs)
+                    with patch("pathlib.Path.read_text", unavailable), self.assertRaises(Problem) as caught:
+                        self.initialize()
+                    self.assertEqual(caught.exception.reason, "state_schema_unavailable")
+                    self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_schema_resources_are_resolved_from_the_package_not_working_directory(self):
+        source = Path(__file__).resolve().parents[2]
+        # 현재 작업 폴더에 같은 이름의 잘못된 SQL이 있어도 제품 정의만 읽어야 한다.
+        for name in ("schema.sql", "connection.sql", "plan_decisions.sql"):
+            (self.root / name).write_text("INVALID SQL;", encoding="utf-8")
+        script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from oneploom.state.initialization import initialize_database
+from tests.state.test_initialization import task_plan
+initialize_database(Path(sys.argv[2]), db_id='initial-db', task=task_plan())
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(source), str(self.path)],
+                                cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with self.tx() as db:
+            self.assertEqual(db.execute("SELECT id FROM tasks").fetchall(), [(self.task.task_id,)])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        for name in ("schema.sql", "connection.sql", "plan_decisions.sql"):
+            self.assertEqual((self.root / name).read_text(encoding="utf-8"), "INVALID SQL;")
+
     def test_invalid_input_leaves_no_file(self):
         for options in ({"db_id": ""}, {"db_id": "\ud800"}, {"task": None},
                         {"task": replace(self.task, target={1: "not a string key"})}):
@@ -95,7 +134,7 @@ class DatabaseInitializationTests(unittest.TestCase):
 
     def test_missing_sqlite_python_or_schema_is_reported_before_file_creation(self):
         for failure in (patch.dict(sys.modules, {"sqlite3": None}),
-                        patch("oneploom.storage.sys.version_info", (3, 11, 9)),
+                        patch("oneploom.state.database.sys.version_info", (3, 11, 9)),
                         patch("pathlib.Path.read_text", side_effect=FileNotFoundError)):
             with failure, self.assertRaises(Problem):
                 self.initialize()
@@ -174,14 +213,14 @@ class DatabaseInitializationTests(unittest.TestCase):
             self.initialize()
 
     def test_final_reopen_failure_does_not_delete_committed_records(self):
-        with patch("oneploom.storage.transaction", side_effect=Problem("injected", "injected")):
+        with patch("oneploom.state.initialization.transaction", side_effect=Problem("injected", "injected")):
             with self.assertRaises(Problem):
                 self.initialize()
         with self.tx() as db:
             self.assertEqual(db.execute("SELECT id FROM plans").fetchall(), [(self.task.plan_id,)])
 
     def test_initialization_race_does_not_merge_unexpected_structure(self):
-        from oneploom.storage import reserve_database
+        from oneploom.platforms.windows.files import reserve_database
         from contextlib import contextmanager
 
         @contextmanager
@@ -191,7 +230,7 @@ class DatabaseInitializationTests(unittest.TestCase):
                     db.execute("CREATE TABLE competing(value)")
                 yield path
 
-        with patch("oneploom.storage.reserve_database", competing_writer):
+        with patch("oneploom.state.initialization.reserve_database", competing_writer):
             with self.assertRaises(Problem) as caught:
                 self.initialize()
         self.assertEqual(caught.exception.reason, "state_initialization_conflict")
@@ -203,8 +242,8 @@ class DatabaseInitializationTests(unittest.TestCase):
 import os, sqlite3, sys
 from pathlib import Path
 from unittest.mock import patch
-from oneploom.storage import initialize_database
-from tests.test_database_initialization import task_plan
+from oneploom.state.initialization import initialize_database
+from tests.state.test_initialization import task_plan
 original = sqlite3.connect
 class Interrupted(sqlite3.Connection):
     def execute(self, sql, parameters=()):
@@ -223,7 +262,7 @@ with patch('sqlite3.connect', side_effect=lambda *a, **kw: original(*a, factory=
         for point, code in (("before", 17), ("after", 18)):
             self.path = self.root / f"exit-{point}.db"
             result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", script, str(self.path), point],
-                                    cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                                    cwd=Path(__file__).resolve().parents[2], capture_output=True,
                                     text=True, encoding="utf-8", timeout=15)
             self.assertEqual(result.returncode, code, result.stderr)
             self.assertTrue(self.path.is_file())

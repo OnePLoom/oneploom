@@ -15,7 +15,8 @@ from oneploom.platforms.windows import files
 from oneploom.platforms.windows import constants as win32
 from oneploom.platforms.windows.files import candidate_file
 from oneploom.errors import Problem
-from oneploom.storage import reserve_database, transaction
+from oneploom.platforms.windows.files import reserve_database
+from oneploom.state.database import transaction
 from tests.test_file_rename import set_junction
 
 
@@ -28,7 +29,7 @@ class DatabaseCreationTests(unittest.TestCase):
         self.path = self.root / "새 기록 # 10%.db"
 
     def initialize(self, db):
-        # 파일과 트랜잭션에 집중하는 작은 fixture다. 제품 초기화는 test_database_initialization이 검사한다.
+        # 파일과 트랜잭션에 집중하는 작은 fixture다. 제품 초기화는 state/test_initialization이 검사한다.
         db.execute("CREATE TABLE metadata(singleton INTEGER PRIMARY KEY, schema_version INTEGER, db_id TEXT)")
         db.execute("INSERT INTO metadata VALUES(1, 1, 'creation-test')")
         db.execute("CREATE TABLE initial_record(id TEXT PRIMARY KEY)")
@@ -203,7 +204,7 @@ else:raise AssertionError('second writer acquired transaction')
 import os,sqlite3,sys
 from contextlib import closing
 from pathlib import Path
-from oneploom.storage import reserve_database
+from oneploom.platforms.windows.files import reserve_database
 with reserve_database(Path(sys.argv[1])) as path:
     if sys.argv[2]=='reserve':os._exit(21)
     with closing(sqlite3.connect(path.as_uri()+'?mode=rw',uri=True,autocommit=True)) as db:
@@ -221,7 +222,7 @@ with reserve_database(Path(sys.argv[1])) as path:
             with self.subTest(mode=mode):
                 self.path = self.root / (mode + ".db")
                 result = subprocess.run([sys.executable, "-B", "-c", source, str(self.path), mode],
-                                        cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                                        cwd=Path(__file__).resolve().parents[3], capture_output=True,
                                         text=True, timeout=30)
                 self.assertEqual(result.returncode, exit_code, result.stderr)
                 if mode == "after":

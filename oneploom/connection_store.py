@@ -18,7 +18,7 @@ class SavedSettings:
 
 
 def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
-    """storage.transaction 안에서 대상과 값을 대조한다. 빈 설정으로 보충하거나 DB를 고치지 않는다."""
+    """state.database.transaction 안에서 대상과 값을 대조한다. 빈 설정으로 보충하거나 DB를 고치지 않는다."""
     if not db.in_transaction:
         raise Problem("state_transaction_required", "연결 조회는 확인한 DB 트랜잭션 안에서 실행해야 합니다.")
     if (not isinstance(project_id, str) or not project_id.strip()

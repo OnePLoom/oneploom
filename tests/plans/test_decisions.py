@@ -13,7 +13,7 @@ import unittest
 from oneploom.plans.models import DecisionRequest
 from oneploom.plans.store import save_decisions
 from oneploom.errors import Problem
-from oneploom.storage import transaction
+from oneploom.state.database import transaction
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows DB의 확인 저장과 프로세스 종료")
@@ -23,7 +23,7 @@ class PlanDecisionTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.path = self.root / "승인 # 10%.db"
-        self.schema = (Path(__file__).resolve().parents[2] / "oneploom/plan_decisions.sql").read_text(encoding="utf-8")
+        self.schema = (Path(__file__).resolve().parents[2] / "oneploom/state/sql/plan_decisions.sql").read_text(encoding="utf-8")
         with closing(sqlite3.connect(self.path, autocommit=True)) as db:
             db.execute("PRAGMA foreign_keys=ON")
             # 확인 이력만 고립해 검사하는 부모 fixture다. 전체 결합은 test_task이 검사한다.
@@ -166,7 +166,7 @@ import os, sys
 from pathlib import Path
 from oneploom.plans.models import DecisionRequest
 from oneploom.plans.store import save_decisions
-from oneploom.storage import transaction
+from oneploom.state.database import transaction
 with transaction(Path(sys.argv[1]), db_id='decision-test', schema_version=1, write=True) as db:
     save_decisions(db, [DecisionRequest('decision-a','task-a','plan-a'),
                        DecisionRequest('decision-b','task-b','plan-b')], operation='wiki.connect',
@@ -192,7 +192,7 @@ from pathlib import Path
 from oneploom.plans.models import DecisionRequest
 from oneploom.plans.store import save_decisions
 from oneploom.errors import Problem
-from oneploom.storage import transaction
+from oneploom.state.database import transaction
 try:
     with transaction(Path(sys.argv[1]), db_id='decision-test', schema_version=1, write=True) as db:
         save_decisions(db, [DecisionRequest('other-a','task-a','plan-a')], operation='wiki.connect',

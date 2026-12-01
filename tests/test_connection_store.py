@@ -13,7 +13,7 @@ from oneploom.connection import parse_settings, resolve_connection
 from oneploom.connection_store import read_settings
 from oneploom.errors import Problem
 from oneploom.project import Module
-from oneploom.storage import transaction
+from oneploom.state.database import transaction
 
 
 class SettingsTests(unittest.TestCase):
@@ -51,8 +51,8 @@ class ConnectionStoreTests(unittest.TestCase):
         (self.wiki / "map.json").write_text('{}\n', encoding="utf-8")
         self.path = self.root / "state.db"
         self.module = Module(self.root / "oneploom", "project-a", {"path": None, "map": "map.json"}, None)
-        self.schema = (Path(__file__).resolve().parents[1] / "oneploom/connection.sql").read_text(encoding="utf-8")
-        # 공통 DB 생성기는 아직 없다. metadata만 fixture이며 현용 연결은 제품 DDL을 사용한다.
+        self.schema = (Path(__file__).resolve().parents[1] / "oneploom/state/sql/connection.sql").read_text(encoding="utf-8")
+        # 연결 조회를 고립해 검사한다. metadata만 fixture이며 현용 연결은 제품 DDL을 사용한다.
         with closing(sqlite3.connect(self.path, autocommit=True)) as db:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("CREATE TABLE metadata(singleton INTEGER PRIMARY KEY, db_id TEXT, schema_version INTEGER)")

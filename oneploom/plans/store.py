@@ -85,7 +85,7 @@ def _stored_plan_rows(db, plan_id, verification_id):
 def prepare_plan(db, task: TaskPlan, *, revision: int, verification: VerificationPlan, units):
     """첫 변경/검증 계획을 저장하고 같은 트랜잭션의 마지막에 현재 참조로 연결한다.
 
-    호출자는 storage.transaction(..., write=True)를 사용하고 오류를 밖으로 전파한다.
+    호출자는 state.database.transaction(..., write=True)를 사용하고 오류를 밖으로 전파한다.
     JSON 상세의 업무 의미/실제 대상과 후보는 호출자가 검증한다. 이 반환은 범위 해시나
     사용자 확인, 파일 적용/검사 완료가 아니다. 같은 현재 계획의 재전달만 재사용한다.
     """
@@ -168,7 +168,7 @@ def save_decisions(db, requests, *, operation, decision, scope_hash, evidence):
     """한 화면에서 확인한 변경 계획들을 같은 트랜잭션에 추가하거나 동일 재전달을 반환한다.
 
     호출자는 실제 대상/고정 계획/범위 해시를 재대조하고 확인을 받은 뒤,
-    storage.transaction(..., write=True) 안에서 호출한다. evidence는 비밀값을
+    state.database.transaction(..., write=True) 안에서 호출한다. evidence는 비밀값을
     제거한 최소 확인 근거다. 여기서 사람의 신원, 범위 해시나 OS 권한을 인증하지 않는다.
     오류를 트랜잭션 밖으로 전달해야 전체 묶음이 취소된다. 반환도 COMMIT 완료는 아니다.
     """

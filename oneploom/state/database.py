@@ -1,4 +1,4 @@
-"""상태 DB의 새 파일 확보와 기존 DB의 짧은 조회/저장 묶음을 관리한다."""
+"""기존 상태 DB의 식별과 짧은 조회/저장 트랜잭션을 관리한다."""
 
 from contextlib import contextmanager
 import os
@@ -6,43 +6,14 @@ from pathlib import Path
 import stat
 import sys
 
-from .errors import Problem
-from .platforms.windows.paths import check_local_path, windows_path
-from .platforms.windows import files
-from .platforms.windows import constants as win32
-from .plans.models import TaskPlan
-from .plans.store import prepare_task, task_record
+from ..errors import Problem
+from ..platforms.windows.paths import check_local_path, windows_path
 
 
 SCHEMA_VERSION = 1
 
 
-@contextmanager
-def reserve_database(path: Path):
-    """SQLite 초기화/백업에 사용할 새 파일만 확보하고 이름과 부모를 보호한다.
-
-    호출자는 최초 생성의 승인, 위치/소유와 제외 효력을 먼저 확인한다. 부모는
-    존재해야 하며 기존 파일은 빈 파일이어도 재사용하지 않는다. 반환한 경로를
-    SQLite의 mode=rw로 열고, 모든 연결을 이 문맥 안에서 닫아야 한다.
-    읽기/쓰기는 SQLite와 공유한다. 임의 원시 쓰기나 늦은 하드 링크까지 차단하지
-    않으며 승인/실행 소유와 SQLite 트랜잭션을 대신하지 않는다.
-    이 함수는 스키마/초기 기록을 만들지 않고 오류 뒤 파일을 삭제하지 않는다.
-    정상 종료도 DB 초기화 완료가 아니다. 호출자가 실제 기록을 검증해야 한다.
-    """
-    files.check_file_path(path)
-    import msvcrt
-
-    api = files.file_api()
-    with files.protected_parents(api, path) as parent:
-        access = win32.GENERIC_READ | win32.GENERIC_WRITE | win32.SYNCHRONIZE
-        share = win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE
-        handle = files.create_handle(parent, path.name, access=access, share=share)
-        with files.checked_stream(api, handle, path) as stream:
-            yield path
-            files.check_handle(api, msvcrt.get_osfhandle(stream.fileno()), path, directory=False)
-
-
-def state_path(path: Path) -> Path:
+def _state_path(path: Path) -> Path:
     """실제 로컬 파일을 찾는다. 프로젝트 소유와 작업 승인 확인은 호출자의 책임이다."""
     try:
         windows_path(str(path), absolute=True)
@@ -61,7 +32,7 @@ def state_path(path: Path) -> Path:
         raise Problem("state_access_failed", "상태 DB에 접근하지 못했습니다. 기존 파일과 권한을 확인해 주세요.") from error
 
 
-def check_identity(connection, db_id: str, schema_version: int) -> None:
+def _check_identity(connection, db_id: str, schema_version: int) -> None:
     """같은 트랜잭션에서 DB 식별과 호출자가 지원하는 정확한 형식을 대조한다."""
     rows = connection.execute("SELECT singleton, db_id, schema_version FROM metadata").fetchmany(2)
     if (len(rows) != 1 or type(rows[0][0]) is not int or rows[0][0] != 1
@@ -82,58 +53,15 @@ def transaction(path: Path, *, db_id: str, schema_version: int, write: bool = Fa
     사용자 대기나 AI 호출, 별도의 트랜잭션 제어/ATTACH를 넣지 않는다.
     이 함수의 성공은 DB 저장의 성공이며 실제 파일 변경의 성공은 아니다.
     """
-    _sqlite()
+    _check_runtime()
     _check_request(db_id, schema_version, write)
-    path = state_path(path)
-    with _transaction(path, write=write) as connection:
-        check_identity(connection, db_id, schema_version)
+    path = _state_path(path)
+    with _open_transaction(path, write=write) as connection:
+        _check_identity(connection, db_id, schema_version)
         yield connection
 
 
-def initialize_database(path: Path, *, db_id: str, task: TaskPlan) -> None:
-    """없는 파일에 구조와 첫 작업/계획을 함께 저장하고 재연결해 확인한다.
-
-    호출자가 상태 위치의 소유, 제외와 최초 생성 허용을 확인한 뒤 사용한다.
-    이미 있는 파일은 비어 있어도 열지 않는다. 오류 뒤 파일/보조 파일을 보존하며,
-    재시도는 초기화를 반복하기 전에 기존 기록을 조회해야 한다.
-    """
-    _sqlite()
-    _check_request(db_id, SCHEMA_VERSION, True)
-    if not isinstance(task, TaskPlan):
-        raise Problem("invalid_task_request", "첫 작업과 계획 입력을 확인해 주세요.", 2)
-    expected = task_record(task)
-    try:
-        schema = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
-                           for name in ("schema.sql", "connection.sql", "plan_decisions.sql"))
-    except (OSError, UnicodeError) as error:
-        raise Problem("state_schema_unavailable", "DB 구조 정의를 읽지 못했습니다. 배포 파일을 확인해 주세요.", 3) from error
-
-    with reserve_database(path):
-        with _transaction(path, write=True) as db:
-            if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is not None:
-                raise Problem("state_initialization_conflict", "새 DB 파일에 다른 구조가 있습니다. 덮거나 합치지 않습니다.")
-            # autocommit=True이므로 executescript가 기존 BEGIN을 암묵적으로 COMMIT하지 않는다.
-            # 배포 SQL에는 트랜잭션 제어를 넣지 않는다. 사용자 값은 아래에서 바인딩한다.
-            db.executescript(schema)
-            if not db.in_transaction:
-                raise Problem("state_transaction_ended", "DB 구조 생성 중 트랜잭션이 종료됐습니다. 남은 파일을 확인해 주세요.")
-            db.execute("INSERT INTO metadata(singleton, schema_version, db_id) VALUES(1, ?, ?)",
-                       (SCHEMA_VERSION, db_id))
-            prepare_task(db, task)
-            if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
-                raise Problem("state_constraint_failed", "초기 기록의 참조가 올바르지 않아 저장하지 않습니다.")
-            check_identity(db, db_id, SCHEMA_VERSION)
-        with transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION) as db:
-            actual = db.execute(
-                "SELECT t.id, t.target_json, t.request_json, p.id, p.reason, p.context_json, p.details_json "
-                "FROM tasks t JOIN plans p ON p.task_id = t.id WHERE t.id = ? AND p.id = ?",
-                (task.task_id, task.plan_id),
-            ).fetchone()
-            if actual != expected:
-                raise Problem("state_initialization_conflict", "저장 뒤 첫 작업/계획이 준비한 내용과 다릅니다. 남은 기록을 확인해 주세요.")
-
-
-def _sqlite():
+def _check_runtime():
     """파일을 만들거나 열기 전에 필요한 실행 환경을 확인한다."""
     if os.name != "nt":
         raise Problem("unsupported_platform", "현재 상태 저장 구현의 지원 대상은 Windows입니다.", 5)
@@ -158,9 +86,13 @@ def _check_request(db_id, schema_version, write):
 
 
 @contextmanager
-def _transaction(path: Path, *, write: bool):
-    """확인한 기존 파일 또는 직접 확보한 새 파일의 공통 SQL 수명을 관리한다."""
-    sqlite3 = _sqlite()
+def _open_transaction(path: Path, *, write: bool):
+    """확인한 기존 파일 또는 직접 확보한 새 파일의 공통 SQL 수명을 관리한다.
+
+    DB 식별/형식을 대조한 조회와 저장은 transaction을 사용한다. 최초 생성기는
+    파일 확보와 입력 검사를 먼저 마친 뒤 이 문맥 안에서 구조와 식별을 만든다.
+    """
+    sqlite3 = _check_runtime()
     # as_uri가 경로의 #, %와 공백 등을 인코딩한다. URI 옵션을 입력 문자열에 붙이지 않는다.
     uri = path.as_uri() + ("?mode=rw" if write else "?mode=ro")
     connection = None
