@@ -57,6 +57,40 @@ class DatabaseInitializationTests(unittest.TestCase):
                              db.execute("SELECT created_at FROM plans").fetchone())
         self.assertEqual({p.name for p in self.root.iterdir()}, {self.path.name})
 
+    def test_internal_preparation_uses_same_transaction_and_returns_after_reopen(self):
+        calls = []
+        def prepare(db):
+            self.assertTrue(db.in_transaction)
+            self.assertEqual(db.execute("SELECT id FROM tasks").fetchall(), [(self.task.task_id,)])
+            db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision) "
+                       "VALUES(1,'sample',?,0)", (str(self.root),))
+            calls.append(db)
+            return "prepared"
+        self.assertEqual(self.initialize(prepare=prepare), "prepared")
+        self.assertEqual(len(calls), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            calls[0].execute("SELECT 1")
+        with self.tx() as db:
+            self.assertEqual(db.execute("SELECT revision FROM current_connection").fetchone(), (0,))
+
+    def test_invalid_preparation_function_stops_before_file_creation(self):
+        for value in (False, "prepare", {}):
+            with self.subTest(value=value):
+                with self.assertRaises(Problem) as error:
+                    self.initialize(prepare=value)
+                self.assertEqual(error.exception.reason, "invalid_task_request")
+                self.assertFalse(self.path.exists())
+
+    def test_preparation_cannot_rewrite_the_first_plan(self):
+        def prepare(db):
+            db.execute("UPDATE plans SET reason='changed' WHERE id=?", (self.task.plan_id,))
+        with self.assertRaises(Problem) as error:
+            self.initialize(prepare=prepare)
+        self.assertEqual(error.exception.reason, "state_constraint_failed")
+        # 기존 계획 불변 제약이 COMMIT 전에 거부하므로 앞선 구조/첫 기록도 취소된다.
+        with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+            self.assertEqual(db.execute("SELECT name FROM sqlite_schema").fetchall(), [])
+
     def test_schema_can_resolve_all_declared_tables_views_and_foreign_keys(self):
         self.initialize()
         with self.tx() as db:

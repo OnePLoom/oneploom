@@ -1,4 +1,4 @@
-"""기존 작업 사본의 외부 WIKI 변경을 실제 입력에서 계획으로 준비한다."""
+"""실제 외부 WIKI 입력을 최초 준비 또는 기존 연결의 변경 계획으로 만든다."""
 
 from pathlib import Path
 
@@ -9,9 +9,11 @@ from ..plans.review import read_review
 from ..plans.store import prepare_plan
 from ..plans.validation import is_identifier
 from ..platforms.windows.paths import windows_path
+from ..state.database import SCHEMA_VERSION, transaction
+from ..state.initialization import initialize_database
 from .connection import read_map_state, resolve_connection
 from .discovery import find_module, resolve_project
-from .store import read_settings
+from .store import SavedSettings, read_settings
 
 
 def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, verification_id):
@@ -24,52 +26,19 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
     """
     if not db.in_transaction:
         raise Problem("state_transaction_required", "연결 계획은 확인한 DB의 쓰기 트랜잭션 안에서 준비해야 합니다.")
-    if (not isinstance(root, Path)
-            or not all(is_identifier(value) for value in (task_id, plan_id, verification_id))
-            or plan_id == verification_id):
-        raise Problem("invalid_connection_request", "프로젝트 루트와 작업/변경/검증 계획 식별자를 확인해 주세요.", 2)
-    try:
-        windows_path(str(root), absolute=True)
-        windows_path(wiki_path)
-        wiki_path.encode("utf-8")
-    except (ValueError, UnicodeError) as error:
-        raise Problem("invalid_connection_request", "프로젝트 절대 경로와 지원하는 Windows WIKI 경로가 필요합니다.", 2) from error
+    _check_request(root, wiki_path, task_id, plan_id, verification_id)
 
-    actual_root = resolve_project(str(root), root)
-    if actual_root != root:
-        raise Problem("project_mismatch", "발견한 프로젝트 루트를 그대로 전달해 주세요. 상위 프로젝트로 대체하지 않습니다.", 3)
-    module = find_module(root)
-    if module.local is not None and set(module.local) & {"wiki_path", "codex_path", "launch"}:
-        raise Problem("connection_migration_required", "기존 JSON의 운영 설정이 남아 있습니다. 이전 상태를 확인한 뒤 연결을 변경해 주세요.", 3)
-    if module.wiki["path"] is not None:
-        raise Problem("connection_conflict", "내부 WIKI를 외부 경로로 바꾸려면 공유 설정의 전환 계획이 필요합니다.", 3)
+    module = _connection_module(root)
     saved = read_settings(db, project_id=module.project_id, root=root)
 
-    # 사용자 상대 입력은 터미널의 CWD가 아닌 확인한 프로젝트 루트에서 해석한다.
-    candidate = Path(wiki_path)
-    if not candidate.is_absolute():
-        candidate = root / candidate
-    values = saved.values | {"wiki_path": str(candidate)}
-    connection = resolve_connection(root, module, values)
-    values["wiki_path"] = str(connection.wiki_root)
-    # 위치표의 내용/식별은 승인 뒤 변경 감지에 쓴다. 문서 본문을 DB에 복제하지 않는다.
-    mapping = read_map_state(connection.map_path)
+    values, mapping = _connection_values(root, module, wiki_path, saved.values)
     if values == saved.values:
         return None
     if saved.revision == 2**63 - 1:
         raise Problem("invalid_connection_state", "현재 연결의 변경 번호를 더 늘릴 수 없습니다. 기록을 보존하고 확인해 주세요.")
 
     operation = "wiki.connect"
-    task = TaskPlan(
-        task_id, plan_id,
-        {"project_id": module.project_id, "project_root": str(root),
-         "module_path": module.path.relative_to(root).as_posix()},
-        {"operation": operation, "wiki_path": str(connection.wiki_root)},
-        "외부 WIKI 연결 변경",
-        {"connection_revision": saved.revision, "before": saved.values,
-         "wiki": module.wiki, "map": mapping},
-        {"after": values},
-    )
+    task = _connection_task(root, module, saved, values, mapping, task_id, plan_id)
     ready = PlanCheck(
         "connection-ready", Requirement.REQUIRED, "현재 대상, 승인과 실행 조건 재확인",
         CheckStage.MINIMUM, ExecutionPolicy.FRESH,
@@ -101,3 +70,84 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
     )
     prepare_plan(db, task, revision=0, verification=verification, units=(unit,))
     return read_review(db, [task_id], operation=operation)
+
+
+def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id, task_id, plan_id, verification_id):
+    """명시적으로 허용된 새 DB에 연결 기준과 첫 변경 계획을 함께 준비한다.
+
+    호출자가 새 clone/기록 유실/이전 중단, 상태 위치/소유/제외와 생성 허용을 먼저
+    구분한다. 파일 부재만으로 호출하지 않는다. 기존 JSON/DB의 이전이나 자동 재개는
+    수행하지 않는다. 새 WIKI 선택은 아직 계획이며 승인/실제 적용은 별도다.
+    """
+    _check_request(root, wiki_path, task_id, plan_id, verification_id)
+    module = _connection_module(root)
+    initial = SavedSettings(0, {})
+    values, mapping = _connection_values(root, module, wiki_path, initial.values)
+    task = _connection_task(root, module, initial, values, mapping, task_id, plan_id)
+
+    def prepare(db):
+        db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision) VALUES(1,?,?,0)",
+                   (module.project_id, str(root)))
+        # 파일 생성 전 관측과 같은 요청인지 기존 prepare_task가 대조한다.
+        # 설치/위치표가 바뀌면 구조와 연결 기준까지 같은 트랜잭션에서 취소된다.
+        return prepare_connection(db, root, wiki_path, task_id=task_id, plan_id=plan_id,
+                                  verification_id=verification_id)
+
+    review = initialize_database(path, db_id=db_id, task=task, prepare=prepare)
+    with transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION) as db:
+        current = read_review(db, [task_id], operation="wiki.connect")
+        saved = read_settings(db, project_id=module.project_id, root=root)
+        if current != review or saved != initial:
+            raise Problem("connection_changed", "최초 준비 뒤 연결 또는 계획이 달라졌습니다. 남은 기록을 확인해 주세요.", 3)
+    return current
+
+
+def _check_request(root, wiki_path, task_id, plan_id, verification_id):
+    if (not isinstance(root, Path)
+            or not all(is_identifier(value) for value in (task_id, plan_id, verification_id))
+            or plan_id == verification_id):
+        raise Problem("invalid_connection_request", "프로젝트 루트와 작업/변경/검증 계획 식별자를 확인해 주세요.", 2)
+    try:
+        windows_path(str(root), absolute=True)
+        windows_path(wiki_path)
+        wiki_path.encode("utf-8")
+    except (ValueError, UnicodeError) as error:
+        raise Problem("invalid_connection_request", "프로젝트 절대 경로와 지원하는 Windows WIKI 경로가 필요합니다.", 2) from error
+
+
+def _connection_module(root):
+    actual_root = resolve_project(str(root), root)
+    if actual_root != root:
+        raise Problem("project_mismatch", "발견한 프로젝트 루트를 그대로 전달해 주세요. 상위 프로젝트로 대체하지 않습니다.", 3)
+    module = find_module(root)
+    if module.local is not None and set(module.local) & {"wiki_path", "codex_path", "launch"}:
+        raise Problem("connection_migration_required", "기존 JSON의 운영 설정이 남아 있습니다. 이전 상태를 확인한 뒤 연결을 변경해 주세요.", 3)
+    if module.wiki["path"] is not None:
+        raise Problem("connection_conflict", "내부 WIKI를 외부 경로로 바꾸려면 공유 설정의 전환 계획이 필요합니다.", 3)
+    return module
+
+
+def _connection_values(root, module, wiki_path, settings):
+    # 사용자 상대 입력은 터미널의 CWD가 아닌 확인한 프로젝트 루트에서 해석한다.
+    candidate = Path(wiki_path)
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    values = settings | {"wiki_path": str(candidate)}
+    connection = resolve_connection(root, module, values)
+    values["wiki_path"] = str(connection.wiki_root)
+    # 위치표의 내용/식별은 승인 뒤 변경 감지에 쓴다. 문서 본문을 DB에 복제하지 않는다.
+    mapping = read_map_state(connection.map_path)
+    return values, mapping
+
+
+def _connection_task(root, module, saved, values, mapping, task_id, plan_id):
+    return TaskPlan(
+        task_id, plan_id,
+        {"project_id": module.project_id, "project_root": str(root),
+         "module_path": module.path.relative_to(root).as_posix()},
+        {"operation": "wiki.connect", "wiki_path": values["wiki_path"]},
+        "외부 WIKI 연결 변경",
+        {"connection_revision": saved.revision, "before": saved.values,
+         "wiki": module.wiki, "map": mapping},
+        {"after": values},
+    )

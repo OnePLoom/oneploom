@@ -156,11 +156,11 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [plans/review.py](oneploom/plans/review.py) | 저장된 확인 범위의 읽기/해시와 확인 저장 전 재대조 |
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
-| [projects/planning.py](oneploom/projects/planning.py) | 실제 WIKI 입력과 현용 연결을 기존 변경 계획으로 구성 |
+| [projects/planning.py](oneploom/projects/planning.py) | 실제 WIKI 입력의 최초 준비와 현용 연결 변경의 계획 구성 |
 | [projects/changes.py](oneploom/projects/changes.py) | 승인한 연결 계획의 재대조, 현용 값과 적용 관측의 동일 DB 저장 |
 | [projects/store.py](oneploom/projects/store.py) | 확인한 DB에서 현용 연결 값의 조회 |
 
-공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 발견, 실제 WIKI 확인과 DB 조회는 `projects/config.py`의 JSON/값 해석을 사용한다. config가 discovery나 connection을 역으로 불러오지 않는다. 등록 목록의 번호 선택은 CLI가 담당하며 `projects/store.py`는 새 DB를 열지 않고 호출자가 제공한 트랜잭션을 사용한다. `projects/changes.py`도 받은 트랜잭션을 사용하고 DB를 새로 열지 않는다. 계획의 대상은 파일과 DB 연결로 구분해 그에 맞는 관측을 요구하며, DB 기반에 프로젝트 업무 코드를 역으로 넣지 않는다. 배포 패키지의 SQL 포함 검증은 남아 있다.
+공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. 제품 내부의 동기 준비 함수를 받으면 같은 트랜잭션에서 기능별 준비까지 수행하며, 프로젝트 업무를 state에 직접 넣지 않는다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 발견, 실제 WIKI 확인과 DB 조회는 `projects/config.py`의 JSON/값 해석을 사용한다. config가 discovery나 connection을 역으로 불러오지 않는다. 등록 목록의 번호 선택은 CLI가 담당하며 `projects/store.py`는 새 DB를 열지 않고 호출자가 제공한 트랜잭션을 사용한다. `projects/changes.py`도 받은 트랜잭션을 사용하고 DB를 새로 열지 않는다. 계획의 대상은 파일과 DB 연결로 구분해 그에 맞는 관측을 요구하며, DB 기반에 프로젝트 업무 코드를 역으로 넣지 않는다. 배포 패키지의 SQL 포함 검증은 남아 있다.
 
 DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 생성용 `state.initialization.initialize_database`를 호출한다. 경로/식별/실행 조건 검사와 저수준 연결은 `_`로 표시한 state 내부 보조 함수다. 초기화 조합은 같은 하위 기능 안에서 이를 재사용하며, 접두어를 실행 시 접근 차단으로 취급하지 않는다. 일반 명명 기준과 비교 근거는 개발 WIKI의 `development/standards.md`와 `discussions/development/package-layout.md`가 소유한다.
 
@@ -249,3 +249,5 @@ CI는 검증 목적별로 분리한다. 실행 환경, 필요한 권한, 발동 
 운영 흐름은 [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow)를 참고하고, 유형 단어는 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)와 일관되게 쓴다. 후자는 커밋 규약이며 브랜치 이름의 보편 표준을 규정하지 않는다.
 
 `tests/projects/test_planning.py`는 실제 Windows Git 작업 사본/제품 DB/위치표를 사용해 외부 WIKI 변경 계획을 준비한다. 다른 CWD의 상대 입력, 현재값/실행 선택 보존, 동일 요청 재전달과 취소, 원문/식별/변경 번호 변경, 기존 JSON/내부 WIKI/다른 사본 거부를 확인한다. 본문 읽기 오류와 준비 후 중단은 주입 검사로 구분하며, 실제 CLI 확인/적용과 최초 연결/이전의 완료를 뜻하지 않는다.
+
+`tests/projects/test_initial_connection.py`는 허용된 새 DB의 기준 행과 첫 계획 동시 준비, 기존 자료/입력 오류 보존, 준비 중 원본 변경/예외와 실제 자식 프로세스의 COMMIT 전후 종료를 확인한다. 승인과 적용은 기존 함수를 이어서 검사하며, 생성 함수의 성공을 최초 준비의 사용자 허가/상태 소유/CLI 자동 재개로 계산하지 않는다.
