@@ -48,7 +48,7 @@ def _read_scope(db, task_id):
     checks = [dict(id=r[1], requirement=r[2], reason=r[3], stage=r[4], execution_policy=r[5],
                    details=_object(r[6])) for r in rows["checks"]]
     changes = [dict(id=r[1], unit_id=r[2], position=r[3], action=r[4], details=_object(r[5]),
-                    candidate_id=r[6]) for r in rows["changes"]]
+                    candidate_id=r[6], target=r[7]) for r in rows["changes"]]
     units = [dict(id=r[1], requirement=r[2], apply_verification=r[3], restore_verification=r[4],
                   completion=_object(r[5]), dependencies=[d[2] for d in rows["dependencies"] if d[1] == r[1]],
                   apply_checks=[d[4] for d in rows["requirements"] if d[1:3] == (r[1], VerificationKind.APPLY.value)],
@@ -60,7 +60,7 @@ def _read_scope(db, task_id):
                                                verification["details"], tuple(PlanCheck(**c) for c in checks))
         unit_models = []
         for unit in units:
-            unit_changes = tuple(PlanChange(c["id"], c["position"], c["action"], c["details"], c["candidate_id"])
+            unit_changes = tuple(PlanChange(c["id"], c["position"], c["action"], c["details"], c["candidate_id"], c["target"])
                                  for c in changes if c["unit_id"] == unit["id"])
             unit_models.append(PlanUnit(**unit, changes=unit_changes))
         validate_plan(plan_id, verification_model, tuple(unit_models))

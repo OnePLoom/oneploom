@@ -1,17 +1,15 @@
 """기존 작업 사본의 외부 WIKI 변경을 실제 입력에서 계획으로 준비한다."""
 
-from dataclasses import asdict
 from pathlib import Path
 
 from ..errors import Problem
-from ..plans.models import (ChangeAction, CheckStage, ExecutionPolicy, PlanChange,
+from ..plans.models import (ChangeAction, ChangeTarget, CheckStage, ExecutionPolicy, PlanChange,
                             PlanCheck, PlanUnit, Requirement, TaskPlan, VerificationPlan)
 from ..plans.review import read_review
 from ..plans.store import prepare_plan
 from ..plans.validation import is_identifier
-from ..platforms.windows.files import file_state, protected_file
 from ..platforms.windows.paths import windows_path
-from .connection import resolve_connection
+from .connection import read_map_state, resolve_connection
 from .discovery import find_module, resolve_project
 from .store import read_settings
 
@@ -55,11 +53,7 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
     connection = resolve_connection(root, module, values)
     values["wiki_path"] = str(connection.wiki_root)
     # 위치표의 내용/식별은 승인 뒤 변경 감지에 쓴다. 문서 본문을 DB에 복제하지 않는다.
-    try:
-        with protected_file(connection.map_path) as stream:
-            mapping = {"path": str(connection.map_path), **asdict(file_state(stream))}
-    except OSError as error:
-        raise Problem("wiki_map_access_failed", "위치표 본문을 끝까지 읽지 못했습니다. 기존 연결을 보존합니다.") from error
+    mapping = read_map_state(connection.map_path)
     if values == saved.values:
         return None
     if saved.revision == 2**63 - 1:
@@ -101,7 +95,8 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
         {"apply_reason": "현용 연결과 적용 완료 기록을 같은 트랜잭션으로 저장",
          "restore_reason": "이번 적용 뒤 다른 변경이 없고 복원이 허용된 경우에만 이전 값 복원"},
         (PlanChange("connection-settings", 0, ChangeAction.MODIFY,
-                    {"table": "current_connection", "before": saved.values, "after": values}),),
+                    {"table": "current_connection", "before": saved.values, "after": values},
+                    target=ChangeTarget.CONNECTION),),
         apply_checks=(ready.id, applied.id), restore_checks=(restored.id,),
     )
     prepare_plan(db, task, revision=0, verification=verification, units=(unit,))

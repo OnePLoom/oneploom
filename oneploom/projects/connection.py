@@ -1,9 +1,10 @@
 """설정 값을 소비해 실제 WIKI 위치와 읽기 가능 여부를 확인한다."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..errors import Problem
+from ..platforms.windows.files import file_state, protected_file
 from ..platforms.windows.paths import check_local_path
 from .config import Module, parse_settings
 
@@ -16,6 +17,15 @@ class Connection:
     map_path: Path
     codex_path: Path | None
     launch: dict | None
+
+
+def read_map_state(path: Path):
+    """확인 전후의 위치표를 같은 파일 식별과 본문 해시로 대조한다. 의미 검증은 별도다."""
+    try:
+        with protected_file(path) as stream:
+            return {"path": str(path), **asdict(file_state(stream))}
+    except OSError as error:
+        raise Problem("wiki_map_access_failed", "위치표 본문을 끝까지 읽지 못했습니다. 기존 연결을 보존합니다.") from error
 
 
 def resolve_connection(root: Path, module: Module, settings: dict) -> Connection:

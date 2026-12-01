@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 from oneploom.errors import Problem
-from oneploom.plans.models import (ChangeAction, CheckStage, DecisionChannel, DecisionRequest,
+from oneploom.plans.models import (ChangeAction, ChangeTarget, CheckStage, DecisionChannel, DecisionRequest,
                                   ExecutionPolicy, PlanDecision, PlanKind, Requirement,
                                   VerificationKind)
 from oneploom.plans.store import prepare_plan, prepare_task, save_decisions
@@ -43,6 +43,7 @@ class SchemaValueTests(unittest.TestCase):
             CheckStage: {"minimum", "completion", "ci"},
             ExecutionPolicy: {"fresh", "tool_reuse"},
             ChangeAction: {"create", "modify", "delete", "rename"},
+            ChangeTarget: {"file", "connection"},
             VerificationKind: {"apply", "restore"},
             PlanKind: {"change", "verification", "maintenance"},
             PlanDecision: {"approved", "cancelled"},
@@ -64,7 +65,9 @@ class SchemaValueTests(unittest.TestCase):
             (Requirement, "INSERT INTO units VALUES('change','extra',?,'required','required','{}')"),
             (Requirement, "INSERT INTO units VALUES('change','extra','required',?,'required','{}')"),
             (Requirement, "INSERT INTO units VALUES('change','extra','required','required',?,'{}')"),
-            (ChangeAction, "INSERT INTO changes VALUES('change','extra','unit',0,?,'{}',NULL)"),
+            (ChangeAction, "INSERT INTO changes(plan_id,change_id,unit_id,position,action,details_json,candidate_id) VALUES('change','extra','unit',0,?,'{}',NULL)"),
+            (ChangeTarget, "INSERT INTO changes(plan_id,change_id,unit_id,position,action,details_json,candidate_id,target) "
+                           "VALUES('change','extra','unit',0,'modify','{}',NULL,?)"),
             (VerificationKind, "INSERT INTO unit_requirements VALUES('change','unit',?,'verify','check')"),
             (PlanDecision, "INSERT INTO plan_decisions VALUES('extra','change',NULL,?,"
                            "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','{}','now')"),
@@ -96,6 +99,23 @@ assert not any(name == prefix or name.startswith(prefix + '.') for name in sys.m
         result = subprocess.run([sys.executable, "-B", "-c", script],
                                 cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_connection_target_rejects_file_actions_candidates_and_duplicate_changes(self):
+        verification = verification_plan()
+        unit, notice = plan_units()
+        connection = replace(unit.changes[0], target=ChangeTarget.CONNECTION)
+        actual = validate_plan("plan-a", verification, (replace(unit, changes=(connection,)), notice))
+        self.assertIs(actual[1][0].changes[0].target, ChangeTarget.CONNECTION)
+        invalid = [(replace(connection, target="unknown"),),
+                   (replace(connection, action="create"),),
+                   (replace(connection, action="delete"),),
+                   (replace(connection, action="rename"),),
+                   (replace(connection, candidate_id="candidate"),),
+                   (connection, replace(connection, id="another", position=1))]
+        for changes in invalid:
+            with self.subTest(changes=changes), self.assertRaises(Problem) as caught:
+                validate_plan("plan-a", verification, (replace(unit, changes=changes), notice))
+            self.assertEqual(caught.exception.reason, "invalid_plan_request")
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows DB의 계획 고정 값")

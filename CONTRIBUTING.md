@@ -145,7 +145,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [cli.py](oneploom/cli.py) | 명령 해석과 사용자 입출력 |
 | [projects/discovery.py](oneploom/projects/discovery.py) | Git 작업 사본과 설치 위치 발견, 등록 목록 조회 |
 | [projects/config.py](oneploom/projects/config.py) | 발견 결과 자료형, JSON 읽기와 운영 설정 형식 검사 |
-| [projects/connection.py](oneploom/projects/connection.py) | 실제 WIKI와 위치표의 경계 및 읽기 가능 여부 확인 |
+| [projects/connection.py](oneploom/projects/connection.py) | 실제 WIKI 경계/읽기 확인과 위치표의 파일 식별/본문 해시 대조 |
 | [errors.py](oneploom/errors.py) | 설명과 종료 상태로 전달할 공통 `Problem` 오류 |
 | [platforms/windows/paths.py](oneploom/platforms/windows/paths.py) | Windows 경로 형식, 로컬 드라이브와 사용자 데이터 위치 확인 |
 | [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일 보호와 생성, 이름 변경 |
@@ -157,9 +157,10 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
 | [projects/planning.py](oneploom/projects/planning.py) | 실제 WIKI 입력과 현용 연결을 기존 변경 계획으로 구성 |
+| [projects/changes.py](oneploom/projects/changes.py) | 승인한 연결 계획의 재대조, 현용 값과 적용 관측의 동일 DB 저장 |
 | [projects/store.py](oneploom/projects/store.py) | 확인한 DB에서 현용 연결 값의 조회 |
 
-공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 발견, 실제 WIKI 확인과 DB 조회는 `projects/config.py`의 JSON/값 해석을 사용한다. config가 discovery나 connection을 역으로 불러오지 않는다. 등록 목록의 번호 선택은 CLI가 담당하며 `projects/store.py`는 새 DB를 열지 않고 호출자가 제공한 트랜잭션을 사용한다. 배포 패키지의 SQL 포함 검증은 남아 있다.
+공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 발견, 실제 WIKI 확인과 DB 조회는 `projects/config.py`의 JSON/값 해석을 사용한다. config가 discovery나 connection을 역으로 불러오지 않는다. 등록 목록의 번호 선택은 CLI가 담당하며 `projects/store.py`는 새 DB를 열지 않고 호출자가 제공한 트랜잭션을 사용한다. `projects/changes.py`도 받은 트랜잭션을 사용하고 DB를 새로 열지 않는다. 계획의 대상은 파일과 DB 연결로 구분해 그에 맞는 관측을 요구하며, DB 기반에 프로젝트 업무 코드를 역으로 넣지 않는다. 배포 패키지의 SQL 포함 검증은 남아 있다.
 
 DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 생성용 `state.initialization.initialize_database`를 호출한다. 경로/식별/실행 조건 검사와 저수준 연결은 `_`로 표시한 state 내부 보조 함수다. 초기화 조합은 같은 하위 기능 안에서 이를 재사용하며, 접두어를 실행 시 접근 차단으로 취급하지 않는다. 일반 명명 기준과 비교 근거는 개발 WIKI의 `development/standards.md`와 `discussions/development/package-layout.md`가 소유한다.
 
@@ -201,7 +202,7 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 
 `tests/state/test_boundaries.py`는 별도 Python 프로세스에서 DB 기반과 Windows 파일 보호만 불러와 상위 작업 모듈이 따라 로드되지 않는지 확인한다. 초기화 검사는 SQL별 누락/접근/해독 실패 때 파일이 생성되지 않는지, 다른 작업 폴더의 동명 SQL에 영향받지 않는지도 확인한다.
 
-현재 자동 검사는 개발 작업본의 발견, WIKI 경로 확인과 내부 저장 기반을 다룬다. 설치, 연결 변경의 전체 흐름, PATH 등록, 실제 Codex 대화와 배포 패키지 검증을 대신하지 않는다. 문서 변경은 링크/경로, 요구와 결정의 상태, 실제 검증 범위와 자격증명 포함 여부를 확인한다.
+현재 자동 검사는 개발 작업본의 발견, WIKI 경로 확인과 내부 저장 기반을 다룬다. 연결 계획/적용은 `tests/projects/`에서 같은 Windows 작업 사본 준비를 공유하고, 파일/DB 관측과 복원/완료 관계는 `tests/state/test_effects.py`에서 검사한다. 저장 전후 실제 자식 종료와 같은 요청 재전달도 포함하며 합성 보고서 참조의 관계 검사를 실제 WIKI 의미 검증으로 계산하지 않는다. 설치, 연결 변경의 전체 흐름, PATH 등록, 실제 Codex 대화와 배포 패키지 검증을 대신하지 않는다. 문서 변경은 링크/경로, 요구와 결정의 상태, 실제 검증 범위와 자격증명 포함 여부를 확인한다.
 
 단위/통합 검사와 실제 Windows 설치/사용 검증을 구분한다. 테스트 수나 커버리지 숫자를 보편적 합격선으로 만들지 않는다. 기능별 정상, 입력 경계, 오류, 중단, 재시도와 기존 사용자 변경 보존을 검토한다.
 

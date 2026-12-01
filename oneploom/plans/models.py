@@ -34,6 +34,12 @@ class ChangeAction(StrEnum):
 
 
 @unique
+class ChangeTarget(StrEnum):
+    FILE = "file"
+    CONNECTION = "connection"
+
+
+@unique
 class VerificationKind(StrEnum):
     APPLY = "apply"
     RESTORE = "restore"
@@ -103,6 +109,7 @@ class PlanChange:
     action: ChangeAction | str
     details: dict
     candidate_id: str | None = None
+    target: ChangeTarget | str = ChangeTarget.FILE
 
 
 @dataclass(frozen=True)
