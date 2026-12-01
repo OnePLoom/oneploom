@@ -10,9 +10,9 @@ class ImportBoundaryTests(unittest.TestCase):
     def test_database_and_file_protection_do_not_load_task_workflows(self):
         cases = (
             ("oneploom.state.database", ("oneploom.plans", "oneploom.state.initialization",
-                                         "oneploom.project", "oneploom.connection", "oneploom.cli")),
+                                         "oneploom.projects", "oneploom.cli")),
             ("oneploom.platforms.windows.files", ("oneploom.state", "oneploom.plans",
-                                                 "oneploom.project", "oneploom.connection", "oneploom.cli")),
+                                                 "oneploom.projects", "oneploom.cli")),
         )
         script = """
 import importlib, sys

@@ -1,12 +1,11 @@
-"""발견한 설정을 소비해 WIKI 연결을 읽기 전용으로 확인한다."""
+"""설정 값을 소비해 실제 WIKI 위치와 읽기 가능 여부를 확인한다."""
 
 from dataclasses import dataclass
 from pathlib import Path
-import re
 
-from .errors import Problem
-from .platforms.windows.paths import check_local_path, windows_path
-from .project import Module
+from ..errors import Problem
+from ..platforms.windows.paths import check_local_path
+from .config import Module, parse_settings
 
 
 @dataclass
@@ -17,51 +16,6 @@ class Connection:
     map_path: Path
     codex_path: Path | None
     launch: dict | None
-
-
-def execution_settings(local):
-    """저장된 실행 선택의 형식만 검사한다. 옵션의 적용 가능성은 호스트가 확인한다."""
-    codex = None
-    if "codex_path" in local:
-        try:
-            windows_path(local["codex_path"], absolute=True)
-            local["codex_path"].encode("utf-8")
-        except ValueError as error:
-            raise Problem("invalid_config", "codex_path에는 선택한 실행 파일의 Windows 절대 경로가 필요합니다.") from error
-        codex = Path(local["codex_path"])
-
-    launch = local.get("launch")
-    if "launch" in local:
-        if not isinstance(launch, dict) or set(launch) != {"args", "context"}:
-            raise Problem("invalid_config", "launch에는 args와 context가 모두 필요합니다. 기본값을 상속하려면 launch를 생략해 주세요.")
-        args = launch["args"]
-        if (not isinstance(args, list) or not args
-                or any(not isinstance(arg, str) or not arg.strip() or any(ord(c) < 32 for c in arg) for arg in args)):
-            raise Problem("invalid_config", "launch.args에는 비어 있지 않은 실행 옵션 문자열 배열이 필요합니다.")
-        try:
-            for arg in args:
-                arg.encode("utf-8")
-        except UnicodeError as error:
-            raise Problem("invalid_config", "실행 옵션에 UTF-8로 표현할 수 없는 문자가 있습니다.") from error
-        if not isinstance(launch["context"], str) or re.fullmatch(r"[0-9a-f]{64}", launch["context"]) is None:
-            raise Problem("invalid_config", "launch.context의 비교 값 형식을 확인해 주세요.")
-    return codex, launch
-
-
-def parse_settings(values):
-    """운영 연결의 허용 필드와 형식을 검사한다. 저장 위치나 실제 접근 가능 여부와 무관하다."""
-    if not isinstance(values, dict) or set(values) - {"wiki_path", "codex_path", "launch"}:
-        raise Problem("invalid_config", "운영 연결의 객체 형식 또는 필드를 확인해 주세요. 알 수 없는 값을 버리지 않습니다.")
-    wiki = None
-    if "wiki_path" in values:
-        try:
-            windows_path(values["wiki_path"], absolute=True)
-            values["wiki_path"].encode("utf-8")
-        except ValueError as error:
-            raise Problem("invalid_config", "wiki_path에는 WIKI의 Windows 절대 경로가 필요합니다.") from error
-        wiki = Path(values["wiki_path"])
-    codex, launch = execution_settings(values)
-    return wiki, codex, launch
 
 
 def resolve_connection(root: Path, module: Module, settings: dict) -> Connection:
