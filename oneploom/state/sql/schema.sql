@@ -87,12 +87,15 @@ CREATE TABLE changes (
     action TEXT NOT NULL CHECK (action IN ('create', 'modify', 'delete', 'rename')),
     details_json TEXT NOT NULL CHECK (typeof(details_json) = 'text' AND length(details_json) > 0),
     candidate_id TEXT,
+    target TEXT NOT NULL DEFAULT 'file' CHECK (target IN ('file', 'connection')),
     PRIMARY KEY (plan_id, change_id),
     UNIQUE (plan_id, unit_id, change_id),
     UNIQUE (plan_id, unit_id, position),
     FOREIGN KEY (plan_id, unit_id) REFERENCES units(plan_id, unit_id),
-    FOREIGN KEY (plan_id, candidate_id) REFERENCES artifacts(plan_id, id)
+    FOREIGN KEY (plan_id, candidate_id) REFERENCES artifacts(plan_id, id),
+    CHECK (target <> 'connection' OR (action = 'modify' AND candidate_id IS NULL))
 );
+CREATE UNIQUE INDEX changes_connection ON changes(plan_id, unit_id) WHERE target = 'connection';
 
 -- 시도와 관측. sequence는 시계 대신 요청 안의 준비 순서를 식별한다.
 CREATE TABLE attempts (
@@ -222,6 +225,18 @@ CREATE TABLE attempt_files (
         OR (after_presence = 'file' AND after_sha256 IS NOT NULL AND length(after_sha256) = 64 AND after_sha256 NOT GLOB '*[^0-9a-f]*')),
     CHECK ((observation = 'pending' AND observation_json IS NULL)
         OR (observation <> 'pending' AND observation_json IS NOT NULL AND length(observation_json) > 0))
+);
+
+-- DB 안에서 확정한 연결 변경. 파일 사본이나 파일 관측으로 대신 기록하지 않는다.
+CREATE TABLE attempt_connections (
+    attempt_id TEXT NOT NULL PRIMARY KEY,
+    change_id TEXT NOT NULL,
+    before_revision INTEGER NOT NULL CHECK (typeof(before_revision) = 'integer' AND before_revision >= 0),
+    after_revision INTEGER NOT NULL UNIQUE CHECK (typeof(after_revision) = 'integer' AND after_revision = before_revision + 1),
+    before_json TEXT NOT NULL CHECK (json_valid(before_json) AND json_type(before_json) = 'object'),
+    after_json TEXT NOT NULL CHECK (json_valid(after_json) AND json_type(after_json) = 'object'),
+    FOREIGN KEY (attempt_id, change_id) REFERENCES attempt_changes(attempt_id, change_id),
+    CHECK (before_json <> after_json)
 );
 
 CREATE TABLE unit_checks (
@@ -539,11 +554,15 @@ CREATE TRIGGER results_supplement BEFORE INSERT ON results BEGIN
 END;
 CREATE TRIGGER attempt_changes_kind BEFORE INSERT ON attempt_changes BEGIN
     SELECT CASE WHEN (SELECT kind FROM attempts WHERE id = NEW.attempt_id) NOT IN ('apply', 'restore')
-        THEN RAISE(ABORT, '파일 반영 시도가 필요합니다') END;
+        THEN RAISE(ABORT, '적용 또는 복원 시도가 필요합니다') END;
     SELECT CASE WHEN (SELECT state FROM attempts WHERE id = NEW.attempt_id) <> 'prepared'
         THEN RAISE(ABORT, '실행 준비 뒤 변경 목록을 바꿀 수 없습니다') END;
 END;
 CREATE TRIGGER attempt_files_owner BEFORE INSERT ON attempt_files BEGIN
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM attempt_changes a JOIN changes c ON c.plan_id = a.plan_id AND c.change_id = a.change_id
+        WHERE a.attempt_id = NEW.attempt_id AND a.change_id = NEW.change_id AND c.target = 'file')
+        THEN RAISE(ABORT, '파일 변경만 파일 관측으로 기록할 수 있습니다') END;
     SELECT CASE WHEN (SELECT state FROM attempts WHERE id = NEW.attempt_id) <> 'prepared'
         THEN RAISE(ABORT, '실행 준비 뒤 파일 목록을 바꿀 수 없습니다') END;
     SELECT CASE WHEN NEW.write_order <= (SELECT coalesce(max(write_order), 0) FROM attempt_files WHERE task_id = NEW.task_id)
@@ -562,6 +581,45 @@ CREATE TRIGGER attempt_files_owner BEFORE INSERT ON attempt_files BEGIN
         AND (f.root <> NEW.root OR f.path <> NEW.path OR f.before_presence <> NEW.after_presence
             OR b.sha256 IS NOT NEW.after_sha256))
         THEN RAISE(ABORT, '원래 적용 직전 상태와 복원 목표가 다릅니다') END;
+END;
+
+CREATE TRIGGER attempt_connections_owner BEFORE INSERT ON attempt_connections BEGIN
+    SELECT CASE WHEN NOT (CASE WHEN json_valid(NEW.before_json) AND json_valid(NEW.after_json)
+        THEN json_type(NEW.before_json) = 'object' AND json_type(NEW.after_json) = 'object' ELSE 0 END)
+        THEN RAISE(ABORT, '연결 관측에는 전후 JSON 객체가 필요합니다') END;
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM attempts a JOIN changes c ON c.plan_id = a.plan_id AND c.unit_id = a.unit_id
+        WHERE a.id = NEW.attempt_id AND c.change_id = NEW.change_id AND c.target = 'connection'
+        AND a.kind IN ('apply', 'restore') AND a.state = 'prepared' AND a.cancel_requested_at IS NULL)
+        THEN RAISE(ABORT, '취소되지 않은 연결 적용 또는 복원 준비가 필요합니다') END;
+    SELECT CASE WHEN (SELECT kind FROM attempts WHERE id = NEW.attempt_id) = 'apply' AND NOT EXISTS (
+        SELECT 1 FROM attempts a JOIN plans p ON p.id = a.plan_id
+        JOIN changes c ON c.plan_id = p.id AND c.change_id = NEW.change_id
+        WHERE a.id = NEW.attempt_id
+        AND json_extract(p.context_json, '$.connection_revision') IS NEW.before_revision
+        AND json_extract(p.context_json, '$.before') IS NEW.before_json
+        AND json_extract(p.details_json, '$.after') IS NEW.after_json
+        AND json_extract(c.details_json, '$.before') IS NEW.before_json
+        AND json_extract(c.details_json, '$.after') IS NEW.after_json)
+        THEN RAISE(ABORT, '연결 계획과 적용 전후 값이 다릅니다') END;
+    SELECT CASE WHEN (SELECT kind FROM attempts WHERE id = NEW.attempt_id) = 'restore' AND NOT EXISTS (
+        SELECT 1 FROM attempts a JOIN attempt_connections original ON original.attempt_id = a.restore_of
+        JOIN attempts applied ON applied.id = original.attempt_id
+        WHERE a.id = NEW.attempt_id AND applied.kind = 'apply' AND applied.state = 'ended'
+        AND original.change_id = NEW.change_id AND original.after_revision = NEW.before_revision
+        AND original.after_json = NEW.before_json AND original.before_json = NEW.after_json)
+        THEN RAISE(ABORT, '복원 대상 뒤의 변경을 덮거나 다른 연결을 복원할 수 없습니다') END;
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM current_connection c JOIN attempts a ON a.id = NEW.attempt_id
+        JOIN tasks t ON t.id = a.task_id
+        WHERE c.singleton = 1 AND c.project_id = json_extract(t.target_json, '$.project_id')
+        AND c.revision = NEW.after_revision
+        AND c.wiki_path IS json_extract(NEW.after_json, '$.wiki_path')
+        AND c.codex_path IS json_extract(NEW.after_json, '$.codex_path')
+        AND json(c.launch_args) IS json_extract(NEW.after_json, '$.launch.args')
+        AND c.launch_context IS json_extract(NEW.after_json, '$.launch.context'))
+        THEN RAISE(ABORT, '연결 관측과 DB의 현용 값이 다릅니다') END;
+
 END;
 
 -- 현재 참조와 관측의 변경. 호출자는 별도로 기대 revision을 WHERE에 지정한다.
@@ -636,10 +694,13 @@ CREATE TRIGGER unit_outcomes_complete BEFORE INSERT ON unit_outcomes BEGIN
         SELECT 1 FROM attempts a JOIN changes c ON c.plan_id = a.plan_id AND c.unit_id = a.unit_id
         WHERE a.id = NEW.attempt_id AND (
             NOT EXISTS (SELECT 1 FROM attempt_changes x WHERE x.attempt_id = a.id AND x.change_id = c.change_id)
-            OR (SELECT count(*) FROM attempt_files f WHERE f.attempt_id = a.id AND f.change_id = c.change_id AND f.observation = 'matched')
-                <> CASE c.action WHEN 'rename' THEN 2 ELSE 1 END))
+            OR (c.target = 'file' AND (SELECT count(*) FROM attempt_files f
+                WHERE f.attempt_id = a.id AND f.change_id = c.change_id AND f.observation = 'matched')
+                <> CASE c.action WHEN 'rename' THEN 2 ELSE 1 END)
+            OR (c.target = 'connection' AND NOT EXISTS (SELECT 1 FROM attempt_connections v
+                WHERE v.attempt_id = a.id AND v.change_id = c.change_id))))
         OR EXISTS (SELECT 1 FROM attempt_files WHERE attempt_id = NEW.attempt_id AND observation <> 'matched')
-        THEN RAISE(ABORT, '필수 파일의 반영 관측이 빠졌습니다') END;
+        THEN RAISE(ABORT, '필수 변경의 반영 관측이 빠졌습니다') END;
     SELECT CASE WHEN EXISTS (
         SELECT 1 FROM attempts a JOIN units u ON u.plan_id = a.plan_id AND u.unit_id = a.unit_id
         WHERE a.id = NEW.attempt_id AND (CASE a.kind WHEN 'apply' THEN u.apply_verification ELSE u.restore_verification END = 'undetermined'
@@ -979,3 +1040,6 @@ CREATE TRIGGER cleanup_claims_immutable BEFORE UPDATE ON cleanup_claims BEGIN SE
 CREATE TRIGGER cleanup_claims_preserve BEFORE DELETE ON cleanup_claims BEGIN SELECT RAISE(ABORT, '정리 사실과 이력은 삭제할 수 없습니다'); END;
 CREATE TRIGGER cleanup_observations_immutable BEFORE UPDATE ON cleanup_observations BEGIN SELECT RAISE(ABORT, '확정 원본은 변경할 수 없습니다'); END;
 CREATE TRIGGER cleanup_observations_preserve BEFORE DELETE ON cleanup_observations BEGIN SELECT RAISE(ABORT, '정리 사실과 이력은 삭제할 수 없습니다'); END;
+
+CREATE TRIGGER attempt_connections_immutable BEFORE UPDATE ON attempt_connections BEGIN SELECT RAISE(ABORT, '확정 연결 관측은 변경할 수 없습니다'); END;
+CREATE TRIGGER attempt_connections_preserve BEFORE DELETE ON attempt_connections BEGIN SELECT RAISE(ABORT, '연결 복원 근거는 삭제할 수 없습니다'); END;

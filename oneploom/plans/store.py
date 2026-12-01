@@ -60,7 +60,7 @@ def _plan_rows(plan_id, verification, units):
         rows["dependencies"].extend((plan_id, unit.id, d) for d in unit.dependencies)
         for change in unit.changes:
             rows["changes"].append((plan_id, change.id, unit.id, change.position, change.action.value,
-                                    json_object(change.details), change.candidate_id))
+                                    json_object(change.details), change.candidate_id, change.target.value))
         for kind, refs in ((VerificationKind.APPLY, unit.apply_checks),
                            (VerificationKind.RESTORE, unit.restore_checks)):
             rows["requirements"].extend((plan_id, unit.id, kind.value, verification.id, ref) for ref in refs)
@@ -74,7 +74,7 @@ def read_plan_rows(db, plan_id, verification_id):
                              "FROM checks WHERE plan_id=? ORDER BY check_id", (verification_id,)).fetchall(),
         "units": db.execute("SELECT plan_id, unit_id, requirement, apply_verification, restore_verification, completion_json "
                             "FROM units WHERE plan_id=? ORDER BY unit_id", (plan_id,)).fetchall(),
-        "changes": db.execute("SELECT plan_id, change_id, unit_id, position, action, details_json, candidate_id "
+        "changes": db.execute("SELECT plan_id, change_id, unit_id, position, action, details_json, candidate_id, target "
                               "FROM changes WHERE plan_id=? ORDER BY change_id", (plan_id,)).fetchall(),
         "dependencies": db.execute("SELECT plan_id, unit_id, predecessor_id FROM unit_dependencies "
                                    "WHERE plan_id=? ORDER BY unit_id, predecessor_id", (plan_id,)).fetchall(),
@@ -115,7 +115,7 @@ def prepare_plan(db, task: TaskPlan, *, revision: int, verification: Verificatio
             or db.execute("SELECT 1 FROM published_plans WHERE id=?", (task.plan_id,)).fetchone()):
         raise Problem("plan_conflict", "이미 사용했거나 일부만 구성된 계획을 덧붙여 완성하지 않습니다. 기존 기록을 확인해 주세요.")
     for row in expected["changes"]:
-        candidate_id = row[-1]
+        candidate_id = row[6]
         if candidate_id is not None:
             candidate = db.execute("SELECT plan_id, role, attempt_id FROM artifacts WHERE id=?", (candidate_id,)).fetchone()
             if candidate != (task.plan_id, "candidate", None):
@@ -127,8 +127,8 @@ def prepare_plan(db, task: TaskPlan, *, revision: int, verification: Verificatio
                    "VALUES(?,?,?,?,?,?,?)", expected["checks"])
     db.executemany("INSERT INTO units(plan_id,unit_id,requirement,apply_verification,restore_verification,completion_json) "
                    "VALUES(?,?,?,?,?,?)", expected["units"])
-    db.executemany("INSERT INTO changes(plan_id,change_id,unit_id,position,action,details_json,candidate_id) "
-                   "VALUES(?,?,?,?,?,?,?)", expected["changes"])
+    db.executemany("INSERT INTO changes(plan_id,change_id,unit_id,position,action,details_json,candidate_id,target) "
+                   "VALUES(?,?,?,?,?,?,?,?)", expected["changes"])
     db.executemany("INSERT INTO unit_dependencies(plan_id,unit_id,predecessor_id) VALUES(?,?,?)", expected["dependencies"])
     # 참조한 검증 계획은 여기서 고정되므로 모든 checks를 먼저 저장한다.
     db.executemany("INSERT INTO unit_requirements(plan_id,unit_id,kind,verification_plan_id,check_id) "

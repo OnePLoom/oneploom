@@ -6,7 +6,7 @@ import json
 import re
 
 from ..errors import Problem
-from .models import (ChangeAction, CheckStage, DecisionChannel, DecisionRequest,
+from .models import (ChangeAction, ChangeTarget, CheckStage, DecisionChannel, DecisionRequest,
                      ExecutionPolicy, PlanChange, PlanCheck, PlanDecision, PlanUnit,
                      Requirement, TaskPlan, VerificationPlan)
 
@@ -105,11 +105,15 @@ def validate_plan(plan_id, verification, units):
                     or (change.candidate_id is not None and not is_identifier(change.candidate_id))):
                 raise Problem("invalid_plan_request", "변경 식별자, 단위 안의 순서와 후보 참조를 확인해 주세요.", 2)
             try:
-                change = replace(change, action=ChangeAction(change.action))
+                change = replace(change, action=ChangeAction(change.action), target=ChangeTarget(change.target))
             except (ValueError, TypeError) as error:
                 raise Problem("invalid_plan_request", "변경 식별자, 단위 안의 순서와 후보 참조를 확인해 주세요.", 2) from error
             change_ids.add(change.id)
             positions.add(change.position)
+            if change.target == ChangeTarget.CONNECTION and (
+                    change.action != ChangeAction.MODIFY or change.candidate_id is not None
+                    or any(c.target == ChangeTarget.CONNECTION for c in changes)):
+                raise Problem("invalid_plan_request", "한 단위의 연결 변경은 후보 파일 없이 한 번의 값 수정으로 묶어야 합니다.", 2)
             changes.append(change)
         normalized_refs = []
         for requirement, refs in ((unit.apply_verification, unit.apply_checks),

@@ -143,7 +143,7 @@ class TaskPlanTests(unittest.TestCase):
     def test_confirmed_plan_stays_frozen_after_current_reference_is_removed(self):
         statements = (
             "INSERT INTO units VALUES('plan-a','late','required','undetermined','undetermined','{}')",
-            "INSERT INTO changes VALUES('plan-a','late','unit',0,'modify','{}',NULL)",
+            "INSERT INTO changes(plan_id,change_id,unit_id,position,action,details_json,candidate_id) VALUES('plan-a','late','unit',0,'modify','{}',NULL)",
             "INSERT INTO unit_dependencies VALUES('plan-a','unit','second')",
             "INSERT INTO unit_requirements VALUES('plan-a','unit','apply','verification','check')",
             "UPDATE plans SET reason='replacement' WHERE id='plan-a'",

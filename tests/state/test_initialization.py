@@ -62,7 +62,7 @@ class DatabaseInitializationTests(unittest.TestCase):
         with self.tx() as db:
             objects = db.execute("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'view')").fetchall()
             tables = {name for kind, name in objects if kind == "table"}
-            self.assertEqual(len(tables), 32)
+            self.assertEqual(len(tables), 33)
             for kind, name in objects:
                 with self.subTest(name=name):
                     # 이름은 제품 DDL에서 읽은 값이며 외부 입력을 SQL에 넣지 않는다.

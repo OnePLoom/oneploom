@@ -334,7 +334,7 @@ class PlanPreparationTests(unittest.TestCase):
             self.prepare(db)
         statements = ["INSERT INTO units VALUES('plan-a','late','required','undetermined','undetermined','{}')",
                       "INSERT INTO checks VALUES('verify-a','late','required','late','minimum','fresh','{}')",
-                      "INSERT INTO changes VALUES('plan-a','late','connection',1,'modify','{}',NULL)"]
+                      "INSERT INTO changes(plan_id,change_id,unit_id,position,action,details_json,candidate_id) VALUES('plan-a','late','connection',1,'modify','{}',NULL)"]
         before = self.path.read_bytes()
         for sql in statements:
             with self.subTest(sql=sql), self.assertRaises(Problem):

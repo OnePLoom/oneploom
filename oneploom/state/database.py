@@ -10,7 +10,7 @@ from ..errors import Problem
 from ..platforms.windows.paths import check_local_path, windows_path
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _state_path(path: Path) -> Path:
