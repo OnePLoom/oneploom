@@ -16,8 +16,9 @@ from oneploom.plans.models import (ChangeAction, CheckStage, DecisionChannel, De
                                   VerificationKind)
 from oneploom.plans.store import prepare_plan, prepare_task, save_decisions
 from oneploom.plans.validation import validate_plan
-from oneploom.storage import SCHEMA_VERSION, initialize_database, transaction
-from tests.test_database_initialization import task_plan
+from oneploom.state.database import SCHEMA_VERSION, transaction
+from oneploom.state.initialization import initialize_database
+from tests.state.test_initialization import task_plan
 from tests.plans.test_preparation import plan_units, verification_plan
 
 
@@ -26,7 +27,7 @@ class SchemaValueTests(unittest.TestCase):
         self.db = sqlite3.connect(":memory:", autocommit=True)
         self.addCleanup(self.db.close)
         self.db.execute("PRAGMA foreign_keys=ON")
-        source = Path(__file__).resolve().parents[2] / "oneploom"
+        source = Path(__file__).resolve().parents[2] / "oneploom/state/sql"
         for name in ("schema.sql", "connection.sql", "plan_decisions.sql"):
             self.db.executescript((source / name).read_text(encoding="utf-8"))
         self.db.execute("INSERT INTO tasks(id,target_json,request_json,created_at) VALUES('task','{}','{}','now')")
@@ -89,7 +90,7 @@ class SchemaValueTests(unittest.TestCase):
 import sys
 import oneploom.plans.models
 import oneploom.plans.validation
-blocked = ('oneploom.plans.store', 'oneploom.storage', 'oneploom.cli', 'oneploom.platforms', 'sqlite3')
+blocked = ('oneploom.plans.store', 'oneploom.state', 'oneploom.cli', 'oneploom.platforms', 'sqlite3')
 assert not any(name == prefix or name.startswith(prefix + '.') for name in sys.modules for prefix in blocked)
 """
         result = subprocess.run([sys.executable, "-B", "-c", script],

@@ -12,8 +12,9 @@ import unittest
 from oneploom.plans.models import DecisionRequest
 from oneploom.plans.store import prepare_task, save_decisions
 from oneploom.errors import Problem
-from oneploom.storage import SCHEMA_VERSION, initialize_database, transaction
-from tests.test_database_initialization import task_plan
+from oneploom.state.database import SCHEMA_VERSION, transaction
+from oneploom.state.initialization import initialize_database
+from tests.state.test_initialization import task_plan
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows 제품 DB의 작업과 계획")

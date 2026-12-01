@@ -281,6 +281,31 @@ def candidate_file(path: Path):
             yield stream
 
 
+@contextmanager
+def reserve_database(path: Path):
+    """SQLite 초기화/백업에 사용할 새 파일만 확보하고 이름과 부모를 보호한다.
+
+    호출자는 최초 생성의 승인, 위치/소유와 제외 효력을 먼저 확인한다. 부모는
+    존재해야 하며 기존 파일은 빈 파일이어도 재사용하지 않는다. 반환한 경로를
+    SQLite의 mode=rw로 열고, 모든 연결을 이 문맥 안에서 닫아야 한다.
+    읽기/쓰기는 SQLite와 공유한다. 임의 원시 쓰기나 늦은 하드 링크까지 차단하지
+    않으며 승인/실행 소유와 SQLite 트랜잭션을 대신하지 않는다.
+    이 함수는 스키마/초기 기록을 만들지 않고 오류 뒤 파일을 삭제하지 않는다.
+    정상 종료도 DB 초기화 완료가 아니다. 호출자가 실제 기록을 검증해야 한다.
+    """
+    check_file_path(path)
+    import msvcrt
+
+    api = file_api()
+    with protected_parents(api, path) as parent:
+        access = win32.GENERIC_READ | win32.GENERIC_WRITE | win32.SYNCHRONIZE
+        share = win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE
+        handle = create_handle(parent, path.name, access=access, share=share)
+        with checked_stream(api, handle, path) as stream:
+            yield path
+            check_handle(api, msvcrt.get_osfhandle(stream.fileno()), path, directory=False)
+
+
 def file_state(stream) -> FileState:
     """보호한 스트림에서 실제 파일 식별과 전체 본문 해시를 읽고 원래 읽기 위치로 돌아온다."""
     position = stream.tell()

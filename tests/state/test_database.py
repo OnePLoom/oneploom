@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
-from oneploom.storage import transaction
+from oneploom.state.database import transaction
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows SQLite 파일 검사")
@@ -85,7 +85,7 @@ class StorageTests(unittest.TestCase):
 
     def test_missing_between_path_check_and_open_is_not_created(self):
         missing = self.root / "disappeared.db"
-        with patch("oneploom.storage.state_path", return_value=missing):
+        with patch("oneploom.state.database._state_path", return_value=missing):
             for write in (False, True):
                 with self.subTest(write=write), self.assertRaises(Problem):
                     with self.tx(write=write):
@@ -119,7 +119,7 @@ class StorageTests(unittest.TestCase):
                        {"schema_version": 0}, {"schema_version": 1.0},
                        {"schema_version": 2**63}, {"write": 1}):
             args = {"db_id": "test-db", "schema_version": 1, **values}
-            with self.subTest(values=values), patch("oneploom.storage.state_path") as path_check:
+            with self.subTest(values=values), patch("oneploom.state.database._state_path") as path_check:
                 with self.assertRaises(Problem) as caught:
                     with transaction(self.path, **args):
                         self.fail("invalid request accepted")
@@ -224,7 +224,7 @@ class StorageTests(unittest.TestCase):
             with self.tx():
                 self.fail("missing sqlite accepted")
         self.assertEqual(caught.exception.reason, "sqlite_unavailable")
-        with patch("oneploom.storage.sys.version_info", (3, 11, 9)), self.assertRaises(Problem) as caught:
+        with patch("oneploom.state.database.sys.version_info", (3, 11, 9)), self.assertRaises(Problem) as caught:
             with self.tx():
                 self.fail("unsupported Python accepted")
         self.assertEqual(caught.exception.reason, "sqlite_unavailable")
@@ -289,7 +289,7 @@ class StorageTests(unittest.TestCase):
 import sys
 from pathlib import Path
 from oneploom.errors import Problem
-from oneploom.storage import transaction
+from oneploom.state.database import transaction
 try:
     with transaction(Path(sys.argv[1]), db_id='test-db', schema_version=1, write=True):
         raise SystemExit('unexpected write access')
@@ -299,7 +299,7 @@ except Problem as error:
         with self.tx(write=True) as db:
             db.execute("INSERT INTO parents VALUES(1)")
             result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", script, str(self.path)],
-                                    cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                                    cwd=Path(__file__).resolve().parents[2], capture_output=True,
                                     text=True, encoding="utf-8", timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "state_busy")
@@ -313,7 +313,7 @@ except Problem as error:
 import os
 import sys
 from pathlib import Path
-from oneploom.storage import transaction
+from oneploom.state.database import transaction
 with transaction(Path(sys.argv[1]), db_id='test-db', schema_version=1, write=True) as db:
     db.execute('INSERT INTO parents VALUES(2)')
     db.execute('INSERT INTO payloads VALUES(zeroblob(?))', (4 * 1024 * 1024,))
@@ -322,7 +322,7 @@ with transaction(Path(sys.argv[1]), db_id='test-db', schema_version=1, write=Tru
         # 큰 fixture로 실제 journal을 남긴 뒤 finally/close 없이 시험 자식만 종료한다.
         # 10초는 시험 프로세스의 정지 감지이며 제품 명령의 시간 제한이 아니다.
         result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", script, str(self.path)],
-                                cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                                cwd=Path(__file__).resolve().parents[2], capture_output=True,
                                 text=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, 17, result.stderr)
         journal = Path(str(self.path) + "-journal")

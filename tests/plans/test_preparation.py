@@ -15,8 +15,9 @@ from unittest.mock import patch
 from oneploom.plans.models import DecisionRequest, PlanChange, PlanCheck, PlanUnit, VerificationPlan
 from oneploom.plans.store import prepare_plan, prepare_task, save_decisions
 from oneploom.errors import Problem
-from oneploom.storage import SCHEMA_VERSION, initialize_database, transaction
-from tests.test_database_initialization import task_plan
+from oneploom.state.database import SCHEMA_VERSION, transaction
+from oneploom.state.initialization import initialize_database
+from tests.state.test_initialization import task_plan
 
 
 def verification_plan(**changes):
@@ -372,8 +373,8 @@ import os, sqlite3, sys
 from pathlib import Path
 from unittest.mock import patch
 from oneploom.plans.store import prepare_plan
-from oneploom.storage import transaction, SCHEMA_VERSION
-from tests.test_database_initialization import task_plan
+from oneploom.state.database import transaction, SCHEMA_VERSION
+from tests.state.test_initialization import task_plan
 from tests.plans.test_preparation import verification_plan, plan_units
 original = sqlite3.connect
 class Interrupted(sqlite3.Connection):

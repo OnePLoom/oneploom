@@ -151,9 +151,13 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [plans/models.py](oneploom/plans/models.py) | 작업, 계획, 확인 입력 자료형과 의미별 고정 값 |
 | [plans/validation.py](oneploom/plans/validation.py) | 입력 형식, 고정 값, 선행 관계와 검사 의무의 검증 |
 | [plans/store.py](oneploom/plans/store.py) | 검증한 계획/확인 기록의 DB 저장과 재전달 대조 |
-| [storage.py](oneploom/storage.py), [connection_store.py](oneploom/connection_store.py) | DB 수명과 초기화, 연결 값의 조회 |
+| [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
+| [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
+| [connection_store.py](oneploom/connection_store.py) | 현용 연결 값의 조회 |
 
-공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. SQL은 현재 `oneploom/`의 제품 정의를 사용한다. DB 기반과 프로젝트 연결의 후속 분리, 배포 패키지의 SQL 포함 여부는 각각 해당 변경에서 검증한다.
+공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 연결의 후속 분리와 배포 패키지의 SQL 포함 검증은 남아 있다.
+
+DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 생성용 `state.initialization.initialize_database`를 호출한다. 경로/식별/실행 조건 검사와 저수준 연결은 `_`로 표시한 state 내부 보조 함수다. 초기화 조합은 같은 하위 기능 안에서 이를 재사용하며, 접두어를 실행 시 접근 차단으로 취급하지 않는다. 일반 명명 기준과 비교 근거는 개발 WIKI의 `development/standards.md`와 `discussions/development/package-layout.md`가 소유한다.
 
 ## 검사와 문서
 
@@ -165,7 +169,7 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 
 `tests/test_cli.py`는 입력과 선택, `tests/test_project.py`는 프로젝트 경로/설정과 실제 Git 경계, `tests/test_windows.py`는 Windows 경로 형식과 사용자 폴더 조회, `tests/test_process.py`는 실제 Python/PowerShell 프로세스와 파일 접근 실패를 확인한다. 합성 Git 작업 사본은 임시 폴더에서 만들고 검사 후 정리한다. 기존 프로젝트와 사용자 설정을 수정하지 않는다. Windows 이외의 OS에서 건너뛴 검사를 통과로 세지 않는다.
 
-`tests/test_connection.py`는 등록된 WIKI와 위치표의 경계/읽기 확인을, `tests/test_storage.py`는 기존 SQLite 파일의 조회/쓰기와 트랜잭션 실패 처리를 확인한다. 저장 검사는 작은 합성 관계로 파일 DB를 만들며 전체 제품 DDL의 검증은 아니다. 별도 시험 자식 프로세스의 비정상 종료와 실제 journal 복구를 확인하고, 설정 부재나 저장/취소/종료 오류의 일부는 주입 검사로 구분한다. 시험 자식의 정지 감지 시간은 제품 명령의 시간 제한으로 사용하지 않는다.
+`tests/test_connection.py`는 등록된 WIKI와 위치표의 경계/읽기 확인을, `tests/state/test_database.py`는 기존 SQLite 파일의 조회/쓰기와 트랜잭션 실패 처리를 확인한다. 저장 검사는 작은 합성 관계로 파일 DB를 만들며 전체 제품 DDL의 검증은 아니다. 별도 시험 자식 프로세스의 비정상 종료와 실제 journal 복구를 확인하고, 설정 부재나 저장/취소/종료 오류의 일부는 주입 검사로 구분한다. 시험 자식의 정지 감지 시간은 제품 명령의 시간 제한으로 사용하지 않는다.
 
 `tests/test_files.py`는 합성 파일의 배타적 읽기, 부모 경로 보호, 다른 프로세스의 접근과 종료 뒤 핸들 반환을 검사한다. 새 하드 링크가 보호 중에도 추가될 수 있는 한계도 재현한다. 이 내부 읽기 기능은 설정 파일의 반영/복구를 제공하지 않으며, 핸들 획득만으로 쓰기 소유나 전체 저장 안전성을 확정하지 않는다.
 
@@ -173,9 +177,9 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 
 `tests/test_file_creation.py`는 새 후보를 만드는 동안 기존 파일/폴더와 늦게 생긴 대상을 보존하는지 검사한다. 실제 Windows의 문자 경계, 다른 프로세스의 접근/파일 생성, 부모 정션 변경과 강제 종료를 확인하며, 변환/반환 실패는 주입 검사로 구분한다. 새 하드 링크 생성까지 막는 보호는 아니며, 오류 뒤 남은 후보를 저장 완료나 삭제 가능한 자료로 자동 판단하지 않는다. 기존 파일과 신규 후보는 같은 스트림 수명 관리를 사용하므로 보호 읽기/이름 변경 검사도 함께 확인한다.
 
-`tests/test_database_creation.py`는 새 DB 파일의 보호와 SQLite 연결을 함께 검사한다. 기존 파일/폴더 보존, 늦은 부모 정션, 다른 프로세스의 이름 변경/삭제/교체, SQLite 작성자 잠금과 초기화 전후 종료를 확인한다. 초기 기록은 작은 합성 관계이며 전체 제품 생성기 검사가 아니다. 기존 후보의 배타적 접근은 그대로 검사하고, DB용 공유가 원시 파일 쓰기나 새 하드 링크를 차단하지 않는 한계도 구분한다. 빈 파일이나 생성 도중 남은 파일은 정상 DB로 재사용하지 않는다.
+`tests/platforms/windows/test_database_creation.py`는 새 DB 파일의 보호와 SQLite 연결을 함께 검사한다. 기존 파일/폴더 보존, 늦은 부모 정션, 다른 프로세스의 이름 변경/삭제/교체, SQLite 작성자 잠금과 초기화 전후 종료를 확인한다. 초기 기록은 작은 합성 관계이며 전체 제품 생성기 검사가 아니다. 기존 후보의 배타적 접근은 그대로 검사하고, DB용 공유가 원시 파일 쓰기나 새 하드 링크를 차단하지 않는 한계도 구분한다. 빈 파일이나 생성 도중 남은 파일은 정상 DB로 재사용하지 않는다.
 
-`tests/test_database_initialization.py`는 제품 SQL 정의로 새 DB와 첫 작업/계획을 생성하고 재연결해 확인한다. 구조/기록 생성 실패의 원자성, 기존 파일 보존, COMMIT 전후의 실제 시험 프로세스 종료와 재조회, 저장/종료 오류를 검사한다. `tests/plans/test_task.py`는 같은 DB의 후속 작업, 동일 입력 재전달, 다른 내용/일부 기록 충돌과 승인/취소 뒤 계획의 고정을 확인한다. 초안 준비를 사용자 확인이나 설치 완료로 처리하지 않으며, 상태 위치의 소유/제외 확인과 CLI 초기화/재개는 별도 검증 대상이다.
+`tests/state/test_initialization.py`는 제품 SQL 정의로 새 DB와 첫 작업/계획을 생성하고 재연결해 확인한다. 구조/기록 생성 실패의 원자성, 기존 파일 보존, COMMIT 전후의 실제 시험 프로세스 종료와 재조회, 저장/종료 오류를 검사한다. `tests/plans/test_task.py`는 같은 DB의 후속 작업, 동일 입력 재전달, 다른 내용/일부 기록 충돌과 승인/취소 뒤 계획의 고정을 확인한다. 초안 준비를 사용자 확인이나 설치 완료로 처리하지 않으며, 상태 위치의 소유/제외 확인과 CLI 초기화/재개는 별도 검증 대상이다.
 
 `tests/plans/test_preparation.py`는 첫 변경 계획의 단위와 선행 관계, 변경 순서, 적용/복원 검사 의무를 함께 저장하고 마지막에 현재 계획을 연결하는 내부 처리를 검사한다. 동일 재전달의 무변경, 누락/중복/순환과 다른 계획의 후보 거부, 오래된 요청/일부 기록 보존, 단계별 저장 오류와 취소 및 COMMIT 전후 실제 자식 프로세스 종료를 확인한다. JSON 상세의 업무 의미, 실제 후보 파일의 유효성, 확인 범위 해시와 CLI 적용은 이 검사의 범위가 아니다.
 
@@ -186,6 +190,8 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 `tests/plans/test_decisions.py`는 기존 계획에 연결하는 승인/취소 이력의 묶음 저장을 확인한다. 부모 작업/계획은 합성 관계이며 확인 이력은 제품 SQL을 사용한다. 동일 입력의 재전달, 변경된 계획/결정 거부, 실제 별도 프로세스의 잠금/종료와 전체 취소를 검사한다. 두 번째 저장의 실패는 주입 검사다. 사용자 확인 화면, 범위 해시 계산, 최초 DB 준비/이전과 파일 적용은 이 검사의 범위가 아니다.
 
 `tests/plans/test_values.py`는 실제 제품 SQL의 허용값과 표준 Enum의 일치, 문자열/Enum 재전달의 DB 보존, 잘못된 고정 값의 거부와 자료형/검증 모듈의 독립성을 확인한다. 일반 JSON 상세에 Enum을 암묵적으로 허용하지 않는 경계도 검사한다.
+
+`tests/state/test_boundaries.py`는 별도 Python 프로세스에서 DB 기반과 Windows 파일 보호만 불러와 상위 작업 모듈이 따라 로드되지 않는지 확인한다. 초기화 검사는 SQL별 누락/접근/해독 실패 때 파일이 생성되지 않는지, 다른 작업 폴더의 동명 SQL에 영향받지 않는지도 확인한다.
 
 현재 자동 검사는 개발 작업본의 발견, WIKI 경로 확인과 내부 저장 기반을 다룬다. 설치, 연결 변경의 전체 흐름, PATH 등록, 실제 Codex 대화와 배포 패키지 검증을 대신하지 않는다. 문서 변경은 링크/경로, 요구와 결정의 상태, 실제 검증 범위와 자격증명 포함 여부를 확인한다.
 
