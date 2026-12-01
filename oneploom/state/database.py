@@ -7,7 +7,9 @@ import stat
 import sys
 
 from ..errors import Problem
+from ..platforms.windows.files import protected_file
 from ..platforms.windows.paths import check_local_path, windows_path
+from .header import _check_header
 
 
 SCHEMA_VERSION = 2
@@ -32,17 +34,36 @@ def _state_path(path: Path) -> Path:
         raise Problem("state_access_failed", "상태 DB에 접근하지 못했습니다. 기존 파일과 권한을 확인해 주세요.") from error
 
 
-def _check_identity(connection, db_id: str, schema_version: int) -> None:
-    """같은 트랜잭션에서 DB 식별과 호출자가 지원하는 정확한 형식을 대조한다."""
+def _check_identity(connection, db_id: str | None, schema_version: int) -> None:
+    """형식과 식별을 검사한다. 최초 조회만 예상 ID 없이 읽고 대상은 호출자가 대조한다."""
     rows = connection.execute("SELECT singleton, db_id, schema_version FROM metadata").fetchmany(2)
     if (len(rows) != 1 or type(rows[0][0]) is not int or rows[0][0] != 1
             or not isinstance(rows[0][1], str) or not rows[0][1].strip()
             or type(rows[0][2]) is not int or rows[0][2] <= 0):
         raise Problem("invalid_state_identity", "상태 DB의 식별 정보가 올바르지 않습니다. 기존 파일을 보존하고 확인해 주세요.")
-    if rows[0][1] != db_id:
+    if db_id is not None and rows[0][1] != db_id:
         raise Problem("state_mismatch", "요청한 상태 DB와 실제 DB의 식별자가 다릅니다. 다른 작업의 기록을 사용하지 않습니다.")
     if rows[0][2] != schema_version:
         raise Problem("unsupported_state_version", "현재 작업이 지원하는 DB 형식과 다릅니다. 자동 변환하지 않습니다.", 5)
+
+
+@contextmanager
+def inspect_database(path: Path):
+    """프로젝트가 지정한 기존 DB를 읽기 전용으로 조사한다. 예상 ID 없는 쓰기는 허용하지 않는다.
+
+    최초 조회에서는 DB ID를 아직 모를 수 있다. 지원 형식과 식별 행을 확인한 뒤
+    호출자가 같은 조회 안에서 현재 프로젝트/작업 사본을 대조해야 한다. 이 함수는
+    파일의 소유, 생성 허용이나 자동 재개의 근거가 아니며 기존 기록을 수정하지 않는다.
+    """
+    _check_runtime()
+    path = _state_path(path)
+    # 읽기 공유만 허용해 머리말 검사와 SQLite 조회 사이의 교체/쓰기 전환을 막는다.
+    # WAL은 mode=ro여도 보조 파일을 만들 수 있어 SQLite 연결 전에 거부한다.
+    with protected_file(path, read_shared=True) as stream:
+        _check_header(stream)
+        with _open_transaction(path, write=False) as connection:
+            _check_identity(connection, None, SCHEMA_VERSION)
+            yield connection
 
 
 @contextmanager

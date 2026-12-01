@@ -10,6 +10,10 @@ import sys
 import tempfile
 import unittest
 
+from oneploom.state.database import SCHEMA_VERSION, transaction
+from oneploom.state.initialization import initialize_database
+from tests.state.test_initialization import task_plan
+
 @unittest.skipUnless(os.name == "nt", "실제 Windows 프로세스 검사")
 class ProcessTests(unittest.TestCase):
     def setUp(self):
@@ -25,9 +29,22 @@ class ProcessTests(unittest.TestCase):
         (module / "cli.py").write_text('raise RuntimeError("must not run")', encoding="utf-8")
         (self.root / "docs").mkdir()
         (self.root / "docs/map.json").write_text("{}", encoding="utf-8")
+        self.prepare_database(self.root)
         self.source = Path(__file__).resolve().parents[1]
         self.env = os.environ.copy()
         self.env["PYTHONPATH"] = str(self.source)
+
+    def prepare_database(self, root, wiki=None):
+        path = root / ".harness/state/state.db"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            initialize_database(path, db_id="process-db", task=task_plan())
+            with transaction(path, db_id="process-db", schema_version=SCHEMA_VERSION, write=True) as db:
+                db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision) VALUES(1,?,?,0)",
+                           ("test", str(root)))
+        if wiki is not None:
+            with transaction(path, db_id="process-db", schema_version=SCHEMA_VERSION, write=True) as db:
+                db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1", (str(wiki),))
 
     def run_cli(self, *args, cwd=None):
         return subprocess.run([sys.executable, "-B", "-m", "oneploom.cli", *args],
@@ -61,9 +78,10 @@ class ProcessTests(unittest.TestCase):
         (self.root / "docs").rename(external)
         shared = self.root / "oneploom/project.json"
         shared.write_text('{"project_id":"test","wiki":{"path":null,"map":"map.json"}}', encoding="utf-8")
-        (self.root / ".harness").mkdir()
+        (self.root / ".harness").mkdir(exist_ok=True)
         local = self.root / ".harness/local.json"
-        local.write_text(json.dumps({"project_id": "test", "project_root": str(self.root), "wiki_path": str(external)}), encoding="utf-8")
+        local.write_text(json.dumps({"project_id": "test", "project_root": str(self.root)}), encoding="utf-8")
+        self.prepare_database(self.root, external)
         before = {str(p): p.read_bytes() for p in self.base.rglob("*") if p.is_file()}
         for command in ("start", "resume"):
             with self.subTest(command=command):
@@ -82,7 +100,7 @@ class ProcessTests(unittest.TestCase):
         output = json.loads(result.stdout)
         self.assertEqual(output["reason"], "wiki_not_connected")
         self.assertNotIn("wiki_root", output)
-        self.assertFalse((self.root / ".harness").exists())
+        self.assertTrue((self.root / ".harness/state/state.db").is_file())
 
     def test_two_projects_with_same_id_keep_separate_external_wikis(self):
         second = self.base / "프로젝트 B"
@@ -95,8 +113,9 @@ class ProcessTests(unittest.TestCase):
             wiki.mkdir()
             (wiki / "map.json").write_text("{}", encoding="utf-8")
             (root / "oneploom/project.json").write_text('{"project_id":"test","wiki":{"path":null,"map":"map.json"}}', encoding="utf-8")
-            (root / ".harness").mkdir()
-            (root / ".harness/local.json").write_text(json.dumps({"project_id": "test", "project_root": str(root), "wiki_path": str(wiki)}), encoding="utf-8")
+            (root / ".harness").mkdir(exist_ok=True)
+            (root / ".harness/local.json").write_text(json.dumps({"project_id": "test", "project_root": str(root)}), encoding="utf-8")
+            self.prepare_database(root, wiki)
         before = {str(p): p.read_bytes() for p in self.base.rglob("*") if p.is_file()}
         for root, wiki in targets:
             with self.subTest(root=root):
@@ -108,7 +127,7 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(before, {str(p): p.read_bytes() for p in self.base.rglob("*") if p.is_file()})
 
     def test_invalid_saved_execution_choice_stops_without_echoing_input(self):
-        (self.root / ".harness").mkdir()
+        (self.root / ".harness").mkdir(exist_ok=True)
         local = self.root / ".harness/local.json"
         content = json.dumps({"project_id": "test", "project_root": str(self.root), "launch": {"args": "SECRET_VALUE", "context": "a" * 64}})
         local.write_text(content, encoding="utf-8")

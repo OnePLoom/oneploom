@@ -144,6 +144,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | --- | --- |
 | [cli.py](oneploom/cli.py) | 명령 해석과 사용자 입출력 |
 | [projects/discovery.py](oneploom/projects/discovery.py) | Git 작업 사본과 설치 위치 발견, 등록 목록 조회 |
+| [projects/loading.py](oneploom/projects/loading.py) | 시작 전 DB 연결 조회, 작업 사본 대조와 기존 JSON의 이전/충돌 분기 |
 | [projects/config.py](oneploom/projects/config.py) | 발견 결과 자료형, JSON 읽기와 운영 설정 형식 검사 |
 | [projects/connection.py](oneploom/projects/connection.py) | 실제 WIKI 경계/읽기 확인과 위치표의 파일 식별/본문 해시 대조 |
 | [errors.py](oneploom/errors.py) | 설명과 종료 상태로 전달할 공통 `Problem` 오류 |
@@ -155,6 +156,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [plans/store.py](oneploom/plans/store.py) | 검증한 계획/확인 기록의 DB 조회/저장과 재전달 대조 |
 | [plans/review.py](oneploom/plans/review.py) | 저장된 확인 범위의 읽기/해시와 확인 저장 전 재대조 |
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
+| [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
 | [projects/planning.py](oneploom/projects/planning.py) | 실제 WIKI 입력의 최초 준비와 현용 연결 변경의 계획 구성 |
 | [projects/changes.py](oneploom/projects/changes.py) | 승인한 연결 계획의 재대조, 현용 값과 적용 관측의 동일 DB 저장 |

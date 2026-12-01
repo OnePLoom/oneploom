@@ -7,8 +7,8 @@ from pathlib import Path, PureWindowsPath
 import sys
 
 from .errors import Problem
-from .projects.discovery import find_module, read_catalog, resolve_project
-from .projects.connection import resolve_connection
+from .projects.discovery import read_catalog, resolve_project
+from .projects.loading import load_connection
 from .platforms.windows.paths import catalog_path
 
 
@@ -114,11 +114,7 @@ def main(argv=None):
                 if args.json:
                     raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
                 root = resolve_project(_choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout), cwd)
-            module = find_module(root)
-            # 최초 준비/이전 처리를 연결하기 전까지 CLI는 기존 JSON 읽기 계약을 유지한다.
-            settings = {key: module.local[key] for key in ("wiki_path", "codex_path", "launch")
-                        if module.local is not None and key in module.local}
-            connection = resolve_connection(root, module, settings)
+            connection = load_connection(root)
             # 경로를 읽을 수 있어도 Codex의 권한 확인과 실행 준비가 끝난 것은 아니다.
             raise Problem("runtime_not_implemented", "프로젝트와 WIKI 위치를 확인했습니다. 연결 저장과 Codex의 권한 확인 및 실행은 아직 구현되지 않았습니다.", 5)
         code = 0
