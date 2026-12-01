@@ -1,0 +1,219 @@
+"""새 DB의 첫 연결 계획과 기존 자료 보존을 실제 Windows 파일에서 확인한다."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+from oneploom.errors import Problem
+from oneploom.plans.models import DecisionRequest, PlanDecision
+from oneploom.plans.review import read_review, save_review
+from oneploom.projects.changes import apply_connection
+from oneploom.projects.planning import prepare_connection, prepare_initial_connection
+from oneploom.projects.store import read_settings
+from oneploom.state.initialization import initialize_database
+from tests.projects.fixtures import ConnectionFixture
+
+
+@unittest.skipUnless(os.name == "nt", "실제 Windows 최초 연결 준비")
+class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        # 공통 fixture의 기존 DB는 그대로 두어 새 준비가 손대지 않는지도 대조한다.
+        self.path = self.path.with_name("첫 연결 # 10%.db")
+
+    def initial(self, **options):
+        values = dict(path=self.path, root=self.root, wiki_path=str(self.wiki), db_id="connection-db",
+                      task_id="connect-task", plan_id="connect-plan", verification_id="connect-checks")
+        return prepare_initial_connection(**(values | options))
+
+    def assert_empty_database(self):
+        self.assertTrue(self.path.is_file())
+        with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+            self.assertEqual(db.execute("SELECT name FROM sqlite_schema").fetchall(), [])
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+
+    def test_initial_plan_and_default_connection_are_visible_together_without_approval(self):
+        before = self.files()
+        review = self.initial()
+        with self.tx() as db:
+            self.assertEqual(read_settings(db, project_id="project-a", root=self.root).values, {})
+            self.assertEqual(db.execute("SELECT revision,wiki_path,codex_path,launch_args,launch_context "
+                                        "FROM current_connection").fetchone(), (0, None, None, None, None))
+            self.assertEqual(read_review(db, ["connect-task"], operation="wiki.connect"), review)
+            for table in ("plan_decisions", "attempts", "attempt_connections", "unit_outcomes"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        plan = json.loads(review.scope_json)["plans"][0]
+        self.assertEqual(plan["change"]["context"]["before"], {})
+        self.assertEqual(plan["change"]["details"]["after"], {"wiki_path": str(self.wiki)})
+        after = self.files()
+        self.assertEqual({p: after[p] for p in before}, before)
+        self.assertEqual(set(after) - set(before), {str(self.path.relative_to(self.base))})
+
+    def test_initial_plan_uses_existing_approval_and_application_without_seeding_selected_wiki(self):
+        review = self.initial()
+        with self.tx(write=True) as db:
+            save_review(db, review, [DecisionRequest("decision", "connect-task", "connect-plan", None)],
+                        decision=PlanDecision.APPROVED, evidence={"channel": "terminal", "response": "y"})
+        with self.tx(write=True) as db:
+            apply_connection(db, self.root, review, decision_id="decision", attempt_id="apply")
+        with self.tx() as db:
+            saved = read_settings(db, project_id="project-a", root=self.root)
+            self.assertEqual((saved.revision, saved.values), (1, {"wiki_path": str(self.wiki)}))
+            self.assertEqual(db.execute("SELECT before_revision,after_revision,before_json "
+                                        "FROM attempt_connections").fetchone(), (0, 1, "{}"))
+
+    def test_existing_empty_file_is_not_a_new_database(self):
+        self.path.touch()
+        before = self.files()
+        with self.assertRaises(Problem):
+            self.initial()
+        self.assertEqual(self.files(), before)
+
+    def test_existing_prepared_database_is_preserved_on_repeated_initialization(self):
+        self.initial()
+        before = self.files()
+        with self.assertRaises(Problem):
+            self.initial()
+        self.assertEqual(self.files(), before)
+
+    def test_existing_invalid_database_is_not_repaired(self):
+        self.path.write_text("PRIVATE_VALUE", encoding="utf8")
+        before = self.files()
+        with self.assertRaises(Problem) as error:
+            self.initial()
+        self.assertNotIn("PRIVATE_VALUE", str(error.exception))
+        self.assertEqual(self.files(), before)
+
+    def test_invalid_identifiers_do_not_create_database(self):
+        for values in ({"task_id": ""}, {"plan_id": "connect-checks"}, {"verification_id": None}):
+            with self.subTest(values=values):
+                self.assert_rejected("invalid_connection_request", lambda: self.initial(**values))
+                self.assertFalse(self.path.exists())
+
+    def test_invalid_input_and_missing_wiki_or_map_stop_before_file_creation(self):
+        for value, reason in [("C:relative", "invalid_connection_request"),
+                              (str(self.base / "missing"), "wiki_not_found"),
+                              (str(self.mapping), "invalid_wiki")]:
+            with self.subTest(value=value):
+                self.assert_rejected(reason, lambda: self.initial(wiki_path=value))
+                self.assertFalse(self.path.exists())
+        self.mapping.rename(self.wiki / "original.json")
+        self.assert_rejected("wiki_map_not_found", self.initial)
+        self.assertFalse(self.path.exists())
+
+    def test_legacy_operational_settings_are_not_silently_migrated(self):
+        self.write_json(self.root / ".harness/local.json", {"project_id": "project-a",
+                        "project_root": str(self.root), "wiki_path": str(self.old)})
+        self.assert_rejected("connection_migration_required", self.initial)
+        self.assertFalse(self.path.exists())
+
+    def test_internal_wiki_cannot_be_replaced_by_initial_external_connection(self):
+        self.shared["wiki"]["path"] = "docs"
+        self.write_json(self.config, self.shared)
+        self.assert_rejected("connection_conflict", self.initial)
+        self.assertFalse(self.path.exists())
+
+    def test_subdirectory_cannot_be_promoted_to_root(self):
+        nested = self.root / "nested"
+        nested.mkdir()
+        self.assert_rejected("project_mismatch", lambda: self.initial(root=nested))
+        self.assertFalse(self.path.exists())
+
+    def test_custom_module_discovery_and_relative_wiki_input(self):
+        destination = self.root / "tools/custom"
+        destination.parent.mkdir()
+        self.module.rename(destination)
+        self.write_json(self.root / ".harness/local.json", {"project_id": "project-a",
+                        "project_root": str(self.root), "module_path": "tools/custom"})
+        review = self.initial(wiki_path="../" + self.wiki.name)
+        plan = json.loads(review.scope_json)["plans"][0]
+        self.assertEqual(plan["target"]["module_path"], "tools/custom")
+        self.assertEqual(plan["request"]["wiki_path"], str(self.wiki))
+
+    def test_changed_map_between_preflight_and_transaction_rolls_back_structure_too(self):
+        def change_then_prepare(*args, **kwargs):
+            self.mapping.write_text('{"changed":true}', encoding="utf8")
+            return prepare_connection(*args, **kwargs)
+        with patch("oneploom.projects.planning.prepare_connection", side_effect=change_then_prepare):
+            with self.assertRaises(Problem) as error:
+                self.initial()
+        self.assertEqual(error.exception.reason, "task_conflict")
+        self.assert_empty_database()
+        self.assertEqual(self.mapping.read_text(), '{"changed":true}')
+
+    def test_preparation_failure_or_interrupt_preserves_no_partial_schema(self):
+        for index, failure in enumerate((RuntimeError("injected"), KeyboardInterrupt())):
+            with self.subTest(failure=type(failure).__name__):
+                self.path = self.path.with_name(f"failure-{index}.db")
+                def fail_after_plan(*args, **kwargs):
+                    prepare_connection(*args, **kwargs)
+                    raise failure
+                with patch("oneploom.projects.planning.prepare_connection", side_effect=fail_after_plan):
+                    with self.assertRaises(type(failure)):
+                        self.initial()
+                self.assert_empty_database()
+
+    def test_post_commit_response_failure_retains_readable_plan_for_recovery(self):
+        def lose_result(*args, **kwargs):
+            initialize_database(*args, **kwargs)
+            raise OSError("response lost")
+        with patch("oneploom.projects.planning.initialize_database", side_effect=lose_result):
+            with self.assertRaises(OSError):
+                self.initial()
+        with self.tx() as db:
+            review = read_review(db, ["connect-task"], operation="wiki.connect")
+            self.assertEqual(len(review.plans), 1)
+            self.assertEqual(read_settings(db, project_id="project-a", root=self.root).values, {})
+
+    def test_post_commit_changed_connection_is_reported_without_overwriting_it(self):
+        def change_after_commit(*args, **kwargs):
+            result = initialize_database(*args, **kwargs)
+            with self.tx(write=True) as db:
+                db.execute("UPDATE current_connection SET revision=1,wiki_path=?", (str(self.old),))
+            return result
+        with patch("oneploom.projects.planning.initialize_database", side_effect=change_after_commit):
+            with self.assertRaises(Problem) as error:
+                self.initial()
+        self.assertEqual(error.exception.reason, "connection_changed")
+        with self.tx() as db:
+            self.assertEqual(read_settings(db, project_id="project-a", root=self.root).values,
+                             {"wiki_path": str(self.old)})
+
+    def test_abrupt_child_exit_before_and_after_commit(self):
+        script = '''
+import os, sys
+from pathlib import Path
+from unittest.mock import patch
+import oneploom.projects.planning as planning
+mode, target, root, wiki = sys.argv[1:]
+original = planning.prepare_connection if mode == 'before' else planning.initialize_database
+def stop(*args, **kwargs):
+    original(*args, **kwargs)
+    os._exit(61 if mode == 'before' else 62)
+name = 'prepare_connection' if mode == 'before' else 'initialize_database'
+with patch.object(planning, name, side_effect=stop):
+    planning.prepare_initial_connection(Path(target), Path(root), wiki, db_id='connection-db',
+        task_id='connect-task', plan_id='connect-plan', verification_id='connect-checks')
+'''
+        for mode, status in [("before", 61), ("after", 62)]:
+            with self.subTest(mode=mode):
+                self.path = self.path.with_name(f"exit-{mode}.db")
+                result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", script, mode,
+                                         str(self.path), str(self.root), str(self.wiki)],
+                                        cwd=Path(__file__).resolve().parents[2], capture_output=True)
+                self.assertEqual(result.returncode, status, result.stderr.decode("utf8", errors="replace"))
+                if mode == "before":
+                    # 합성 시험 DB의 쓰기 연결로 SQLite의 hot journal 복구를 허용한다.
+                    self.assert_empty_database()
+                else:
+                    with self.tx() as db:
+                        self.assertEqual(len(read_review(db, ["connect-task"], operation="wiki.connect").plans), 1)
+                        self.assertEqual(db.execute("SELECT revision,wiki_path FROM current_connection").fetchone(), (0, None))
+                        self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
