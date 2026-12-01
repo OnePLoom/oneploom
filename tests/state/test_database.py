@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
-from oneploom.state.database import transaction
+from oneploom.state.database import SCHEMA_VERSION, inspect_database, transaction
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows SQLite 파일 검사")
@@ -64,6 +64,57 @@ class StorageTests(unittest.TestCase):
                 db.execute("INSERT INTO parents VALUES(1)")
         self.assertEqual(caught.exception.reason, "state_database_failed")
         self.assertEqual(before, self.snapshot())
+
+    def test_inspection_validates_identity_without_requiring_known_id(self):
+        with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+            db.execute("UPDATE metadata SET schema_version=?", (SCHEMA_VERSION,))
+        before = self.snapshot()
+        with inspect_database(self.path) as db:
+            self.assertTrue(db.in_transaction)
+            self.assertEqual(db.execute("SELECT db_id FROM metadata").fetchone(), ("test-db",))
+        self.assertEqual(self.snapshot(), before)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            db.execute("SELECT 1")
+
+    def test_inspection_cannot_write_even_with_unknown_identity(self):
+        with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+            db.execute("UPDATE metadata SET schema_version=?", (SCHEMA_VERSION,))
+        before = self.snapshot()
+        with self.assertRaises(Problem) as caught:
+            with inspect_database(self.path) as db:
+                db.execute("INSERT INTO parents VALUES(4)")
+        self.assertEqual(caught.exception.reason, "state_database_failed")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_inspection_rejects_invalid_metadata_and_unsupported_format(self):
+        for values, reason in (([(1, "test-db", 1)], "unsupported_state_version"),
+                               ([], "invalid_state_identity"),
+                               ([(1, "", SCHEMA_VERSION)], "invalid_state_identity")):
+            with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+                db.execute("DELETE FROM metadata")
+                db.executemany("INSERT INTO metadata VALUES(?,?,?)", values)
+            before = self.snapshot()
+            with self.subTest(reason=reason), self.assertRaises(Problem) as caught:
+                with inspect_database(self.path):
+                    self.fail("unsupported inspection accepted")
+            self.assertEqual(caught.exception.reason, reason)
+            self.assertEqual(self.snapshot(), before)
+
+    def test_inspection_does_not_create_missing_database(self):
+        path = self.path.with_name("missing.db")
+        before = self.snapshot()
+        with self.assertRaises(Problem) as caught:
+            with inspect_database(path):
+                self.fail("missing DB accepted")
+        self.assertEqual(caught.exception.reason, "state_not_found")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_regular_transaction_still_requires_explicit_identity(self):
+        for write in (False, True):
+            with self.subTest(write=write), self.assertRaises(Problem) as caught:
+                with transaction(self.path, db_id=None, schema_version=SCHEMA_VERSION, write=write):
+                    self.fail("transaction without expected identity accepted")
+            self.assertEqual(caught.exception.reason, "invalid_state_request")
 
     def test_uri_characters_do_not_create_or_open_another_file(self):
         with self.tx(write=True) as db:

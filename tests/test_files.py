@@ -50,6 +50,42 @@ class FileTests(unittest.TestCase):
         with protected_file(self.path) as stream:
             with self.assertRaises((OSError, ValueError)):
                 stream.write(b"bad")
+
+    def test_shared_read_allows_readers_but_blocks_write_and_replace(self):
+        with protected_file(self.path, read_shared=True) as stream:
+            self.assertEqual(stream.read(), self.original)
+            reader = self.run_child("from pathlib import Path;import sys;assert Path(sys.argv[1]).read_bytes()", self.path)
+            self.assertEqual(reader.returncode, 0, reader.stderr)
+            for source in (
+                "from pathlib import Path;import sys;Path(sys.argv[1]).write_bytes(b'changed')",
+                "from pathlib import Path;import sys;p=Path(sys.argv[1]);p.rename(p.with_name('moved.json'))",
+            ):
+                result = self.run_child(source, self.path)
+                self.assertNotEqual(result.returncode, 0)
+            with self.assertRaises((OSError, ValueError)):
+                stream.write(b"changed")
+        self.assertEqual(self.path.read_bytes(), self.original)
+        # 보호가 끝난 뒤 원래 정상 쓰기 가능 여부도 확인한다.
+        self.path.write_bytes(self.original)
+
+    def test_shared_read_flag_must_be_boolean(self):
+        for value in (1, None, "yes"):
+            with self.subTest(value=value), self.assertRaises(Problem) as caught:
+                with protected_file(self.path, read_shared=value):
+                    self.fail("invalid sharing accepted")
+            self.assertEqual(caught.exception.reason, "invalid_file_request")
+
+    def test_existing_writable_mapping_also_blocks_shared_read_guard(self):
+        with self.path.open("r+b") as source:
+            mapped = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_WRITE)
+        try:
+            with self.assertRaises(Problem) as caught:
+                with protected_file(self.path, read_shared=True):
+                    self.fail("writable mapping was ignored")
+            self.assertEqual(caught.exception.reason, "file_busy")
+        finally:
+            mapped.close()
+        self.assertEqual(self.path.read_bytes(), self.original)
         self.assertEqual(self.path.read_bytes(), self.original)
 
     def test_descriptor_does_not_grant_write_access_either(self):

@@ -94,14 +94,15 @@ def close_handle(api, handle):
         raise Problem("file_close_failed", "파일 보호 핸들을 반환하지 못했습니다. 실제 파일 상태를 확인해 주세요.")
 
 
-def open_existing(api, path, *, directory, rename=False):
+def open_existing(api, path, *, directory, rename=False, read_shared=False):
     """재분석 지점을 따라가지 않고 기존 대상만 연다. 부모의 삭제 공유는 허용하지 않는다."""
     # 접근 0이나 READ_ATTRIBUTES만으로는 빈 폴더의 이름 변경이 막히지 않았다.
     access = win32.FILE_TRAVERSE if directory else win32.GENERIC_READ
     if rename and not directory:
         access |= win32.DELETE  # 이름 변경 권한. 본문 쓰기 권한은 추가하지 않는다.
     # 자식 이름 변경에도 부모의 쓰기 공유가 필요하다. 부모 자체의 이름 변경은 DELETE 공유로 제한한다.
-    share = (win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE) if directory else 0
+    share = ((win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE) if directory
+             else win32.FILE_SHARE_READ if read_shared else 0)
     # BACKUP_SEMANTICS로 실제 디렉토리도 열어 종류를 구분한다. 별도 권한 활성화는 하지 않는다.
     flags = win32.FILE_FLAG_OPEN_REPARSE_POINT | win32.FILE_FLAG_BACKUP_SEMANTICS
     handle = api.CreateFileW(str(path), access, share, None, win32.OPEN_EXISTING, flags, None)
@@ -202,19 +203,20 @@ def checked_stream(api, handle, path, *, writable=False):
 
 
 @contextmanager
-def protected_file(path: Path, *, rename=False):
+def protected_file(path: Path, *, rename=False, read_shared=False):
     """기존 파일을 보호하며 읽는다. rename=True일 때만 같은 핸들의 이름 변경을 허용한다.
 
+    read_shared=True이면 다른 읽기 핸들을 허용하되 쓰기/삭제 공유는 허용하지 않는다.
     본문 쓰기 권한은 어느 경우에도 없다. 보호 중에도 하드 링크 등 메타데이터는
     바뀔 수 있으므로 승인, 실행 소유와 반영 기록은 호출자가 확인해야 한다.
     본문에서 AI/사용자 응답을 기다리거나 DB/사본을 자동 생성하지 않는다.
     """
     check_file_path(path)
-    if type(rename) is not bool:
-        raise Problem("invalid_file_request", "파일 이름 변경 허용 여부가 올바르지 않습니다.", 2)
+    if type(rename) is not bool or type(read_shared) is not bool:
+        raise Problem("invalid_file_request", "파일 이름 변경 또는 읽기 공유의 허용 여부가 올바르지 않습니다.", 2)
     api = file_api()
     with protected_parents(api, path):
-        handle = open_existing(api, path, directory=False, rename=rename)
+        handle = open_existing(api, path, directory=False, rename=rename, read_shared=read_shared)
         with checked_stream(api, handle, path) as stream:
             yield stream
 
