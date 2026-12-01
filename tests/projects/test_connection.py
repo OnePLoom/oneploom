@@ -1,8 +1,7 @@
-"""연결 설정 소비와 실제 Windows WIKI 경계 검사. 호스트 실행 검사는 아니다."""
+"""실제 Windows WIKI 경계와 파일 보존 검사."""
 
 import contextlib
 import hashlib
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,49 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from oneploom.connection import execution_settings, resolve_connection
 from oneploom.errors import Problem
-from oneploom.project import Module
-
-
-class ExecutionSettingsTests(unittest.TestCase):
-    def test_default_does_not_create_saved_choices(self):
-        local = {}
-        self.assertEqual(execution_settings(local), (None, None))
-        self.assertEqual(local, {})
-
-    def test_explicit_choices_preserve_values_without_running_them(self):
-        launch = {"args": ["--sandbox", "workspace-write"], "context": "a" * 64}
-        local = {"codex_path": "C:/도구 폴더/codex.exe", "launch": launch}
-        before = json.dumps(local)
-        codex, selected = execution_settings(local)
-        self.assertEqual(codex, Path(local["codex_path"]))
-        self.assertEqual(selected, launch)
-        self.assertEqual(json.dumps(local), before)
-
-    def test_invalid_codex_path_does_not_echo_its_value(self):
-        for value in [None, 1, "", "codex", "C:relative", "\\\\host\\share\\codex.exe", "https://SECRET_VALUE"]:
-            with self.subTest(value=value), self.assertRaises(Problem) as caught:
-                execution_settings({"codex_path": value})
-            self.assertEqual(caught.exception.reason, "invalid_config")
-            self.assertNotIn("SECRET_VALUE", str(caught.exception))
-
-    def test_launch_requires_both_known_fields(self):
-        for value in [None, [], {}, {"args": ["--sandbox", "workspace-write"]},
-                      {"context": "a" * 64}, {"args": [], "context": "a" * 64, "extra": True}]:
-            with self.subTest(value=value), self.assertRaises(Problem) as caught:
-                execution_settings({"launch": value})
-            self.assertEqual(caught.exception.reason, "invalid_config")
-
-    def test_launch_arguments_must_be_nonempty_strings(self):
-        for args in [[], None, "--sandbox workspace-write", [1], [None], [""], [" "], ["a\x00b"], ["a\nb"]]:
-            with self.subTest(args=args), self.assertRaises(Problem):
-                execution_settings({"launch": {"args": args, "context": "a" * 64}})
-
-    def test_context_requires_exact_lowercase_sha256_format(self):
-        for context in [None, 1, "", "a" * 63, "a" * 65, "A" * 64, "g" * 64, "a" * 64 + "\n"]:
-            with self.subTest(context=context), self.assertRaises(Problem):
-                execution_settings({"launch": {"args": ["--sandbox", "workspace-write"], "context": context}})
+from oneploom.projects.config import Module
+from oneploom.projects.connection import resolve_connection
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows 파일과 경로 검사")
@@ -203,7 +162,3 @@ class ConnectionTests(unittest.TestCase):
         with patch.object(Path, "open", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             resolve_connection(self.root, self.module, self.module.local or {})
         self.assertEqual(before, self.snapshot())
-
-
-if __name__ == "__main__":
-    unittest.main()

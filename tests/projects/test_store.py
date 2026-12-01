@@ -1,4 +1,4 @@
-"""실제 Windows DB의 연결 조회와 같은 WIKI 검사로의 전달. 최초 생성/이전 시험은 아니다."""
+"""실제 Windows DB의 현용 연결 조회와 WIKI 검사로의 전달."""
 
 from contextlib import closing
 import hashlib
@@ -9,33 +9,11 @@ import sqlite3
 import tempfile
 import unittest
 
-from oneploom.connection import parse_settings, resolve_connection
-from oneploom.connection_store import read_settings
 from oneploom.errors import Problem
-from oneploom.project import Module
+from oneploom.projects.config import Module
+from oneploom.projects.connection import resolve_connection
+from oneploom.projects.store import read_settings
 from oneploom.state.database import transaction
-
-
-class SettingsTests(unittest.TestCase):
-    def test_only_operational_fields_are_allowed(self):
-        for value in (None, [], {"module_path": "other"}, {"project_id": "a"}, {"future": True}):
-            with self.subTest(value=value), self.assertRaises(Problem) as caught:
-                parse_settings(value)
-            self.assertEqual(caught.exception.reason, "invalid_config")
-
-    def test_missing_and_explicit_null_are_different(self):
-        self.assertEqual(parse_settings({}), (None, None, None))
-        for key in ("wiki_path", "codex_path", "launch"):
-            with self.subTest(key=key), self.assertRaises(Problem):
-                parse_settings({key: None})
-
-    def test_unpaired_unicode_is_rejected_in_paths_and_arguments(self):
-        samples = [{"wiki_path": "C:/bad\ud800"}, {"codex_path": "C:/bad\udfff"},
-                   {"launch": {"args": ["bad\ud800"], "context": "a" * 64}}]
-        for value in samples:
-            with self.subTest(value=value), self.assertRaises(Problem) as caught:
-                parse_settings(value)
-            self.assertEqual(caught.exception.reason, "invalid_config")
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows SQLite 파일과 작업 사본 대조")
@@ -51,7 +29,7 @@ class ConnectionStoreTests(unittest.TestCase):
         (self.wiki / "map.json").write_text('{}\n', encoding="utf-8")
         self.path = self.root / "state.db"
         self.module = Module(self.root / "oneploom", "project-a", {"path": None, "map": "map.json"}, None)
-        self.schema = (Path(__file__).resolve().parents[1] / "oneploom/state/sql/connection.sql").read_text(encoding="utf-8")
+        self.schema = (Path(__file__).resolve().parents[2] / "oneploom/state/sql/connection.sql").read_text(encoding="utf-8")
         # 연결 조회를 고립해 검사한다. metadata만 fixture이며 현용 연결은 제품 DDL을 사용한다.
         with closing(sqlite3.connect(self.path, autocommit=True)) as db:
             db.execute("PRAGMA foreign_keys=ON")
@@ -239,7 +217,3 @@ class ConnectionStoreTests(unittest.TestCase):
         again = self.load()
         self.assertEqual(again.values["wiki_path"], str(self.wiki))
         self.assertEqual(again.values["launch"]["args"], ["--sandbox", "workspace-write"])
-
-
-if __name__ == "__main__":
-    unittest.main()

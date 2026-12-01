@@ -3,12 +3,12 @@
 import argparse
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 
 from .errors import Problem
-from .project import choose_project, find_module, read_catalog, resolve_project
-from .connection import resolve_connection
+from .projects.discovery import find_module, read_catalog, resolve_project
+from .projects.connection import resolve_connection
 from .platforms.windows.paths import catalog_path
 
 
@@ -60,6 +60,32 @@ def parse_args(argv):
     return args
 
 
+def _choose_project(paths, stream, output):
+    """표시한 경로 배열을 유지한다. 다른 호출이 목록을 바꿔도 번호를 재해석하지 않는다."""
+    if not paths:
+        raise Problem("project_selection_required", "등록된 프로젝트가 없습니다. start --project PATH로 대상을 지정해 주세요.", 3)
+    if not stream.isatty():
+        raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
+    for number, path in enumerate(paths, 1):
+        print(f"{number}. {PureWindowsPath(path).name} — {path}", file=output)
+    while True:
+        print("프로젝트 번호 (Enter 또는 q: 취소): ", end="", file=output, flush=True)
+        try:
+            raw = stream.readline()
+        except KeyboardInterrupt as error:
+            raise Problem("user_cancelled", "프로젝트 선택을 취소했습니다.", 4) from error
+        if raw == "":
+            raise Problem("project_selection_required", "입력이 종료되어 프로젝트를 선택하지 못했습니다.", 3)
+        choice = raw.strip()
+        if choice in ("", "q"):
+            raise Problem("user_cancelled", "프로젝트 선택을 취소했습니다.", 4)
+        if choice.isascii() and choice.isdigit() and len(choice) <= len(str(len(paths))):
+            number = int(choice)
+            if 1 <= number <= len(paths):
+                return paths[number - 1]
+        print("목록의 번호를 입력하거나 취소해 주세요.", file=output)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     for stream in (sys.stdout, sys.stderr):
@@ -87,7 +113,7 @@ def main(argv=None):
             if root is None:
                 if args.json:
                     raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
-                root = resolve_project(choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout), cwd)
+                root = resolve_project(_choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout), cwd)
             module = find_module(root)
             # 최초 준비/이전 처리를 연결하기 전까지 CLI는 기존 JSON 읽기 계약을 유지한다.
             settings = {key: module.local[key] for key in ("wiki_path", "codex_path", "launch")

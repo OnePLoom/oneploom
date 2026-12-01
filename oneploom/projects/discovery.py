@@ -1,50 +1,16 @@
-"""프로젝트와 설정을 읽기 전용으로 확인한다. 설치나 코드 실행은 하지 않는다."""
+"""Git 작업 사본과 설치 위치를 읽기 전용으로 찾고 대조한다."""
 
-from dataclasses import dataclass
-import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import shutil
 import subprocess
 
-from .errors import Problem
-from .platforms.windows.paths import check_local_path, windows_path
+from ..errors import Problem
+from ..platforms.windows.paths import check_local_path, windows_path
+from .config import Module, read_json
 
 
-@dataclass
-class Module:
-    """발견한 위치와 읽은 설정. 설치 소유나 실행 권한의 증명은 아니다."""
-
-    path: Path
-    project_id: str
-    wiki: dict
-    local: dict | None
-
-
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate key")
-        result[key] = value
-    return result
-
-
-def _invalid_constant(value):
-    raise ValueError("non-JSON number")
-
-
-def read_json(path, reason="invalid_config"):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object,
-                          parse_constant=_invalid_constant)
-    except (OSError, UnicodeError, ValueError, RecursionError) as error:
-        # 설정 본문이나 오류에 포함된 입력값은 진단에 복사하지 않는다.
-        detail = "파일 접근 실패" if isinstance(error, OSError) else "UTF-8 JSON 형식 오류"
-        raise Problem(reason, f"{path.name}: {detail}. 원본을 보존하고 확인해 주세요.") from error
-
-
-def git_root(directory):
+def _git_root(directory):
     """Git이 확인한 가장 가까운 작업 사본. 저장소 밖일 때만 None."""
     git = shutil.which("git")
     if git is None:
@@ -105,7 +71,7 @@ def resolve_project(value, cwd):
             check_local_path(path)
         except ValueError as error:
             raise Problem("unsupported_project_location", "실제 대상은 지원하는 Windows 로컬 경로여야 합니다.", 5) from error
-        root = git_root(path)
+        root = _git_root(path)
         if root is None:
             if not explicit:
                 return None
@@ -135,32 +101,6 @@ def read_catalog(path):
         return values
     except ValueError as error:
         raise Problem("invalid_project_catalog", f"프로젝트 목록 형식 오류: {error}") from error
-
-
-def choose_project(paths, stream, output):
-    """표시한 경로 배열을 유지한다. 다른 호출이 목록을 바꿔도 번호를 재해석하지 않는다."""
-    if not paths:
-        raise Problem("project_selection_required", "등록된 프로젝트가 없습니다. start --project PATH로 대상을 지정해 주세요.", 3)
-    if not stream.isatty():
-        raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
-    for number, path in enumerate(paths, 1):
-        print(f"{number}. {PureWindowsPath(path).name} — {path}", file=output)
-    while True:
-        print("프로젝트 번호 (Enter 또는 q: 취소): ", end="", file=output, flush=True)
-        try:
-            raw = stream.readline()
-        except KeyboardInterrupt as error:
-            raise Problem("user_cancelled", "프로젝트 선택을 취소했습니다.", 4) from error
-        if raw == "":
-            raise Problem("project_selection_required", "입력이 종료되어 프로젝트를 선택하지 못했습니다.", 3)
-        choice = raw.strip()
-        if choice in ("", "q"):
-            raise Problem("user_cancelled", "프로젝트 선택을 취소했습니다.", 4)
-        if choice.isascii() and choice.isdigit() and len(choice) <= len(str(len(paths))):
-            number = int(choice)
-            if 1 <= number <= len(paths):
-                return paths[number - 1]
-        print("목록의 번호를 입력하거나 취소해 주세요.", file=output)
 
 
 def _inside(path, root):
@@ -220,7 +160,7 @@ def find_module(root):
     module = _inside(candidate, root)
     if module.relative_to(root).parts[0].casefold() == ".harness":
         raise Problem("invalid_config", "개인 상태 폴더는 공유 설치 영역으로 사용할 수 없습니다.")
-    if not module.is_dir() or git_root(module) != root:
+    if not module.is_dir() or _git_root(module) != root:
         raise Problem("project_mismatch", "설치 영역이 해당 프로젝트의 디렉토리가 아닙니다.")
     config = read_json(_inside(module / "project.json", module))
     if not isinstance(config, dict) or set(config) != {"project_id", "wiki"}:

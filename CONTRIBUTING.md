@@ -143,7 +143,9 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | 위치 | 책임 |
 | --- | --- |
 | [cli.py](oneploom/cli.py) | 명령 해석과 사용자 입출력 |
-| [project.py](oneploom/project.py), [connection.py](oneploom/connection.py) | 프로젝트 발견, 설정과 WIKI 연결 확인 |
+| [projects/discovery.py](oneploom/projects/discovery.py) | Git 작업 사본과 설치 위치 발견, 등록 목록 조회 |
+| [projects/config.py](oneploom/projects/config.py) | 발견 결과 자료형, JSON 읽기와 운영 설정 형식 검사 |
+| [projects/connection.py](oneploom/projects/connection.py) | 실제 WIKI와 위치표의 경계 및 읽기 가능 여부 확인 |
 | [errors.py](oneploom/errors.py) | 설명과 종료 상태로 전달할 공통 `Problem` 오류 |
 | [platforms/windows/paths.py](oneploom/platforms/windows/paths.py) | Windows 경로 형식, 로컬 드라이브와 사용자 데이터 위치 확인 |
 | [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일 보호와 생성, 이름 변경 |
@@ -153,9 +155,9 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [plans/store.py](oneploom/plans/store.py) | 검증한 계획/확인 기록의 DB 저장과 재전달 대조 |
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
-| [connection_store.py](oneploom/connection_store.py) | 현용 연결 값의 조회 |
+| [projects/store.py](oneploom/projects/store.py) | 확인한 DB에서 현용 연결 값의 조회 |
 
-공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 연결의 후속 분리와 배포 패키지의 SQL 포함 검증은 남아 있다.
+공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 발견, 실제 WIKI 확인과 DB 조회는 `projects/config.py`의 JSON/값 해석을 사용한다. config가 discovery나 connection을 역으로 불러오지 않는다. 등록 목록의 번호 선택은 CLI가 담당하며 `projects/store.py`는 새 DB를 열지 않고 호출자가 제공한 트랜잭션을 사용한다. 배포 패키지의 SQL 포함 검증은 남아 있다.
 
 DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 생성용 `state.initialization.initialize_database`를 호출한다. 경로/식별/실행 조건 검사와 저수준 연결은 `_`로 표시한 state 내부 보조 함수다. 초기화 조합은 같은 하위 기능 안에서 이를 재사용하며, 접두어를 실행 시 접근 차단으로 취급하지 않는다. 일반 명명 기준과 비교 근거는 개발 WIKI의 `development/standards.md`와 `discussions/development/package-layout.md`가 소유한다.
 
@@ -167,9 +169,9 @@ Windows에서 저장소 루트를 작업 폴더로 두고 다음 검사를 실�
 py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 ```
 
-`tests/test_cli.py`는 입력과 선택, `tests/test_project.py`는 프로젝트 경로/설정과 실제 Git 경계, `tests/test_windows.py`는 Windows 경로 형식과 사용자 폴더 조회, `tests/test_process.py`는 실제 Python/PowerShell 프로세스와 파일 접근 실패를 확인한다. 합성 Git 작업 사본은 임시 폴더에서 만들고 검사 후 정리한다. 기존 프로젝트와 사용자 설정을 수정하지 않는다. Windows 이외의 OS에서 건너뛴 검사를 통과로 세지 않는다.
+`tests/test_cli.py`는 입력과 선택, `tests/projects/test_discovery.py`는 프로젝트 경로/설치와 등록 목록 및 실제 Git 경계, `tests/test_windows.py`는 Windows 경로 형식과 사용자 폴더 조회, `tests/test_process.py`는 실제 Python/PowerShell 프로세스와 파일 접근 실패를 확인한다. 합성 Git 작업 사본은 임시 폴더에서 만들고 검사 후 정리한다. 기존 프로젝트와 사용자 설정을 수정하지 않는다. Windows 이외의 OS에서 건너뛴 검사를 통과로 세지 않는다.
 
-`tests/test_connection.py`는 등록된 WIKI와 위치표의 경계/읽기 확인을, `tests/state/test_database.py`는 기존 SQLite 파일의 조회/쓰기와 트랜잭션 실패 처리를 확인한다. 저장 검사는 작은 합성 관계로 파일 DB를 만들며 전체 제품 DDL의 검증은 아니다. 별도 시험 자식 프로세스의 비정상 종료와 실제 journal 복구를 확인하고, 설정 부재나 저장/취소/종료 오류의 일부는 주입 검사로 구분한다. 시험 자식의 정지 감지 시간은 제품 명령의 시간 제한으로 사용하지 않는다.
+`tests/projects/test_connection.py`는 등록된 WIKI와 위치표의 경계/읽기 확인을, `tests/state/test_database.py`는 기존 SQLite 파일의 조회/쓰기와 트랜잭션 실패 처리를 확인한다. 저장 검사는 작은 합성 관계로 파일 DB를 만들며 전체 제품 DDL의 검증은 아니다. 별도 시험 자식 프로세스의 비정상 종료와 실제 journal 복구를 확인하고, 설정 부재나 저장/취소/종료 오류의 일부는 주입 검사로 구분한다. 시험 자식의 정지 감지 시간은 제품 명령의 시간 제한으로 사용하지 않는다.
 
 `tests/test_files.py`는 합성 파일의 배타적 읽기, 부모 경로 보호, 다른 프로세스의 접근과 종료 뒤 핸들 반환을 검사한다. 새 하드 링크가 보호 중에도 추가될 수 있는 한계도 재현한다. 이 내부 읽기 기능은 설정 파일의 반영/복구를 제공하지 않으며, 핸들 획득만으로 쓰기 소유나 전체 저장 안전성을 확정하지 않는다.
 
@@ -185,7 +187,9 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 
 `tools/run_tests.py`는 환경 확인과 전체 테스트 발견, 결과 판정을 담당한다. 테스트가 없거나 하나라도 실패하거나 건너뛰면 성공으로 종료하지 않는다. 실행 위치가 달라도 스크립트가 속한 저장소를 검사한다. `tests/test_runner.py`는 합성 테스트를 별도 Python 프로세스로 실행해 이 판정과 중단 처리를 확인한다. 일부 테스트만 직접 실행한 결과는 전체 검사 통과와 구분한다.
 
-`tests/test_connection_store.py`는 실제 Windows DB에서 현용 연결을 읽어 기존 WIKI 검사로 전달한다. 제품의 연결 테이블 정의를 사용하고, 다른 프로젝트/작업 사본, 없는 행/테이블, 형식 차이, 잘못된 저장 값과 읽기 전후 원본 보존을 확인한다. 공통 DB 최초 생성/이전/변경 저장과 CLI 전환의 완료를 뜻하지 않는다. UTF-8 설정 입력의 문자 검사와 기존 Windows 파일 API의 오류 계약도 함께 확인한다.
+`tests/projects/test_config.py`는 JSON 중복 키와 문자/숫자 형식, 운영 선택의 허용 필드 및 입력 보존을 검사한다.
+
+`tests/projects/test_store.py`는 실제 Windows DB에서 현용 연결을 읽어 기존 WIKI 검사로 전달한다. 제품의 연결 테이블 정의를 사용하고, 다른 프로젝트/작업 사본, 없는 행/테이블, 형식 차이, 잘못된 저장 값과 읽기 전후 원본 보존을 확인한다. 공통 DB 최초 생성/이전/변경 저장과 CLI 전환의 완료를 뜻하지 않는다. UTF-8 설정 입력의 문자 검사와 기존 Windows 파일 API의 오류 계약도 함께 확인한다.
 
 `tests/plans/test_decisions.py`는 기존 계획에 연결하는 승인/취소 이력의 묶음 저장을 확인한다. 부모 작업/계획은 합성 관계이며 확인 이력은 제품 SQL을 사용한다. 동일 입력의 재전달, 변경된 계획/결정 거부, 실제 별도 프로세스의 잠금/종료와 전체 취소를 검사한다. 두 번째 저장의 실패는 주입 검사다. 사용자 확인 화면, 범위 해시 계산, 최초 DB 준비/이전과 파일 적용은 이 검사의 범위가 아니다.
 
