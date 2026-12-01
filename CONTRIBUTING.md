@@ -152,7 +152,8 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [platforms/windows/constants.py](oneploom/platforms/windows/constants.py) | 경로/파일 API에서 사용하는 표준 라이브러리에 없는 Windows SDK 정의 |
 | [plans/models.py](oneploom/plans/models.py) | 작업, 계획, 확인 입력 자료형과 의미별 고정 값 |
 | [plans/validation.py](oneploom/plans/validation.py) | 입력 형식, 고정 값, 선행 관계와 검사 의무의 검증 |
-| [plans/store.py](oneploom/plans/store.py) | 검증한 계획/확인 기록의 DB 저장과 재전달 대조 |
+| [plans/store.py](oneploom/plans/store.py) | 검증한 계획/확인 기록의 DB 조회/저장과 재전달 대조 |
+| [plans/review.py](oneploom/plans/review.py) | 저장된 확인 범위의 읽기/해시와 확인 저장 전 재대조 |
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
 | [projects/store.py](oneploom/projects/store.py) | 확인한 DB에서 현용 연결 값의 조회 |
@@ -192,6 +193,8 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 `tests/projects/test_store.py`는 실제 Windows DB에서 현용 연결을 읽어 기존 WIKI 검사로 전달한다. 제품의 연결 테이블 정의를 사용하고, 다른 프로젝트/작업 사본, 없는 행/테이블, 형식 차이, 잘못된 저장 값과 읽기 전후 원본 보존을 확인한다. 공통 DB 최초 생성/이전/변경 저장과 CLI 전환의 완료를 뜻하지 않는다. UTF-8 설정 입력의 문자 검사와 기존 Windows 파일 API의 오류 계약도 함께 확인한다.
 
 `tests/plans/test_decisions.py`는 기존 계획에 연결하는 승인/취소 이력의 묶음 저장을 확인한다. 부모 작업/계획은 합성 관계이며 확인 이력은 제품 SQL을 사용한다. 동일 입력의 재전달, 변경된 계획/결정 거부, 실제 별도 프로세스의 잠금/종료와 전체 취소를 검사한다. 두 번째 저장의 실패는 주입 검사다. 사용자 확인 화면, 범위 해시 계산, 최초 DB 준비/이전과 파일 적용은 이 검사의 범위가 아니다.
+
+`tests/plans/test_review.py`는 실제 제품 DB에서 현재 계획 전체의 범위 해시와 확인 저장 전 재대조를 검사한다. 의미 있는 입력의 변경과 관계 순서, 전체 확인 묶음, 취소 뒤 재전달, 다른 프로세스의 선행 결정 및 두 번째 저장 실패를 확인한다. 본문 손상은 별도 주입으로 구분하며, 준비 취소 뒤 메모리에 남은 범위로 승인하지 못하는지도 검사한다. 실제 상태 위치/소유, 사용자 질문, 후보 파일의 유효성과 연결 적용은 후속이다.
 
 `tests/plans/test_values.py`는 실제 제품 SQL의 허용값과 표준 Enum의 일치, 문자열/Enum 재전달의 DB 보존, 잘못된 고정 값의 거부와 자료형/검증 모듈의 독립성을 확인한다. 일반 JSON 상세에 Enum을 암묵적으로 허용하지 않는 경계도 검사한다.
 

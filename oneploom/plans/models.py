@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from enum import StrEnum, unique
+from hashlib import sha256
 
 
 @unique
@@ -127,3 +128,26 @@ class DecisionRequest:
     task_id: str
     plan_id: str
     previous_id: str | None = None
+
+
+@dataclass(frozen=True)
+class PlanReference:
+    """읽은 변경 계획과 당시 마지막 확인 기록. 상태 파일의 위치/소유는 호출자가 확인한다."""
+
+    task_id: str
+    plan_id: str
+    decision_id: str | None
+
+
+@dataclass(frozen=True)
+class PlanReview:
+    """한 조회에서 읽은 고정 범위와 확인 참조. 사람의 승인이나 파일 적용 결과는 아니다."""
+
+    db_id: str
+    operation: str
+    plans: tuple[PlanReference, ...]
+    scope_json: str
+
+    @property
+    def sha256(self):
+        return sha256(self.scope_json.encode("utf-8")).hexdigest()
