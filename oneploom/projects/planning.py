@@ -1,5 +1,6 @@
 """실제 외부 WIKI 입력을 최초 준비 또는 기존 연결의 변경 계획으로 만든다."""
 
+from contextlib import ExitStack
 from pathlib import Path
 
 from ..errors import Problem
@@ -13,6 +14,7 @@ from ..state.database import SCHEMA_VERSION, transaction
 from ..state.initialization import initialize_database
 from .connection import read_map_state, resolve_connection
 from .discovery import find_module, resolve_project
+from .exclusion import protected_state_exclusion
 from .store import SavedSettings, read_settings
 
 
@@ -76,10 +78,13 @@ def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id,
     """명시적으로 허용된 새 DB에 연결 기준과 첫 변경 계획을 함께 준비한다.
 
     호출자가 새 clone/기록 유실/이전 중단, 상태 위치/소유/제외와 생성 허용을 먼저
-    구분한다. 파일 부재만으로 호출하지 않는다. 기존 JSON/DB의 이전이나 자동 재개는
+    구분한다. 프로젝트 내부 생성은 .harness의 실제 공유 제외도 확인한다.
+    파일 부재만으로 호출하지 않는다. 기존 JSON/DB의 이전이나 자동 재개는
     수행하지 않는다. 새 WIKI 선택은 아직 계획이며 승인/실제 적용은 별도다.
     """
     _check_request(root, wiki_path, task_id, plan_id, verification_id)
+    if not isinstance(path, Path):
+        raise Problem("invalid_connection_request", "새 DB의 절대 파일 경로를 전달해 주세요.", 2)
     module = _connection_module(root)
     initial = SavedSettings(0, {})
     values, mapping = _connection_values(root, module, wiki_path, initial.values)
@@ -93,12 +98,17 @@ def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id,
         return prepare_connection(db, root, wiki_path, task_id=task_id, plan_id=plan_id,
                                   verification_id=verification_id)
 
-    review = initialize_database(path, db_id=db_id, task=task, prepare=prepare)
-    with transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION) as db:
-        current = read_review(db, [task_id], operation="wiki.connect")
-        saved = read_settings(db, project_id=module.project_id, root=root)
-        if current != review or saved != initial:
-            raise Problem("connection_changed", "최초 준비 뒤 연결 또는 계획이 달라졌습니다. 남은 기록을 확인해 주세요.", 3)
+    with ExitStack() as protection:
+        if path.is_relative_to(root):
+            if not path.is_relative_to(root / ".harness"):
+                raise Problem("unsupported_state_location", "프로젝트 내부의 새 DB는 로컬 상태 영역에만 준비할 수 있습니다.", 5)
+            protection.enter_context(protected_state_exclusion(root))
+        review = initialize_database(path, db_id=db_id, task=task, prepare=prepare)
+        with transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION) as db:
+            current = read_review(db, [task_id], operation="wiki.connect")
+            saved = read_settings(db, project_id=module.project_id, root=root)
+            if current != review or saved != initial:
+                raise Problem("connection_changed", "최초 준비 뒤 연결 또는 계획이 달라졌습니다. 남은 기록을 확인해 주세요.", 3)
     return current
 
 

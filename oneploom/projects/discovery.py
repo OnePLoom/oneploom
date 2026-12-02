@@ -1,27 +1,18 @@
 """Git 작업 사본과 설치 위치를 읽기 전용으로 찾고 대조한다."""
 
-import os
 from pathlib import Path
-import shutil
 import subprocess
 
 from ..errors import Problem
 from ..platforms.windows.paths import check_local_path, windows_path
 from .config import Module, read_json
+from .git import _git_environment
 
 
 def _git_root(directory):
     """Git이 확인한 가장 가까운 작업 사본. 저장소 밖일 때만 None."""
-    git = shutil.which("git")
-    if git is None:
-        raise Problem("git_not_found", "프로젝트 확인에 필요한 Windows Git을 설치해 주세요.", 3)
-    # Git 훅 등에서 상속된 다른 저장소 위치를 이번 조회에 적용하지 않는다.
     try:
-        names = subprocess.run([git, "rev-parse", "--local-env-vars"], cwd=directory,
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", check=True)
-        env = os.environ.copy()
-        for name in names.stdout.splitlines():
-            env.pop(name, None)
+        git, env = _git_environment(directory)
         result = subprocess.run(
             [git, "-C", str(directory), "rev-parse", "--show-toplevel", "--is-inside-work-tree", "--is-inside-git-dir"],
             env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,

@@ -24,6 +24,7 @@ from tests.projects.fixtures import ConnectionFixture
 class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        (self.root / ".gitignore").write_text("/.harness/\n", encoding="utf8")
         # 공통 fixture의 기존 DB는 그대로 두어 새 준비가 손대지 않는지도 대조한다.
         self.path = self.path.with_name("첫 연결 # 10%.db")
 
@@ -75,6 +76,39 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
         with self.assertRaises(Problem):
             self.initial()
         self.assertEqual(self.files(), before)
+
+    def test_missing_exclusion_blocks_project_database_without_creating_it(self):
+        (self.root / ".gitignore").write_text("# keep\n", encoding="utf8")
+        self.assert_rejected("state_exclusion_required", self.initial)
+        self.assertFalse(self.path.exists())
+
+    def test_tracked_state_blocks_project_database_without_changing_index(self):
+        subprocess.run(["git", "-C", str(self.root), "add", "-f", ".harness/state/state.db"],
+                       capture_output=True, check=True)
+        index = (self.root / ".git/index").read_bytes()
+        self.assert_rejected("state_files_tracked", self.initial)
+        self.assertFalse(self.path.exists())
+        self.assertEqual((self.root / ".git/index").read_bytes(), index)
+
+    def test_internal_path_outside_local_state_is_not_created(self):
+        self.assert_rejected("unsupported_state_location", lambda: self.initial(path=self.root / "new.db"))
+
+    def test_external_first_record_is_independent_of_project_exclusion(self):
+        (self.root / ".gitignore").write_text("# not ready\n", encoding="utf8")
+        self.path = self.base / "first-record.db"
+        review = self.initial()
+        with self.tx() as db:
+            self.assertEqual(read_review(db, ["connect-task"], operation="wiki.connect"), review)
+
+    def test_exclusion_file_remains_protected_through_database_readback(self):
+        original = read_settings
+        def inspect(*args, **kwargs):
+            with self.assertRaises(OSError):
+                (self.root / ".gitignore").write_text("changed", encoding="utf8")
+            return original(*args, **kwargs)
+        with patch("oneploom.projects.planning.read_settings", side_effect=inspect):
+            self.initial()
+        (self.root / ".gitignore").write_text("# released\n", encoding="utf8")
 
     def test_existing_prepared_database_is_preserved_on_repeated_initialization(self):
         self.initial()

@@ -144,6 +144,8 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | --- | --- |
 | [cli.py](oneploom/cli.py) | 명령 해석과 사용자 입출력 |
 | [projects/discovery.py](oneploom/projects/discovery.py) | Git 작업 사본과 설치 위치 발견, 등록 목록 조회 |
+| [projects/git.py](oneploom/projects/git.py) | 다른 저장소의 환경 변수를 제거한 읽기 전용 Git 조회 준비 |
+| [projects/exclusion.py](oneploom/projects/exclusion.py) | 공유 제외와 실제 추적 검사, DB 준비 중 제외 파일 보호 |
 | [projects/loading.py](oneploom/projects/loading.py) | 시작 전 DB 연결 조회, 작업 사본 대조와 기존 JSON의 이전/충돌 분기 |
 | [projects/config.py](oneploom/projects/config.py) | 발견 결과 자료형, JSON 읽기와 운영 설정 형식 검사 |
 | [projects/connection.py](oneploom/projects/connection.py) | 실제 WIKI 경계/읽기 확인과 위치표의 파일 식별/본문 해시 대조 |
@@ -203,6 +205,8 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 `tests/plans/test_values.py`는 실제 제품 SQL의 허용값과 표준 Enum의 일치, 문자열/Enum 재전달의 DB 보존, 잘못된 고정 값의 거부와 자료형/검증 모듈의 독립성을 확인한다. 일반 JSON 상세에 Enum을 암묵적으로 허용하지 않는 경계도 검사한다.
 
 `tests/state/test_boundaries.py`는 별도 Python 프로세스에서 DB 기반과 Windows 파일 보호만 불러와 상위 작업 모듈이 따라 로드되지 않는지 확인한다. 초기화 검사는 SQL별 누락/접근/해독 실패 때 파일이 생성되지 않는지, 다른 작업 폴더의 동명 SQL에 영향받지 않는지도 확인한다.
+
+`tests/projects/test_exclusion.py`는 실제 Windows Git의 공유/개인 제외, 부정 패턴, 이미 추적된 파일, 다른 저장소 환경과 연결된 worktree의 독립 index를 확인한다. 제외 파일의 쓰기/교체 거부와 중단 뒤 보호 해제도 검사한다. 잘못된 Git 출력과 명령 실패는 명시적 주입이다. 최초 연결 검사는 프로젝트 내부 생성의 제외 조건과 외부 최초 보존의 독립성, DB 재조회까지의 보호 수명을 함께 대조한다. 이 검사는 제외 규칙의 자동 편집이나 전체 설치 인계를 구현한 결과가 아니다.
 
 현재 자동 검사는 개발 작업본의 발견, WIKI 경로 확인과 내부 저장 기반을 다룬다. 연결 계획/적용은 `tests/projects/`에서 같은 Windows 작업 사본 준비를 공유하고, 파일/DB 관측과 복원/완료 관계는 `tests/state/test_effects.py`에서 검사한다. 저장 전후 실제 자식 종료와 같은 요청 재전달도 포함하며 합성 보고서 참조의 관계 검사를 실제 WIKI 의미 검증으로 계산하지 않는다. 설치, 연결 변경의 전체 흐름, PATH 등록, 실제 Codex 대화와 배포 패키지 검증을 대신하지 않는다. 문서 변경은 링크/경로, 요구와 결정의 상태, 실제 검증 범위와 자격증명 포함 여부를 확인한다.
 
