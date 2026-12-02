@@ -134,7 +134,7 @@ class ProjectTests(unittest.TestCase):
             _git_root(bare)
 
     def test_missing_git_is_explicit(self):
-        with patch("oneploom.projects.discovery.shutil.which", return_value=None), self.assertRaises(Problem) as caught:
+        with patch("oneploom.projects.git.shutil.which", return_value=None), self.assertRaises(Problem) as caught:
             _git_root(self.root)
         self.assertEqual(caught.exception.reason, "git_not_found")
 
