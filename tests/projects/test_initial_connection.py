@@ -13,11 +13,14 @@ from unittest.mock import patch
 from oneploom.errors import Problem
 from oneploom.plans.models import DecisionRequest, PlanDecision
 from oneploom.plans.review import read_review, save_review
+from oneploom.platforms.windows import constants as win32, ownership
+from oneploom.platforms.windows.files import close_handle, open_existing
 from oneploom.projects.changes import apply_connection
 from oneploom.projects.planning import prepare_connection, prepare_initial_connection
 from oneploom.projects.store import read_settings
 from oneploom.state.initialization import initialize_database
 from tests.projects.fixtures import ConnectionFixture
+from tests.platforms.windows.ownership_support import held_directory, probe_directory
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows 최초 연결 준비")
@@ -205,6 +208,51 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
             review = read_review(db, ["connect-task"], operation="wiki.connect")
             self.assertEqual(len(review.plans), 1)
             self.assertEqual(read_settings(db, project_id="project-a", root=self.root).values, {})
+        self.assertEqual(probe_directory(self.root), "acquired:False")
+        self.assert_rejected("file_destination_exists", self.initial)
+
+    def test_same_root_owner_blocks_internal_and_external_first_database(self):
+        for target in (self.path, self.base / "external-first.db"):
+            with self.subTest(target=target), held_directory(self.root):
+                self.assert_rejected("state_busy", lambda: self.initial(path=target))
+                self.assertFalse(target.exists())
+
+    def test_ownership_covers_input_recheck_initialization_and_readback(self):
+        from oneploom.projects import planning
+        events = []
+
+        def observe(name, original):
+            def call(*args, **kwargs):
+                self.assertEqual(probe_directory(self.root), "state_busy")
+                events.append(name)
+                return original(*args, **kwargs)
+            return call
+
+        with patch.object(planning, "_connection_module", side_effect=observe("input", planning._connection_module)), \
+                patch.object(planning, "initialize_database", side_effect=observe("create", initialize_database)), \
+                patch.object(planning, "read_settings", side_effect=observe("readback", read_settings)):
+            self.initial()
+        self.assertEqual(events[0:2], ["input", "create"])
+        self.assertEqual(events[-1], "readback")
+        self.assertEqual(probe_directory(self.root), "acquired:False")
+
+    def test_abandoned_owner_requires_record_review_without_creating_database(self):
+        api = ownership._ownership_api()
+        directory = open_existing(api, self.root, directory=True)
+        try:
+            name = ownership._mutex_name(api, directory)
+        finally:
+            close_handle(api, directory)
+        spare = api.CreateMutexExW(None, name, 0, win32.SYNCHRONIZE | win32.MUTEX_MODIFY_STATE)
+        self.assertTrue(spare)
+        try:
+            with held_directory(self.root) as child:
+                child.kill()
+                child.wait(timeout=20)
+            self.assert_rejected("state_recovery_required", self.initial)
+            self.assertFalse(self.path.exists())
+        finally:
+            api.CloseHandle(spare)
 
     def test_post_commit_changed_connection_is_reported_without_overwriting_it(self):
         def change_after_commit(*args, **kwargs):
