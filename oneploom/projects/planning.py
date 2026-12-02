@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from ..errors import Problem
+from ..platforms.windows.ownership import directory_ownership
 from ..plans.models import (ChangeAction, ChangeTarget, CheckStage, ExecutionPolicy, PlanChange,
                             PlanCheck, PlanUnit, Requirement, TaskPlan, VerificationPlan)
 from ..plans.review import read_review
@@ -77,28 +78,33 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
 def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id, task_id, plan_id, verification_id):
     """명시적으로 허용된 새 DB에 연결 기준과 첫 변경 계획을 함께 준비한다.
 
-    호출자가 새 clone/기록 유실/이전 중단, 상태 위치/소유/제외와 생성 허용을 먼저
-    구분한다. 프로젝트 내부 생성은 .harness의 실제 공유 제외도 확인한다.
+    호출자가 새 clone/기록 유실/이전 중단, 상태 위치와 생성 허용을 먼저 구분한다.
+    같은 실제 루트의 실행 소유 안에서 설치/입력을 다시 대조하며, 프로젝트 내부
+    생성은 .harness의 실제 공유 제외도 확인한다. 소유 획득은 생성 허가가 아니다.
     파일 부재만으로 호출하지 않는다. 기존 JSON/DB의 이전이나 자동 재개는
     수행하지 않는다. 새 WIKI 선택은 아직 계획이며 승인/실제 적용은 별도다.
     """
     _check_request(root, wiki_path, task_id, plan_id, verification_id)
     if not isinstance(path, Path):
         raise Problem("invalid_connection_request", "새 DB의 절대 파일 경로를 전달해 주세요.", 2)
-    module = _connection_module(root)
-    initial = SavedSettings(0, {})
-    values, mapping = _connection_values(root, module, wiki_path, initial.values)
-    task = _connection_task(root, module, initial, values, mapping, task_id, plan_id)
-
-    def prepare(db):
-        db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision) VALUES(1,?,?,0)",
-                   (module.project_id, str(root)))
-        # 파일 생성 전 관측과 같은 요청인지 기존 prepare_task가 대조한다.
-        # 설치/위치표가 바뀌면 구조와 연결 기준까지 같은 트랜잭션에서 취소된다.
-        return prepare_connection(db, root, wiki_path, task_id=task_id, plan_id=plan_id,
-                                  verification_id=verification_id)
-
     with ExitStack() as protection:
+        abandoned = protection.enter_context(directory_ownership(root))
+        if abandoned:
+            raise Problem("state_recovery_required", "이전 반영 작업의 비정상 종료가 관측됐습니다. 남은 기록을 확인한 뒤 재개해 주세요.", 3)
+        # 실행 소유를 얻은 뒤 현재 설치와 입력을 다시 확인한다.
+        module = _connection_module(root)
+        initial = SavedSettings(0, {})
+        values, mapping = _connection_values(root, module, wiki_path, initial.values)
+        task = _connection_task(root, module, initial, values, mapping, task_id, plan_id)
+
+        def prepare(db):
+            db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision) VALUES(1,?,?,0)",
+                       (module.project_id, str(root)))
+            # 파일 생성 전 관측과 같은 요청인지 기존 prepare_task가 대조한다.
+            # 설치/위치표가 바뀌면 구조와 연결 기준까지 같은 트랜잭션에서 취소된다.
+            return prepare_connection(db, root, wiki_path, task_id=task_id, plan_id=plan_id,
+                                      verification_id=verification_id)
+
         if path.is_relative_to(root):
             if not path.is_relative_to(root / ".harness"):
                 raise Problem("unsupported_state_location", "프로젝트 내부의 새 DB는 로컬 상태 영역에만 준비할 수 있습니다.", 5)

@@ -1,4 +1,4 @@
-"""경로와 파일 접근에서 사용하는 Windows SDK 정의.
+"""경로, 파일과 실행 소유에서 사용하는 Windows SDK 정의.
 
 표준 라이브러리의 stat.FILE_ATTRIBUTE_*와 IO_REPARSE_TAG_*는 사용처에서
 직접 가져온다. 이 파일은 공개 표준 라이브러리에 없는 SDK 값만 정의하며
@@ -12,6 +12,9 @@ https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntcreat
 https://learn.microsoft.com/en-us/windows/win32/api/ntdef/ns-ntdef-_object_attributes
 https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ne-wdm-_file_information_class
 https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
+https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject
+https://learn.microsoft.com/en-us/windows/win32/sync/synchronization-object-security-and-access-rights
+https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ne-minwinbase-file_info_by_handle_class
 """
 
 import ctypes
@@ -50,6 +53,7 @@ ERROR_SUCCESS = 0
 ERROR_FILE_NOT_FOUND = 2
 ERROR_PATH_NOT_FOUND = 3
 ERROR_ACCESS_DENIED = 5
+ERROR_INVALID_HANDLE = 6
 ERROR_NOT_SAME_DEVICE = 17
 ERROR_SHARING_VIOLATION = 32
 ERROR_LOCK_VIOLATION = 33
@@ -77,3 +81,11 @@ DRIVE_REMOVABLE = 2
 DRIVE_FIXED = 3
 DRIVE_CDROM = 5
 DRIVE_RAMDISK = 6
+
+# 이름 있는 뮤텍스와 열린 디렉토리의 식별.
+MUTEX_MODIFY_STATE = 0x00000001
+WAIT_OBJECT_0 = 0x00000000
+WAIT_ABANDONED = 0x00000080
+WAIT_TIMEOUT = 0x00000102
+WAIT_FAILED = 0xFFFFFFFF
+FileIdInfo = 18  # FILE_INFO_BY_HANDLE_CLASS의 SDK 열거자 이름.

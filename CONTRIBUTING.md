@@ -152,7 +152,8 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [errors.py](oneploom/errors.py) | 설명과 종료 상태로 전달할 공통 `Problem` 오류 |
 | [platforms/windows/paths.py](oneploom/platforms/windows/paths.py) | Windows 경로 형식, 로컬 드라이브와 사용자 데이터 위치 확인 |
 | [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일 보호와 생성, 이름 변경 |
-| [platforms/windows/constants.py](oneploom/platforms/windows/constants.py) | 경로/파일 API에서 사용하는 표준 라이브러리에 없는 Windows SDK 정의 |
+| [platforms/windows/ownership.py](oneploom/platforms/windows/ownership.py) | 실제 폴더 식별에 따른 실행 소유 획득/반환과 경합/종료 구별 |
+| [platforms/windows/constants.py](oneploom/platforms/windows/constants.py) | 경로/파일/실행 소유 API에서 사용하는 표준 라이브러리에 없는 Windows SDK 정의 |
 | [plans/models.py](oneploom/plans/models.py) | 작업, 계획, 확인 입력 자료형과 의미별 고정 값 |
 | [plans/validation.py](oneploom/plans/validation.py) | 입력 형식, 고정 값, 선행 관계와 검사 의무의 검증 |
 | [plans/store.py](oneploom/plans/store.py) | 검증한 계획/확인 기록의 DB 조회/저장과 재전달 대조 |
@@ -187,6 +188,8 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 `tests/test_file_creation.py`는 새 후보를 만드는 동안 기존 파일/폴더와 늦게 생긴 대상을 보존하는지 검사한다. 실제 Windows의 문자 경계, 다른 프로세스의 접근/파일 생성, 부모 정션 변경과 강제 종료를 확인하며, 변환/반환 실패는 주입 검사로 구분한다. 새 하드 링크 생성까지 막는 보호는 아니며, 오류 뒤 남은 후보를 저장 완료나 삭제 가능한 자료로 자동 판단하지 않는다. 기존 파일과 신규 후보는 같은 스트림 수명 관리를 사용하므로 보호 읽기/이름 변경 검사도 함께 확인한다.
 
 `tests/platforms/windows/test_database_creation.py`는 새 DB 파일의 보호와 SQLite 연결을 함께 검사한다. 기존 파일/폴더 보존, 늦은 부모 정션, 다른 프로세스의 이름 변경/삭제/교체, SQLite 작성자 잠금과 초기화 전후 종료를 확인한다. 초기 기록은 작은 합성 관계이며 전체 제품 생성기 검사가 아니다. 기존 후보의 배타적 접근은 그대로 검사하고, DB용 공유가 원시 파일 쓰기나 새 하드 링크를 차단하지 않는 한계도 구분한다. 빈 파일이나 생성 도중 남은 파일은 정상 DB로 재사용하지 않는다.
+
+`tests/platforms/windows/test_ownership.py`는 실제 별도 프로세스의 경합과 종료, 폴더 식별/이름 변경, 비상속 핸들, 객체 이름 충돌과 접근 거부를 검사한다. API 식별/대기/반환 오류는 주입 검사로 구분한다. `ownership_support.py`는 시험 자식의 준비/회수만 맡고 제품 대기 정책을 바꾸지 않는다. 다른 Windows 로그인 세션/계정과 모든 파일시스템의 통과를 뜻하지 않는다.
 
 `tests/state/test_initialization.py`는 제품 SQL 정의로 새 DB와 첫 작업/계획을 생성하고 재연결해 확인한다. 구조/기록 생성 실패의 원자성, 기존 파일 보존, COMMIT 전후의 실제 시험 프로세스 종료와 재조회, 저장/종료 오류를 검사한다. `tests/plans/test_task.py`는 같은 DB의 후속 작업, 동일 입력 재전달, 다른 내용/일부 기록 충돌과 승인/취소 뒤 계획의 고정을 확인한다. 초안 준비를 사용자 확인이나 설치 완료로 처리하지 않으며, 상태 위치의 소유/제외 확인과 CLI 초기화/재개는 별도 검증 대상이다.
 
@@ -256,4 +259,4 @@ CI는 검증 목적별로 분리한다. 실행 환경, 필요한 권한, 발동 
 
 `tests/projects/test_planning.py`는 실제 Windows Git 작업 사본/제품 DB/위치표를 사용해 외부 WIKI 변경 계획을 준비한다. 다른 CWD의 상대 입력, 현재값/실행 선택 보존, 동일 요청 재전달과 취소, 원문/식별/변경 번호 변경, 기존 JSON/내부 WIKI/다른 사본 거부를 확인한다. 본문 읽기 오류와 준비 후 중단은 주입 검사로 구분하며, 실제 CLI 확인/적용과 최초 연결/이전의 완료를 뜻하지 않는다.
 
-`tests/projects/test_initial_connection.py`는 허용된 새 DB의 기준 행과 첫 계획 동시 준비, 기존 자료/입력 오류 보존, 준비 중 원본 변경/예외와 실제 자식 프로세스의 COMMIT 전후 종료를 확인한다. 승인과 적용은 기존 함수를 이어서 검사하며, 생성 함수의 성공을 최초 준비의 사용자 허가/상태 소유/CLI 자동 재개로 계산하지 않는다.
+`tests/projects/test_initial_connection.py`는 허용된 새 DB의 기준 행과 첫 계획 동시 준비, 기존 자료/입력 오류 보존, 준비 중 원본 변경/예외와 실제 자식 프로세스의 COMMIT 전후 종료를 확인한다. 승인과 적용은 기존 함수를 이어서 검사하며, 최초 준비의 입력 재대조부터 DB 재조회까지 실행 소유가 유지되는지, 내부/외부 DB 위치의 경합과 이전 소유자의 비정상 종료를 확인한다. 생성 함수의 성공을 최초 준비의 사용자 허가/전체 진행 기록 판별/CLI 자동 재개로 계산하지 않는다.
