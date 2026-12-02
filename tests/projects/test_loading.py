@@ -35,6 +35,12 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(self.files(), before)
         self.assertFalse(self.local.exists())
 
+    def test_normal_connection_does_not_require_external_setup_storage(self):
+        before = self.files()
+        with patch("oneploom.state.setup.local_app_data", side_effect=AssertionError("unexpected lookup")):
+            self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
+        self.assertEqual(self.files(), before)
+
     def test_discovery_json_and_custom_module_are_used_with_database_settings(self):
         custom = self.root / "tools/custom-install"
         custom.parent.mkdir()

@@ -1,7 +1,9 @@
 import os
 import unittest
+from unittest.mock import patch
 
-from oneploom.platforms.windows.paths import catalog_path, windows_path
+from oneploom.errors import Problem
+from oneploom.platforms.windows.paths import catalog_path, local_app_data, windows_path
 
 
 class PathFormatTests(unittest.TestCase):
@@ -34,6 +36,18 @@ class WindowsTests(unittest.TestCase):
         before = path.exists()
         self.assertEqual(catalog_path(), path)
         self.assertEqual(path.exists(), before)
+
+    def test_user_data_location_is_shared_with_catalog_without_creation(self):
+        data = local_app_data()
+        self.assertTrue(data.is_dir())
+        self.assertEqual(catalog_path(), data / "OnepLoom/projects.json")
+
+    def test_catalog_keeps_its_error_when_common_location_lookup_fails(self):
+        with patch("oneploom.platforms.windows.paths.local_app_data",
+                   side_effect=Problem("user_data_unavailable", "unavailable")):
+            with self.assertRaises(Problem) as error:
+                catalog_path()
+        self.assertEqual(error.exception.reason, "invalid_project_catalog")
 
 
 if __name__ == "__main__":

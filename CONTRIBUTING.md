@@ -159,7 +159,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [projects/connection.py](oneploom/projects/connection.py) | 실제 WIKI 경계/읽기 확인과 위치표의 파일 식별/본문 해시 대조 |
 | [errors.py](oneploom/errors.py) | 설명과 종료 상태로 전달할 공통 `Problem` 오류 |
 | [platforms/windows/paths.py](oneploom/platforms/windows/paths.py) | Windows 경로 형식, 로컬 드라이브와 사용자 데이터 위치 확인 |
-| [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일 보호와 생성, 이름 변경 |
+| [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일/폴더 보호와 생성, 파일 이름 변경 |
 | [platforms/windows/ownership.py](oneploom/platforms/windows/ownership.py) | 실제 폴더 식별에 따른 실행 소유 획득/반환과 경합/종료 구별 |
 | [platforms/windows/constants.py](oneploom/platforms/windows/constants.py) | 경로/파일/실행 소유 API에서 사용하는 표준 라이브러리에 없는 Windows SDK 정의 |
 | [plans/models.py](oneploom/plans/models.py) | 작업, 계획, 확인 입력 자료형과 의미별 고정 값 |
@@ -168,6 +168,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [plans/review.py](oneploom/plans/review.py) | 저장된 확인 범위의 읽기/해시와 확인 저장 전 재대조 |
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
 | [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |
+| [state/setup.py](oneploom/state/setup.py) | 프로젝트 위치별 최초 보존 폴더의 확보와 기존 후보 발견 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
 | [projects/planning.py](oneploom/projects/planning.py) | 실제 WIKI 입력의 최초 준비와 현용 연결 변경의 계획 구성 |
 | [projects/changes.py](oneploom/projects/changes.py) | 승인한 연결 계획의 재대조, 현용 값과 적용 관측의 동일 DB 저장 |
@@ -177,7 +178,11 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 
 DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 생성용 `state.initialization.initialize_database`를 호출한다. 경로/식별/실행 조건 검사와 저수준 연결은 `_`로 표시한 state 내부 보조 함수다. 초기화 조합은 같은 하위 기능 안에서 이를 재사용하며, 접두어를 실행 시 접근 차단으로 취급하지 않는다. 일반 명명 기준과 비교 근거는 개발 WIKI의 `development/standards.md`와 `discussions/development/package-layout.md`가 소유한다.
 
+`state.setup`은 실제 사용자 데이터 위치와 Windows 폴더 보호를 조합한다. 프로젝트 업무나 DB 내용을 읽지 않으며 폴더 발견 결과를 재사용 승인으로 바꾸지 않는다. 호출자는 새 설치 허가와 DB의 대상/내용/인계를 확인하고, 보호된 새 폴더 안에서 기존 초기 준비를 조합한다. 정상 운영 DB 조회는 외부 최초 보존 공간을 의존하지 않는다.
+
 ## 검사와 문서
+
+`tests/state/test_setup.py`는 실제 Windows 파일 API로 최초 폴더 생성/발견, 빈 자료 보존, 위치 분리와 경합, 정션과 중단 뒤 보존을 확인한다. 실제 제품 DB 생성기의 조합도 검사한다. 사용자 데이터 위치만 합성 폴더로 바꾸어 실제 사용자 자료를 보호하고, Known Folder 조회는 별도로 읽기 전용 확인한다. 열거 실패/변경과 비정상 소유 관측의 일부는 주입 검사다. 프로젝트 이동 뒤 자동 연결이나 DB 인계의 검증은 아니다. `tests/projects/test_loading.py`에서는 정상 DB 조회가 외부 최초 보존 공간을 호출하지 않는지도 확인한다.
 
 Windows에서 저장소 루트를 작업 폴더로 두고 다음 검사를 실행한다. Python 표준 라이브러리만 사용하며 Git과 Windows PowerShell이 필요하다.
 

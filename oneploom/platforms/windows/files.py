@@ -221,7 +221,7 @@ def protected_file(path: Path, *, rename=False, read_shared=False):
             yield stream
 
 
-def create_handle(parent, name, *, access, share=0):
+def create_handle(parent, name, *, access, share=0, directory=False):
     """보호한 부모의 새 이름만 연다. 접근과 공유는 사용 목적을 아는 내부 호출자가 정한다."""
     api = ctypes.WinDLL("ntdll", use_last_error=True)
     api.NtCreateFile.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
@@ -246,9 +246,11 @@ def create_handle(parent, name, *, access, share=0):
     handle = wintypes.HANDLE()
     status = IoStatus()
     # 동기 입출력에 필요한 SYNCHRONIZE도 호출자의 접근에 포함한다. 특권 활성화는 없다.
-    options = win32.FILE_OPEN_REPARSE_POINT | win32.FILE_SYNCHRONOUS_IO_NONALERT | win32.FILE_NON_DIRECTORY_FILE
+    kind = win32.FILE_DIRECTORY_FILE if directory else win32.FILE_NON_DIRECTORY_FILE
+    options = win32.FILE_OPEN_REPARSE_POINT | win32.FILE_SYNCHRONOUS_IO_NONALERT | kind
+    attributes_value = stat.FILE_ATTRIBUTE_DIRECTORY if directory else stat.FILE_ATTRIBUTE_NORMAL
     result = api.NtCreateFile(ctypes.byref(handle), access, ctypes.byref(attributes),
-                              ctypes.byref(status), None, stat.FILE_ATTRIBUTE_NORMAL, share, win32.FILE_CREATE,
+                              ctypes.byref(status), None, attributes_value, share, win32.FILE_CREATE,
                               options, None, 0)  # 기존 이름은 열지 않으며 확장 속성 입력은 없다.
     if result != win32.STATUS_SUCCESS or status.status or status.information != win32.FILE_CREATED:
         if handle.value is not None:
@@ -263,6 +265,38 @@ def create_handle(parent, name, *, access, share=0):
             raise Problem("file_access_denied", "후보 생성이 거부됐습니다. 기존 권한과 속성을 임의로 바꾸지 않습니다.")
         raise Problem("file_create_failed", f"새 후보의 생성을 확인하지 못했습니다. 실제 위치를 확인해 주세요. Windows 오류: {error}.")
     return handle.value
+
+
+@contextmanager
+def protected_directory(path: Path, *, create=False, exclusive=False):
+    """실제 폴더와 부모를 보호한다. 새 폴더는 보호한 부모 안에서만 만든다.
+
+    create=True는 없는 폴더의 생성을 명시한다. exclusive=True이면 기존 이름은
+    빈 폴더여도 재사용하지 않는다. 오류나 중단 뒤 만든 폴더를 자동 삭제하지 않는다.
+    자식 생성/변경은 막지 않으므로 실행 소유와 자식별 검사는 호출자가 수행한다.
+    """
+    check_file_path(path)
+    if type(create) is not bool or type(exclusive) is not bool or (exclusive and not create):
+        raise Problem("invalid_file_request", "폴더 생성과 기존 이름 재사용 여부를 확인해 주세요.", 2)
+    api = file_api()
+    with protected_parents(api, path) as parent:
+        if create:
+            try:
+                handle = create_handle(parent, path.name, directory=True,
+                                       access=win32.FILE_TRAVERSE | win32.FILE_READ_ATTRIBUTES | win32.SYNCHRONIZE,
+                                       share=win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE)
+            except Problem as error:
+                if exclusive or error.reason != "file_destination_exists":
+                    raise
+                handle = open_existing(api, path, directory=True)
+        else:
+            handle = open_existing(api, path, directory=True)
+        try:
+            check_handle(api, handle, path, directory=True)
+            yield handle
+            check_handle(api, handle, path, directory=True)
+        finally:
+            close_handle(api, handle)
 
 
 @contextmanager
