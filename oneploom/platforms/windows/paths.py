@@ -55,6 +55,16 @@ def check_local_path(path):
 
 
 def catalog_path():
+    try:
+        return local_app_data() / "OnepLoom" / "projects.json"
+    except Problem as error:
+        if error.reason == "user_data_unavailable":
+            raise Problem("invalid_project_catalog", "Windows 사용자 앱 데이터 위치를 조회하지 못했습니다.") from error
+        raise
+
+
+def local_app_data():
+    """현재 사용자의 실제 LocalAppData를 조회한다. 폴더와 환경 설정을 만들지 않는다."""
     if os.name != "nt":
         raise Problem("unsupported_platform", "현재 제품 구현의 지원 대상은 Windows입니다.", 5)
     folder_id = (ctypes.c_byte * 16).from_buffer_copy(
@@ -73,8 +83,8 @@ def catalog_path():
         # flags=0: 현재 폴더 조회만 하며 KF_FLAG_CREATE를 사용하지 않는다.
         result = query(ctypes.byref(folder_id), 0, None, ctypes.byref(pointer))
         if result < 0 or not pointer.value:
-            raise Problem("invalid_project_catalog", "Windows 사용자 앱 데이터 위치를 조회하지 못했습니다.")
-        return Path(ctypes.wstring_at(pointer.value)) / "OnepLoom" / "projects.json"
+            raise Problem("user_data_unavailable", "Windows 사용자 앱 데이터 위치를 조회하지 못했습니다.")
+        return Path(ctypes.wstring_at(pointer.value))
     finally:
         if pointer.value:
             free(pointer)
