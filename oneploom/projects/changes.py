@@ -64,8 +64,7 @@ def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, at
         raise Problem("project_mismatch", "현재 프로젝트의 경계를 확인하지 못했습니다.", 3)
     module = find_module(root)
     if (module.project_id != target["project_id"] or module.path.relative_to(root).as_posix() != target["module_path"]
-            or module.wiki != plan["change"]["context"]["wiki"]
-            or module.local is not None and set(module.local) & {"wiki_path", "codex_path", "launch"}):
+            or module.wiki != plan["change"]["context"]["wiki"]):
         raise Problem("connection_changed", "계획 준비 뒤 설치 또는 WIKI 설정이 달라졌습니다. 현재 조건을 다시 확인해 주세요.", 3)
     connection = resolve_connection(root, module, after)
     if str(connection.wiki_root) != after["wiki_path"] or read_map_state(connection.map_path) != plan["change"]["context"]["map"]:

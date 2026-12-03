@@ -60,7 +60,7 @@ class SetupReviewTests(ConnectionFixture, unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.load(), (self.path, self.prepared))
         self.assertEqual(self.files(), before)
-        self.assertFalse((self.root / ".harness/state/state.db").exists())
+        self.assertFalse((self.root / ".oneploom/state/state.db").exists())
         self.assertEqual((self.root / ".git/index").read_bytes() if (self.root / ".git/index").exists() else None, index)
 
     def test_decision_history_is_read_without_approving_or_reviving_it(self):
@@ -102,18 +102,18 @@ class SetupReviewTests(ConnectionFixture, unittest.TestCase):
         self.assert_rejected("setup_task_mismatch", self.load)
 
     def test_project_database_takes_precedence_over_external_candidate(self):
-        target = self.root / ".harness/state/state.db"
+        target = self.root / ".oneploom/state/state.db"
         target.write_bytes(b"PRIVATE_VALUE incomplete handoff")
         self.assert_rejected("setup_recovery_required", self.load)
 
     def test_orphaned_project_journal_is_not_an_absent_database(self):
-        (self.root / ".harness/state/state.db-journal").write_bytes(b"keep")
+        (self.root / ".oneploom/state/state.db-journal").write_bytes(b"keep")
         self.assert_rejected("state_recovery_required", self.load)
 
-    def test_legacy_settings_are_not_silently_reused(self):
-        self.write_json(self.root / ".harness/local.json", {"project_id": "project-a",
+    def test_operational_fields_in_discovery_json_stop_setup_lookup(self):
+        self.write_json(self.root / ".oneploom/local.json", {"project_id": "project-a",
                         "project_root": str(self.root), "wiki_path": str(self.wiki)})
-        self.assert_rejected("connection_migration_required", self.load)
+        self.assert_rejected("invalid_config", self.load)
 
     def test_missing_database_is_preserved_as_an_incomplete_record(self):
         self.path.rename(self.record / "preserved.db")

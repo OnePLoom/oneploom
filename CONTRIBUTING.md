@@ -151,10 +151,11 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | 위치 | 책임 |
 | --- | --- |
 | [cli.py](oneploom/cli.py) | 명령 해석과 사용자 입출력 |
+| [projects/layout.py](oneploom/projects/layout.py) | 공유/로컬 이름과 로컬 대상의 종류 및 충돌 검사 |
 | [projects/discovery.py](oneploom/projects/discovery.py) | Git 작업 사본과 설치 위치 발견, 등록 목록 조회 |
 | [projects/git.py](oneploom/projects/git.py) | 다른 저장소의 환경 변수를 제거한 읽기 전용 Git 조회 준비 |
 | [projects/exclusion.py](oneploom/projects/exclusion.py) | 공유 제외와 실제 추적 검사, DB 준비 중 제외 파일 보호 |
-| [projects/loading.py](oneploom/projects/loading.py) | 시작 전 DB 연결 조회, 작업 사본 대조와 기존 JSON의 이전/충돌 분기 |
+| [projects/loading.py](oneploom/projects/loading.py) | 발견 정보와 DB 운영 연결의 조합, 작업 사본 대조 |
 | [projects/config.py](oneploom/projects/config.py) | 발견 결과 자료형, JSON 읽기와 운영 설정 형식 검사 |
 | [projects/connection.py](oneploom/projects/connection.py) | 실제 WIKI 경계/읽기 확인과 위치표의 파일 식별/본문 해시 대조 |
 | [errors.py](oneploom/errors.py) | 설명과 종료 상태로 전달할 공통 `Problem` 오류 |
@@ -222,6 +223,8 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 
 `tests/projects/test_config.py`는 JSON 중복 키와 문자/숫자 형식, 운영 선택의 허용 필드 및 입력 보존을 검사한다.
 
+`tests/projects/test_layout.py`는 공유 `oneploom/`과 로컬 `.oneploom/`의 분리, 다른 도구의 `.harness` 자료와의 독립성을 검사한다. 새 로컬 위치의 공유 파일 충돌, 대소문자, 무관한 정션/조회 차단과 명시한 사용자 지정 설치 위치를 확인한다. 발견, DB 조회, 제외와 최초 준비의 소비를 함께 대조하며 기존 자료를 자동 이동하지 않는다. 전체 설치 소유나 CLI 인계 완료를 뜻하지 않는다.
+
 `tests/projects/test_store.py`는 실제 Windows DB에서 현용 연결을 읽어 기존 WIKI 검사로 전달한다. 제품의 연결 테이블 정의를 사용하고, 다른 프로젝트/작업 사본, 없는 행/테이블, 형식 차이, 잘못된 저장 값과 읽기 전후 원본 보존을 확인한다. 공통 DB 최초 생성/이전/변경 저장과 CLI 전환의 완료를 뜻하지 않는다. UTF-8 설정 입력의 문자 검사와 기존 Windows 파일 API의 오류 계약도 함께 확인한다.
 
 `tests/projects/test_binding.py`는 기록 당시 폴더와 현재 실제 폴더를 대조한다. 같은 경로의 교체와 DB 복사, 외부 DB, 대소문자, 별도 프로세스 재조회, 자식 파일 추가, 이동과 생성 시각 변경을 검사한다. 조회 실패와 생성 시각 부재는 주입 검사다. 실행 소유의 이름은 변경 가능한 생성 시각을 사용하지 않으며, 시각 변경 뒤에도 다른 프로세스가 같은 폴더의 소유를 중복 획득하지 못하는지 확인한다. 과거 형식은 수정 없이 거부하고, 계획/적용 검사도 같은 대조를 소비한다. 파일시스템 전체 지원이나 이동 자동 복구를 입증하는 검사는 아니다.
@@ -278,10 +281,12 @@ CI는 검증 목적별로 분리한다. 실행 환경, 필요한 권한, 발동 
 
 ## 배포 전 확인
 
+첫 정식 배포 v1.0.0을 호환 기준으로 삼는다. 미배포 개발 후보는 현재 호출부/검사와 함께 정리하며 가상의 구버전 변환을 구현하지 않는다. 기존 파일 보존과 설치 중단 복구는 별개로 유지한다. 상세 제품 계약은 [첫 배포와 호환성 기준](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/module.md#첫-배포와-호환성-기준)을 따른다.
+
 필수 범위의 동작과 설치/업데이트/복구, 사용 안내를 검증한 공식 버전에 태그를 붙인다. 라이선스, 외부 의존성과 생성 파일의 출처/고지를 확인한 뒤 배포한다. 프로젝트의 원저작물에는 [MIT License](LICENSE)를 적용한다. 외부 자료의 이용 조건과 원격 게시 상태는 별도로 확인한다.
 
 운영 흐름은 [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow)를 참고하고, 유형 단어는 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)와 일관되게 쓴다. 후자는 커밋 규약이며 브랜치 이름의 보편 표준을 규정하지 않는다.
 
-`tests/projects/test_planning.py`는 실제 Windows Git 작업 사본/제품 DB/위치표를 사용해 외부 WIKI 변경 계획을 준비한다. 다른 CWD의 상대 입력, 현재값/실행 선택 보존, 동일 요청 재전달과 취소, 원문/식별/변경 번호 변경, 기존 JSON/내부 WIKI/다른 사본 거부를 확인한다. 본문 읽기 오류와 준비 후 중단은 주입 검사로 구분하며, 실제 CLI 확인/적용과 최초 연결/이전의 완료를 뜻하지 않는다.
+`tests/projects/test_planning.py`는 실제 Windows Git 작업 사본/제품 DB/위치표를 사용해 외부 WIKI 변경 계획을 준비한다. 다른 CWD의 상대 입력, 현재값/실행 선택 보존, 동일 요청 재전달과 취소, 원문/식별/변경 번호 변경, 허용하지 않은 발견 필드/내부 WIKI/다른 사본 거부를 확인한다. 본문 읽기 오류와 준비 후 중단은 주입 검사로 구분하며, 실제 CLI 확인/적용과 최초 연결/인계의 완료를 뜻하지 않는다.
 
 `tests/projects/test_initial_connection.py`는 허용된 새 DB의 기준 행과 첫 계획 동시 준비, 기존 자료/입력 오류 보존, 준비 중 원본 변경/예외와 실제 자식 프로세스의 COMMIT 전후 종료를 확인한다. 승인과 적용은 기존 함수를 이어서 검사하며, 최초 준비의 입력 재대조부터 DB 재조회까지 실행 소유가 유지되는지, 내부/외부 DB 위치의 경합과 이전 소유자의 비정상 종료를 확인한다. 생성 함수의 성공을 최초 준비의 사용자 허가/전체 진행 기록 판별/CLI 자동 재개로 계산하지 않는다.

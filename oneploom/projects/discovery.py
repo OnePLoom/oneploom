@@ -7,6 +7,7 @@ from ..errors import Problem
 from ..platforms.windows.paths import check_local_path, windows_path
 from .config import Module, read_json
 from .git import _git_environment
+from .layout import LOCAL_DIRECTORY, SHARED_DIRECTORY, check_state_layout
 
 
 def _git_root(directory):
@@ -106,7 +107,8 @@ def _inside(path, root):
 
 def find_module(root):
     """발견용 필드를 검사한다. 실행 허가나 설치 기준의 무결성을 인증하지 않는다."""
-    local_path = root / ".harness" / "local.json"
+    check_state_layout(root)
+    local_path = root / LOCAL_DIRECTORY / "local.json"
     local = None
     try:
         local_path.lstat()
@@ -124,7 +126,7 @@ def find_module(root):
         raise Problem("invalid_config", "로컬 연결 파일에 접근할 수 없습니다.") from error
     else:
         local = read_json(_inside(local_path, root))
-        if not isinstance(local, dict) or set(local) - {"project_id", "project_root", "module_path", "wiki_path", "codex_path", "launch"}:
+        if not isinstance(local, dict) or set(local) - {"project_id", "project_root", "module_path"}:
             raise Problem("invalid_config", "로컬 연결 설정의 객체 형식 또는 필드를 확인해 주세요.")
         try:
             windows_path(local.get("project_root"), absolute=True)
@@ -132,10 +134,10 @@ def find_module(root):
                 raise Problem("project_mismatch", "로컬 연결의 프로젝트 경로가 현재 작업 사본과 다릅니다.")
         except (ValueError, OSError) as error:
             raise Problem("project_mismatch", "로컬 연결의 프로젝트 경로를 현재 작업 사본과 대조할 수 없습니다.") from error
-    module_path = local.get("module_path", "oneploom") if local is not None else "oneploom"
+    module_path = local.get("module_path", SHARED_DIRECTORY) if local is not None else SHARED_DIRECTORY
     try:
         relative = windows_path(module_path, relative=True)
-        if relative.parts[0].casefold() == ".harness":
+        if relative.parts[0].casefold() == LOCAL_DIRECTORY:
             raise ValueError("개인 상태 폴더는 공유 설치 영역이 아닙니다.")
     except ValueError as error:
         raise Problem("invalid_config", f"module_path 오류: {error}") from error
@@ -149,7 +151,7 @@ def find_module(root):
     except OSError as error:
         raise Problem("invalid_config", "설치 위치에 접근하지 못했습니다.") from error
     module = _inside(candidate, root)
-    if module.relative_to(root).parts[0].casefold() == ".harness":
+    if module.relative_to(root).parts[0].casefold() == LOCAL_DIRECTORY:
         raise Problem("invalid_config", "개인 상태 폴더는 공유 설치 영역으로 사용할 수 없습니다.")
     if not module.is_dir() or _git_root(module) != root:
         raise Problem("project_mismatch", "설치 영역이 해당 프로젝트의 디렉토리가 아닙니다.")

@@ -21,10 +21,10 @@ class StateExclusionTests(unittest.TestCase):
         self.root = self.base / "프로젝트 # 10%"
         self.root.mkdir()
         self.git("init", "--quiet")
-        self.area = self.root / ".harness"
+        self.area = self.root / ".oneploom"
         (self.area / "state").mkdir(parents=True)
         self.rules = self.root / ".gitignore"
-        self.rules.write_text("# 기존 규칙\n/.harness/\n", encoding="utf8")
+        self.rules.write_text("# 기존 규칙\n/.oneploom/\n", encoding="utf8")
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, check=True)
@@ -52,19 +52,19 @@ class StateExclusionTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     def test_directory_rule_does_not_have_to_use_exact_installer_spelling(self):
-        self.rules.write_text(".harness/\n", encoding="utf8")
+        self.rules.write_text(".oneploom/\n", encoding="utf8")
         self.inspect()
 
     def test_ignored_parent_prevents_child_reinclusion(self):
-        self.rules.write_text("/.harness/\n!/.harness/state/state.db\n", encoding="utf8")
+        self.rules.write_text("/.oneploom/\n!/.oneploom/state/state.db\n", encoding="utf8")
         self.inspect()
 
     def test_parent_reinclusion_is_not_treated_as_successful_exclusion(self):
-        self.rules.write_text("/.harness/\n!/.harness/\n", encoding="utf8")
+        self.rules.write_text("/.oneploom/\n!/.oneploom/\n", encoding="utf8")
         self.assert_rejected("state_exclusion_required")
 
     def test_children_only_rule_does_not_exclude_whole_state_folder(self):
-        self.rules.write_text("/.harness/*\n", encoding="utf8")
+        self.rules.write_text("/.oneploom/*\n", encoding="utf8")
         self.assert_rejected("state_exclusion_required")
 
     def test_missing_rule_does_not_write_a_rule(self):
@@ -82,42 +82,42 @@ class StateExclusionTests(unittest.TestCase):
     def test_file_in_place_of_state_folder_is_preserved(self):
         self.area.rename(self.root / "kept")
         self.area.write_text("PRIVATE_VALUE", encoding="utf8")
-        self.assert_rejected("state_exclusion_required")
+        self.assert_rejected("unsupported_state_location")
 
     def test_local_exclude_is_not_shared_exclusion(self):
         self.rules.write_text("# preserved\n", encoding="utf8")
-        (self.root / ".git/info/exclude").write_text("/.harness/\n", encoding="utf8")
+        (self.root / ".git/info/exclude").write_text("/.oneploom/\n", encoding="utf8")
         self.assert_rejected("state_exclusion_required")
 
     def test_external_excludes_file_is_not_shared_exclusion(self):
         self.rules.write_text("# preserved\n", encoding="utf8")
         external = self.base / "outside-ignore"
-        external.write_text("/.harness/\n", encoding="utf8")
+        external.write_text("/.oneploom/\n", encoding="utf8")
         self.git("config", "--local", "core.excludesFile", str(external))
         self.assert_rejected("state_exclusion_required")
 
     def test_forced_tracked_state_file_is_detected_despite_ignore_rule(self):
         (self.area / "state/private.db").write_text("PRIVATE_VALUE", encoding="utf8")
-        self.git("add", "-f", ".harness/state/private.db")
+        self.git("add", "-f", ".oneploom/state/private.db")
         self.assert_rejected("state_files_tracked")
 
     def test_deleted_but_indexed_state_file_is_still_tracked(self):
         value = self.area / "state/private.db"
         value.write_text("PRIVATE_VALUE", encoding="utf8")
-        self.git("add", "-f", ".harness/state/private.db")
+        self.git("add", "-f", ".oneploom/state/private.db")
         value.unlink()
         self.assert_rejected("state_files_tracked")
 
     def test_case_variant_index_path_is_still_tracked_on_windows(self):
-        upper = self.root / ".HARNESS"
+        upper = self.root / ".ONEPLOOM"
         self.area.rename(upper)
         (upper / "state/private.db").write_text("PRIVATE_VALUE", encoding="utf8")
-        self.git("add", "-f", ".HARNESS/state/private.db")
+        self.git("add", "-f", ".ONEPLOOM/state/private.db")
         self.assert_rejected("state_files_tracked")
 
     def test_inherited_pathspec_controls_cannot_hide_tracked_state(self):
         (self.area / "state/private.db").write_text("PRIVATE_VALUE", encoding="utf8")
-        self.git("add", "-f", ".harness/state/private.db")
+        self.git("add", "-f", ".oneploom/state/private.db")
         for name in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
             with self.subTest(name=name), patch.dict(os.environ, {name: "1"}):
                 self.assert_rejected("state_files_tracked")
@@ -147,7 +147,7 @@ class StateExclusionTests(unittest.TestCase):
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
         linked = self.base / "linked"
         self.git("worktree", "add", "--detach", str(linked))
-        (linked / ".harness/state").mkdir(parents=True)
+        (linked / ".oneploom/state").mkdir(parents=True)
         before = self.snapshot()
         with protected_state_exclusion(linked):
             pass
@@ -158,7 +158,7 @@ class StateExclusionTests(unittest.TestCase):
         replacement.write_text("new", encoding="utf8")
         before = self.snapshot()
         with protected_state_exclusion(self.root):
-            self.assertIn("/.harness/", self.rules.read_text(encoding="utf8"))
+            self.assertIn("/.oneploom/", self.rules.read_text(encoding="utf8"))
             with self.assertRaises(OSError):
                 self.rules.write_text("changed", encoding="utf8")
             with self.assertRaises(OSError):
@@ -185,7 +185,7 @@ class StateExclusionTests(unittest.TestCase):
 
     def test_invalid_result_shapes_are_rejected(self):
         original = subprocess.run
-        valid = b".gitignore\x001\x00/.harness/\x00.harness\x00.gitignore\x001\x00/.harness/\x00.harness/state/state.db\x00"
+        valid = b".gitignore\x001\x00/.oneploom/\x00.oneploom\x00.gitignore\x001\x00/.oneploom/\x00.oneploom/state/state.db\x00"
         for payload in (b"\xff", b"", valid[:-1], valid.replace(b"state.db", b"other.db"),
                         valid.replace(b"\x001\x00", b"\x00-1\x00")):
             with self.subTest(payload=payload):
@@ -202,7 +202,7 @@ class StateExclusionTests(unittest.TestCase):
         result = subprocess.run(["cmd", "/c", "mklink", "/J", str(self.area), str(kept)], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.addCleanup(self.area.rmdir)
-        self.assert_rejected("state_exclusion_required")
+        self.assert_rejected("unsupported_state_location")
 
     def test_hardlinked_ignore_file_is_rejected(self):
         os.link(self.rules, self.base / "linked-ignore")

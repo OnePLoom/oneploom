@@ -114,13 +114,13 @@ with transaction(Path(sys.argv[1]),db_id='connection-db',schema_version=SCHEMA_V
         self.mapping.write_bytes(original)
         self.assert_rejected("connection_changed", self.apply)
 
-    def test_changed_shared_config_or_legacy_settings_are_rejected(self):
+    def test_changed_shared_config_or_invalid_discovery_settings_are_rejected(self):
         self.approve()
         self.write_json(self.config, self.shared | {"wiki": {"path": None, "map": "new.json"}})
         self.assert_rejected("connection_changed", self.apply)
         self.write_json(self.config, self.shared)
-        self.write_json(self.root / ".harness/local.json", {"project_id": "project-a", "project_root": str(self.root), "module_path": "oneploom", "wiki_path": str(self.wiki)})
-        self.assert_rejected("connection_changed", self.apply)
+        self.write_json(self.root / ".oneploom/local.json", {"project_id": "project-a", "project_root": str(self.root), "module_path": "oneploom", "wiki_path": str(self.wiki)})
+        self.assert_rejected("invalid_config", self.apply)
 
     def test_missing_wiki_preserves_old_values_and_history(self):
         self.approve()
@@ -217,7 +217,7 @@ from oneploom.plans.review import read_review
 from oneploom.projects.changes import apply_connection
 from oneploom.state.database import SCHEMA_VERSION, transaction
 root=Path(sys.argv[1])
-with transaction(root/'.harness/state/state.db',db_id='connection-db',schema_version=SCHEMA_VERSION,write=True) as db:
+with transaction(root/'.oneploom/state/state.db',db_id='connection-db',schema_version=SCHEMA_VERSION,write=True) as db:
     review=read_review(db,['connect-task'],operation='wiki.connect')
     apply_connection(db,root,review,decision_id='approved',attempt_id='apply-a')
     if sys.argv[2]=='before': os._exit(61)

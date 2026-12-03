@@ -21,7 +21,7 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
         super().setUp()
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1", (str(self.wiki),))
-        self.local = self.root / ".harness/local.json"
+        self.local = self.root / ".oneploom/local.json"
 
     def local_settings(self, **settings):
         self.write_json(self.local, {"project_id": "project-a", "project_root": str(self.root), **settings})
@@ -50,27 +50,27 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
         self.assertEqual(self.files(), before)
 
-    def test_same_legacy_values_still_require_verified_migration(self):
+    def test_operational_fields_are_rejected_even_when_equal_to_database(self):
         for settings in ({"wiki_path": str(self.wiki)}, {"codex_path": "C:/Programs/codex.exe"},
                          {"launch": {"args": self.args, "context": "a" * 64}}):
             self.local_settings(**settings)
             with self.subTest(settings=list(settings)):
-                self.assert_rejected("connection_migration_required", lambda: load_connection(self.root))
+                self.assert_rejected("invalid_config", lambda: load_connection(self.root))
 
-    def test_conflicting_legacy_settings_are_not_overwritten_or_preferred(self):
+    def test_operational_fields_are_rejected_regardless_of_database_values(self):
         for settings in ({"wiki_path": str(self.old)}, {"codex_path": "C:/Programs/other.exe"},
                          {"launch": {"args": ["--other"], "context": "a" * 64}}):
             self.local_settings(**settings)
             with self.subTest(settings=list(settings)):
-                self.assert_rejected("connection_conflict", lambda: load_connection(self.root))
+                self.assert_rejected("invalid_config", lambda: load_connection(self.root))
 
-    def test_legacy_only_connection_is_not_used_or_removed(self):
+    def test_invalid_discovery_does_not_create_a_missing_database(self):
         self.path.unlink()
         self.local_settings(wiki_path=str(self.wiki))
-        self.assert_rejected("connection_migration_required", lambda: load_connection(self.root))
+        self.assert_rejected("invalid_config", lambda: load_connection(self.root))
         self.assertFalse(self.path.exists())
 
-    def test_malformed_legacy_settings_are_not_hidden_by_valid_database(self):
+    def test_malformed_operational_fields_are_rejected_in_discovery_json(self):
         self.local_settings(launch={"args": "PRIVATE_VALUE", "context": "a" * 64})
         self.assert_rejected("invalid_config", lambda: load_connection(self.root))
 
@@ -81,7 +81,7 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
                 directory.rmdir()
             with self.subTest(missing=directory):
                 self.assert_rejected("connection_setup_required", lambda: load_connection(self.root))
-        self.assertFalse((self.root / ".harness").exists())
+        self.assertFalse((self.root / ".oneploom").exists())
 
     def test_missing_database_with_remaining_journal_requires_recovery(self):
         self.path.unlink()
@@ -92,8 +92,8 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
                 self.assert_rejected("state_recovery_required", lambda: load_connection(self.root))
             residue.unlink()
 
-    def test_empty_or_corrupt_database_does_not_fall_back_to_legacy_json(self):
-        self.local_settings(wiki_path=str(self.wiki))
+    def test_empty_or_corrupt_database_is_preserved(self):
+        self.local_settings()
         for content in (b"", b"PRIVATE_VALUE"):
             self.path.write_bytes(content)
             with self.subTest(empty=not content):

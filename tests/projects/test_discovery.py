@@ -66,8 +66,8 @@ class ProjectTests(unittest.TestCase):
         (folder / "project.json").write_text(json.dumps({"project_id": "test-project", "wiki": {"path": "docs", "map": "map.json"}}), encoding="utf-8")
         (folder / "cli.py").write_text('raise RuntimeError("discovery must not execute this")', encoding="utf-8")
         if local is not None:
-            (self.root / ".harness").mkdir(exist_ok=True)
-            (self.root / ".harness/local.json").write_text(json.dumps(local), encoding="utf-8")
+            (self.root / ".oneploom").mkdir(exist_ok=True)
+            (self.root / ".oneploom/local.json").write_text(json.dumps(local), encoding="utf-8")
         return folder
 
     def local(self, **extra):
@@ -148,7 +148,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(result.wiki, {"path": "docs", "map": "map.json"})
         self.assertIsNone(result.local)
         self.assertEqual(before, after)
-        self.assertFalse((self.root / ".harness").exists())
+        self.assertFalse((self.root / ".oneploom").exists())
 
     def test_custom_install_is_used(self):
         self.install_fixture("tools/custom", self.local(module_path="tools/custom"))
@@ -170,16 +170,18 @@ class ProjectTests(unittest.TestCase):
 
     def test_module_path_invalid_values_do_not_select_default(self):
         self.install_fixture(local=self.local())
-        path = self.root / ".harness/local.json"
-        for value in [None, "", ".", "../other", "C:/elsewhere", ".harness/module"]:
+        path = self.root / ".oneploom/local.json"
+        for value in [None, "", ".", "../other", "C:/elsewhere", ".oneploom/module"]:
             path.write_text(json.dumps(self.local(module_path=value)), encoding="utf-8")
             with self.subTest(value=value), self.assertRaises(Problem):
                 find_module(self.root)
 
     def test_different_project_id_and_unknown_fields_are_rejected(self):
         self.install_fixture(local=self.local())
-        path = self.root / ".harness/local.json"
-        for value in [self.local(project_id="other"), self.local(extra=True), self.local(project_id="")]:
+        path = self.root / ".oneploom/local.json"
+        for value in [self.local(project_id="other"), self.local(extra=True), self.local(project_id=""),
+                      self.local(wiki_path="C:/wiki"), self.local(codex_path="C:/codex.exe"),
+                      self.local(launch={"args": ["--sandbox", "workspace-write"], "context": "a" * 64})]:
             path.write_text(json.dumps(value), encoding="utf-8")
             with self.subTest(value=value), self.assertRaises(Problem):
                 find_module(self.root)
@@ -211,28 +213,28 @@ class ProjectTests(unittest.TestCase):
         self.install_fixture()
         outside = self.base / "outside"
         outside.mkdir()
-        result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(self.root / ".harness"), str(outside)], capture_output=True)
+        result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(self.root / ".oneploom"), str(outside)], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         with self.assertRaises(Problem) as caught:
             find_module(self.root)
-        self.assertEqual(caught.exception.reason, "project_mismatch")
+        self.assertEqual(caught.exception.reason, "unsupported_state_location")
 
     def test_moved_checkout_with_old_local_path_is_not_repaired(self):
         self.install_fixture(local=self.local())
         moved = self.base / "moved"
         self.root.rename(moved)
-        before = (moved / ".harness/local.json").read_bytes()
+        before = (moved / ".oneploom/local.json").read_bytes()
         with self.assertRaises(Problem) as caught:
             find_module(moved)
         self.assertEqual(caught.exception.reason, "project_mismatch")
-        self.assertEqual((moved / ".harness/local.json").read_bytes(), before)
+        self.assertEqual((moved / ".oneploom/local.json").read_bytes(), before)
 
     def test_project_identity_not_found_in_another_registered_clone(self):
         self.install_fixture(local=self.local())
         other = self.base / "other"
         other.mkdir()
         self.git(other, "init", "-q")
-        (self.root / ".harness/local.json").write_text(json.dumps(self.local(project_root=str(other))), encoding="utf-8")
+        (self.root / ".oneploom/local.json").write_text(json.dumps(self.local(project_root=str(other))), encoding="utf-8")
         with self.assertRaises(Problem) as caught:
             find_module(self.root)
         self.assertEqual(caught.exception.reason, "project_mismatch")
@@ -246,7 +248,7 @@ class ProjectTests(unittest.TestCase):
         self.install_fixture()
         with patch.object(Path, "lstat", side_effect=PermissionError), self.assertRaises(Problem) as caught:
             find_module(self.root)
-        self.assertEqual(caught.exception.reason, "invalid_config")
+        self.assertEqual(caught.exception.reason, "state_access_failed")
 
     def test_network_drive_classification_stops_before_git(self):
         with patch("oneploom.platforms.windows.paths.ctypes.WinDLL") as native, patch("oneploom.projects.discovery._git_root") as git:
@@ -265,7 +267,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "project_mismatch")
 
     def test_normalized_module_cannot_use_private_state_directory(self):
-        self.install_fixture(local=self.local(module_path="oneploom/../.harness"))
+        self.install_fixture(local=self.local(module_path="oneploom/../.oneploom"))
         with self.assertRaises(Problem) as caught:
             find_module(self.root)
         self.assertEqual(caught.exception.reason, "invalid_config")

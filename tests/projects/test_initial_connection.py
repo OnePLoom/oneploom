@@ -27,7 +27,7 @@ from tests.platforms.windows.ownership_support import held_directory, probe_dire
 class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        (self.root / ".gitignore").write_text("/.harness/\n", encoding="utf8")
+        (self.root / ".gitignore").write_text("/.oneploom/\n", encoding="utf8")
         # 공통 fixture의 기존 DB는 그대로 두어 새 준비가 손대지 않는지도 대조한다.
         self.path = self.path.with_name("첫 연결 # 10%.db")
 
@@ -86,7 +86,7 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_tracked_state_blocks_project_database_without_changing_index(self):
-        subprocess.run(["git", "-C", str(self.root), "add", "-f", ".harness/state/state.db"],
+        subprocess.run(["git", "-C", str(self.root), "add", "-f", ".oneploom/state/state.db"],
                        capture_output=True, check=True)
         index = (self.root / ".git/index").read_bytes()
         self.assert_rejected("state_files_tracked", self.initial)
@@ -145,10 +145,10 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
         self.assert_rejected("wiki_map_not_found", self.initial)
         self.assertFalse(self.path.exists())
 
-    def test_legacy_operational_settings_are_not_silently_migrated(self):
-        self.write_json(self.root / ".harness/local.json", {"project_id": "project-a",
+    def test_operational_fields_in_discovery_json_stop_initial_preparation(self):
+        self.write_json(self.root / ".oneploom/local.json", {"project_id": "project-a",
                         "project_root": str(self.root), "wiki_path": str(self.old)})
-        self.assert_rejected("connection_migration_required", self.initial)
+        self.assert_rejected("invalid_config", self.initial)
         self.assertFalse(self.path.exists())
 
     def test_internal_wiki_cannot_be_replaced_by_initial_external_connection(self):
@@ -167,7 +167,7 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
         destination = self.root / "tools/custom"
         destination.parent.mkdir()
         self.module.rename(destination)
-        self.write_json(self.root / ".harness/local.json", {"project_id": "project-a",
+        self.write_json(self.root / ".oneploom/local.json", {"project_id": "project-a",
                         "project_root": str(self.root), "module_path": "tools/custom"})
         review = self.initial(wiki_path="../" + self.wiki.name)
         plan = json.loads(review.scope_json)["plans"][0]
