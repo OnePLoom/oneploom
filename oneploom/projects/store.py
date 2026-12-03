@@ -1,4 +1,4 @@
-"""확인한 DB에서 현재 연결을 읽는다. 생성, 이전과 승인한 변경의 적용은 별도 처리다."""
+"""저장된 현용 연결과 연결 변경 계획을 해석한다. 생성과 실제 반영은 하지 않는다."""
 
 from dataclasses import dataclass
 import json
@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .config import parse_settings
 from ..errors import Problem
+from ..plans.models import ChangeAction, ChangeTarget, Requirement
 from ..platforms.windows.files import directory_identity
 from ..platforms.windows.paths import windows_path
 
@@ -69,3 +70,32 @@ def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
     except Problem as error:
         raise Problem("invalid_connection_state", "저장된 운영 연결의 형식이 올바르지 않습니다. 원본을 보존하고 확인해 주세요.") from error
     return SavedSettings(revision, values)
+
+
+def parse_connection_change(scope):
+    """공통 계획 중 이 저장기가 지원하는 단일 외부 연결 수정만 해석한다."""
+    try:
+        plan = json.loads(scope)["plans"][0]
+        context, details = plan["change"]["context"], plan["change"]["details"]
+        before, after, revision = context["before"], details["after"], context["connection_revision"]
+        parse_settings(before)
+        parse_settings(after)
+        change, = plan["changes"]
+        unit, = plan["units"]
+        windows_path(plan["target"]["project_root"], absolute=True)
+        if (type(revision) is not int or not 0 <= revision < 2**63 - 1
+                or set(plan["target"]) != {"project_id", "project_root", "module_path"}
+                or set(context) != {"connection_revision", "before", "wiki", "map"}
+                or set(details) != {"after"}
+                or set(plan["request"]) != {"operation", "wiki_path"}
+                or plan["request"]["operation"] != "wiki.connect"
+                or after != before | {"wiki_path": plan["request"]["wiki_path"]} or after == before
+                or change["target"] != ChangeTarget.CONNECTION or change["action"] != ChangeAction.MODIFY
+                or change["candidate_id"] is not None or change["unit_id"] != unit["id"]
+                or any(unit[name] != Requirement.REQUIRED for name in ("requirement", "apply_verification", "restore_verification"))
+                or unit["dependencies"]
+                or change["details"] != {"table": "current_connection", "before": before, "after": after}):
+            raise ValueError("unsupported connection change")
+        return plan, before, after, revision, change, unit
+    except (KeyError, TypeError, ValueError, Problem) as error:
+        raise Problem("invalid_connection_plan", "지원하는 외부 WIKI 연결 변경 계획인지 확인해 주세요. 기존 값을 보존합니다.") from error

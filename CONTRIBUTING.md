@@ -172,7 +172,8 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
 | [projects/planning.py](oneploom/projects/planning.py) | 실제 WIKI 입력의 최초 준비와 현용 연결 변경의 계획 구성 |
 | [projects/changes.py](oneploom/projects/changes.py) | 승인한 연결 계획의 재대조, 현용 값과 적용 관측의 동일 DB 저장 |
-| [projects/store.py](oneploom/projects/store.py) | 확인한 DB에서 현용 연결 값과 기록 당시 작업 폴더의 대조 |
+| [projects/store.py](oneploom/projects/store.py) | 확인한 DB의 현용 연결/작업 폴더 대조와 단일 연결 변경 계획의 해석 |
+| [projects/recovery.py](oneploom/projects/recovery.py) | 아직 실행/인계하지 않은 유일한 최초 기록의 읽기 전용 재조회 |
 
 공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. 제품 내부의 동기 준비 함수를 받으면 같은 트랜잭션에서 기능별 준비까지 수행하며, 프로젝트 업무를 state에 직접 넣지 않는다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 발견, 실제 WIKI 확인과 DB 조회는 `projects/config.py`의 JSON/값 해석을 사용한다. config가 discovery나 connection을 역으로 불러오지 않는다. 등록 목록의 번호 선택은 CLI가 담당하며 `projects/store.py`는 새 DB를 열지 않고 호출자가 제공한 트랜잭션을 사용한다. `projects/changes.py`도 받은 트랜잭션을 사용하고 DB를 새로 열지 않는다. 계획의 대상은 파일과 DB 연결로 구분해 그에 맞는 관측을 요구하며, DB 기반에 프로젝트 업무 코드를 역으로 넣지 않는다. 배포 패키지의 SQL 포함 검증은 남아 있다.
 
@@ -180,7 +181,11 @@ DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 �
 
 `state.setup`은 실제 사용자 데이터 위치와 Windows 폴더 보호를 조합한다. 프로젝트 업무나 DB 내용을 읽지 않으며 폴더 발견 결과를 재사용 승인으로 바꾸지 않는다. 호출자는 새 설치 허가와 DB의 대상/내용/인계를 확인하고, 보호된 새 폴더 안에서 기존 초기 준비를 조합한다. 정상 운영 DB 조회는 외부 최초 보존 공간을 의존하지 않는다.
 
+`projects.recovery`는 기존 발견, DB 읽기와 계획 검사를 조합한다. 현재 DB 위치의 확인은 `loading.find_state_database`, 연결 계획의 해석은 `store.parse_connection_change`를 재사용한다. 후자는 적용 함수와 같은 계약을 사용하며 state에 프로젝트 복구 코드를 넣지 않는다. 반환한 계획은 조회 시점의 결과이므로 실제 반영에서는 실행 소유와 현재 입력, 승인 범위를 다시 확인해야 한다.
+
 ## 검사와 문서
+
+`tests/projects/test_recovery.py`는 최초 계획의 반복/새 프로세스 조회, 승인/취소 이력 보존, 다른 대상/다중 후보/손상/구형 DB 거부, 이미 실행/인계한 자료와 초기 계획의 구별을 검사한다. 실제 Windows 파일과 DB를 사용하며 사용자 데이터 위치는 합성 폴더로 대체한다. 다른 프로세스와의 실행 소유 경합도 실제로 확인하고, 비정상 소유 관측과 읽기 중 오류/중단의 일부는 주입한다. DB 검사만으로 완료하지 않고 현재 연결 값과 계획의 관계를 따로 검증한다. 이 내부 조회의 통과는 전체 DB 인계, 사용자 확인 화면이나 CLI 자동 재개 완료가 아니다.
 
 `tests/state/test_setup.py`는 실제 Windows 파일 API로 최초 폴더 생성/발견, 빈 자료 보존, 위치 분리와 경합, 정션과 중단 뒤 보존을 확인한다. 실제 제품 DB 생성기의 조합도 검사한다. 사용자 데이터 위치만 합성 폴더로 바꾸어 실제 사용자 자료를 보호하고, Known Folder 조회는 별도로 읽기 전용 확인한다. 열거 실패/변경과 비정상 소유 관측의 일부는 주입 검사다. 프로젝트 이동 뒤 자동 연결이나 DB 인계의 검증은 아니다. `tests/projects/test_loading.py`에서는 정상 DB 조회가 외부 최초 보존 공간을 호출하지 않는지도 확인한다.
 
