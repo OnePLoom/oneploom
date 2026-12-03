@@ -34,6 +34,12 @@ class FileInformation(ctypes.Structure):
     ]
 
 
+class FileIdInformation(ctypes.Structure):
+    """FILE_ID_INFO: 같은 기기의 볼륨 식별값과 128비트 파일 식별값."""
+
+    _fields_ = [("volume", ctypes.c_ulonglong), ("file_id", ctypes.c_ubyte * 16)]
+
+
 class RenameInformation(ctypes.Structure):
     """FILE_RENAME_INFORMATION의 앞부분. 이름은 UTF-16 길이에 맞게 별도로 할당한다."""
 
@@ -81,12 +87,38 @@ def file_api():
     api.CloseHandle.restype = wintypes.BOOL
     api.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.POINTER(FileInformation)]
     api.GetFileInformationByHandle.restype = wintypes.BOOL
+    api.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                                ctypes.c_void_p, wintypes.DWORD]
+    api.GetFileInformationByHandleEx.restype = wintypes.BOOL
     api.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR,
                                            wintypes.DWORD, wintypes.DWORD]
     api.GetFinalPathNameByHandleW.restype = wintypes.DWORD
     api.GetFileType.argtypes = [wintypes.HANDLE]
     api.GetFileType.restype = wintypes.DWORD
     return api
+
+
+def file_identity(api, handle):
+    """열린 객체의 볼륨/128비트 ID를 읽는다. 삭제 뒤 영구 고유성을 보장하지 않는다."""
+    info = FileIdInformation()
+    if not api.GetFileInformationByHandleEx(handle, win32.FileIdInfo,
+                                           ctypes.byref(info), ctypes.sizeof(info)):
+        raise Problem("state_identity_failed", "실제 작업 폴더의 식별값을 확인하지 못했습니다. 경로 문자열로 대신하지 않습니다.", 3)
+    return info.volume.to_bytes(8, "little") + bytes(info.file_id)
+
+
+def directory_identity(path: Path) -> str:
+    """폴더의 볼륨/파일 ID와 생성 시각을 묶은 관측값. 사용자 승인이나 영구 ID가 아니다."""
+    with protected_directory(path) as handle:
+        api = file_api()
+        identity = file_identity(api, handle)
+        info = FileInformation()
+        if not api.GetFileInformationByHandle(handle, ctypes.byref(info)):
+            raise Problem("state_identity_failed", "작업 폴더의 생성 시각을 확인하지 못했습니다.", 3)
+        created = (info.creation_time.dwHighDateTime << 32) | info.creation_time.dwLowDateTime
+        if not created:
+            raise Problem("state_identity_failed", "생성 시각을 제공하지 않는 폴더에는 연결 식별을 기록할 수 없습니다.", 3)
+        return hashlib.sha256(identity + created.to_bytes(8, "little")).hexdigest()
 
 
 def close_handle(api, handle):

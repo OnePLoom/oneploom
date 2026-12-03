@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from oneploom.errors import Problem
+from oneploom.platforms.windows.files import directory_identity
 from oneploom.projects.config import Module
 from oneploom.projects.connection import resolve_connection
 from oneploom.projects.store import read_settings
@@ -39,7 +40,8 @@ class ConnectionStoreTests(unittest.TestCase):
 
     def row(self, **changes):
         values = dict(singleton=1, project_id="project-a", project_root=str(self.root), revision=3,
-                      wiki_path=str(self.wiki), codex_path=None, launch_args=None, launch_context=None)
+                      wiki_path=str(self.wiki), codex_path=None, launch_args=None, launch_context=None,
+                      project_identity=directory_identity(self.root))
         values.update(changes)
         return tuple(values.values())
 
@@ -50,8 +52,8 @@ class ConnectionStoreTests(unittest.TestCase):
                 # 읽기 검사가 SQL 제약의 과거 적용 여부를 믿지 않는지 확인한다.
                 db.execute("DROP TABLE current_connection")
                 db.execute("CREATE TABLE current_connection(singleton, project_id, project_root, revision, "
-                           "wiki_path, codex_path, launch_args, launch_context)")
-            db.executemany("INSERT INTO current_connection VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                           "wiki_path, codex_path, launch_args, launch_context, project_identity)")
+            db.executemany("INSERT INTO current_connection VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            rows if rows is not None else [self.row()])
 
     def load(self, *, root=None, project_id="project-a", schema_version=1):
@@ -174,7 +176,9 @@ class ConnectionStoreTests(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
     def test_malformed_saved_values_are_rejected_without_echoing_them(self):
-        samples = [{"singleton": 2}, {"singleton": "1"}, {"revision": -1}, {"revision": "3"},
+        samples = [{"project_identity": None}, {"project_identity": ""}, {"project_identity": "A" * 64},
+                   {"project_identity": "g" * 64}, {"project_identity": 7},
+                   {"singleton": 2}, {"singleton": "1"}, {"revision": -1}, {"revision": "3"},
                    {"revision": 1.5}, {"project_id": ""}, {"project_id": "a\n"},
                    {"wiki_path": "https://PRIVATE_VALUE"}, {"codex_path": 5},
                    {"launch_args": "not-json", "launch_context": "a" * 64},
@@ -190,7 +194,7 @@ class ConnectionStoreTests(unittest.TestCase):
             with self.subTest(values=values):
                 with closing(sqlite3.connect(self.path, autocommit=True)) as db:
                     db.execute("DELETE FROM current_connection")
-                    db.execute("INSERT INTO current_connection VALUES(?, ?, ?, ?, ?, ?, ?, ?)", self.row(**values))
+                    db.execute("INSERT INTO current_connection VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", self.row(**values))
                 before = self.snapshot()
                 with self.assertRaises(Problem) as caught:
                     self.load()
@@ -199,14 +203,16 @@ class ConnectionStoreTests(unittest.TestCase):
                 self.assertEqual(before, self.snapshot())
 
     def test_schema_rejects_invalid_identity_revision_and_partial_launch(self):
-        samples = [{"singleton": 2}, {"project_id": None}, {"project_root": ""}, {"revision": -1},
+        samples = [{"project_identity": None}, {"project_identity": ""}, {"project_identity": "A" * 64},
+                   {"project_identity": "g" * 64}, {"project_identity": 7},
+                   {"singleton": 2}, {"project_id": None}, {"project_root": ""}, {"revision": -1},
                    {"revision": 0.5}, {"wiki_path": ""}, {"launch_args": "[]"},
                    {"launch_context": "a" * 64},
                    {"launch_args": "[]", "launch_context": "A" * 64}]
         for values in samples:
             with self.subTest(values=values), closing(sqlite3.connect(self.path, autocommit=True)) as db:
                 with self.assertRaises(sqlite3.IntegrityError):
-                    db.execute("INSERT INTO current_connection VALUES(?, ?, ?, ?, ?, ?, ?, ?)", self.row(**values))
+                    db.execute("INSERT INTO current_connection VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", self.row(**values))
         self.assertEqual(self.snapshot().keys(), {"프로젝트/state.db", "외부 WIKI/map.json"})
 
     def test_settings_are_a_detached_result_not_a_mutable_db_reference(self):

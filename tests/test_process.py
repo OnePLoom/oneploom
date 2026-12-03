@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 
+from oneploom.platforms.windows.files import directory_identity
 from oneploom.state.database import SCHEMA_VERSION, transaction
 from oneploom.state.initialization import initialize_database
 from tests.state.test_initialization import task_plan
@@ -40,8 +41,8 @@ class ProcessTests(unittest.TestCase):
         if not path.exists():
             initialize_database(path, db_id="process-db", task=task_plan())
             with transaction(path, db_id="process-db", schema_version=SCHEMA_VERSION, write=True) as db:
-                db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision) VALUES(1,?,?,0)",
-                           ("test", str(root)))
+                db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision,project_identity) VALUES(1,?,?,0,?)",
+                           ("test", str(root), directory_identity(root)))
         if wiki is not None:
             with transaction(path, db_id="process-db", schema_version=SCHEMA_VERSION, write=True) as db:
                 db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1", (str(wiki),))

@@ -159,7 +159,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [projects/connection.py](oneploom/projects/connection.py) | 실제 WIKI 경계/읽기 확인과 위치표의 파일 식별/본문 해시 대조 |
 | [errors.py](oneploom/errors.py) | 설명과 종료 상태로 전달할 공통 `Problem` 오류 |
 | [platforms/windows/paths.py](oneploom/platforms/windows/paths.py) | Windows 경로 형식, 로컬 드라이브와 사용자 데이터 위치 확인 |
-| [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일/폴더 보호와 생성, 파일 이름 변경 |
+| [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일/폴더 보호와 생성, 파일 이름 변경과 실제 객체 식별 조회 |
 | [platforms/windows/ownership.py](oneploom/platforms/windows/ownership.py) | 실제 폴더 식별에 따른 실행 소유 획득/반환과 경합/종료 구별 |
 | [platforms/windows/constants.py](oneploom/platforms/windows/constants.py) | 경로/파일/실행 소유 API에서 사용하는 표준 라이브러리에 없는 Windows SDK 정의 |
 | [plans/models.py](oneploom/plans/models.py) | 작업, 계획, 확인 입력 자료형과 의미별 고정 값 |
@@ -172,7 +172,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
 | [projects/planning.py](oneploom/projects/planning.py) | 실제 WIKI 입력의 최초 준비와 현용 연결 변경의 계획 구성 |
 | [projects/changes.py](oneploom/projects/changes.py) | 승인한 연결 계획의 재대조, 현용 값과 적용 관측의 동일 DB 저장 |
-| [projects/store.py](oneploom/projects/store.py) | 확인한 DB에서 현용 연결 값의 조회 |
+| [projects/store.py](oneploom/projects/store.py) | 확인한 DB에서 현용 연결 값과 기록 당시 작업 폴더의 대조 |
 
 공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. 제품 내부의 동기 준비 함수를 받으면 같은 트랜잭션에서 기능별 준비까지 수행하며, 프로젝트 업무를 state에 직접 넣지 않는다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 발견, 실제 WIKI 확인과 DB 조회는 `projects/config.py`의 JSON/값 해석을 사용한다. config가 discovery나 connection을 역으로 불러오지 않는다. 등록 목록의 번호 선택은 CLI가 담당하며 `projects/store.py`는 새 DB를 열지 않고 호출자가 제공한 트랜잭션을 사용한다. `projects/changes.py`도 받은 트랜잭션을 사용하고 DB를 새로 열지 않는다. 계획의 대상은 파일과 DB 연결로 구분해 그에 맞는 관측을 요구하며, DB 기반에 프로젝트 업무 코드를 역으로 넣지 않는다. 배포 패키지의 SQL 포함 검증은 남아 있다.
 
@@ -213,6 +213,8 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 `tests/projects/test_config.py`는 JSON 중복 키와 문자/숫자 형식, 운영 선택의 허용 필드 및 입력 보존을 검사한다.
 
 `tests/projects/test_store.py`는 실제 Windows DB에서 현용 연결을 읽어 기존 WIKI 검사로 전달한다. 제품의 연결 테이블 정의를 사용하고, 다른 프로젝트/작업 사본, 없는 행/테이블, 형식 차이, 잘못된 저장 값과 읽기 전후 원본 보존을 확인한다. 공통 DB 최초 생성/이전/변경 저장과 CLI 전환의 완료를 뜻하지 않는다. UTF-8 설정 입력의 문자 검사와 기존 Windows 파일 API의 오류 계약도 함께 확인한다.
+
+`tests/projects/test_binding.py`는 기록 당시 폴더와 현재 실제 폴더를 대조한다. 같은 경로의 교체와 DB 복사, 외부 DB, 대소문자, 별도 프로세스 재조회, 자식 파일 추가, 이동과 생성 시각 변경을 검사한다. 조회 실패와 생성 시각 부재는 주입 검사다. 실행 소유의 이름은 변경 가능한 생성 시각을 사용하지 않으며, 시각 변경 뒤에도 다른 프로세스가 같은 폴더의 소유를 중복 획득하지 못하는지 확인한다. 과거 형식은 수정 없이 거부하고, 계획/적용 검사도 같은 대조를 소비한다. 파일시스템 전체 지원이나 이동 자동 복구를 입증하는 검사는 아니다.
 
 `tests/plans/test_decisions.py`는 기존 계획에 연결하는 승인/취소 이력의 묶음 저장을 확인한다. 부모 작업/계획은 합성 관계이며 확인 이력은 제품 SQL을 사용한다. 동일 입력의 재전달, 변경된 계획/결정 거부, 실제 별도 프로세스의 잠금/종료와 전체 취소를 검사한다. 두 번째 저장의 실패는 주입 검사다. 사용자 확인 화면, 범위 해시 계산, 최초 DB 준비/이전과 파일 적용은 이 검사의 범위가 아니다.
 

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from oneploom.errors import Problem
+from oneploom.platforms.windows.files import directory_identity
 from oneploom.plans.review import read_review
 from oneploom.projects.planning import prepare_connection
 from oneploom.state.database import SCHEMA_VERSION, transaction
@@ -39,9 +40,9 @@ class ConnectionFixture:
         self.mapping.write_text('{"note":"원문 위치표"}\n', encoding="utf8")
         self.args = ["--sandbox", "workspace-write"]
         with self.tx(write=True) as db:
-            db.execute("INSERT INTO current_connection VALUES(1,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO current_connection VALUES(1,?,?,?,?,?,?,?,?)",
                        ("project-a", str(self.root), 3, str(self.old), "C:/Programs/codex.exe",
-                        json.dumps(self.args), "a" * 64))
+                        json.dumps(self.args), "a" * 64, directory_identity(self.root)))
 
     def write_json(self, path, value):
         path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf8")
