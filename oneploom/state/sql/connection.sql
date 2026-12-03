@@ -10,6 +10,8 @@ CREATE TABLE current_connection (
     launch_args TEXT CHECK (launch_args IS NULL OR typeof(launch_args) = 'text'),
     launch_context TEXT CHECK (launch_context IS NULL OR
         (typeof(launch_context) = 'text' AND length(launch_context) = 64 AND launch_context NOT GLOB '*[^0-9a-f]*')),
+    project_identity TEXT NOT NULL CHECK (typeof(project_identity) = 'text' AND
+        length(project_identity) = 64 AND project_identity NOT GLOB '*[^0-9a-f]*'),
     CHECK ((launch_args IS NULL) = (launch_context IS NULL)),
     FOREIGN KEY (singleton) REFERENCES metadata(singleton)
 );

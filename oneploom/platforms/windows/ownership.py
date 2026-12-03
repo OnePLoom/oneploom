@@ -7,22 +7,13 @@ import hashlib
 from pathlib import Path
 
 from . import constants as win32
-from .files import (check_file_path, check_handle, close_handle, file_api,
+from .files import (check_file_path, check_handle, close_handle, file_api, file_identity,
                     open_existing, protected_parents)
 from ...errors import Problem
 
 
-class FileIdInformation(ctypes.Structure):
-    """FILE_ID_INFO: 볼륨 식별값과 128비트 파일 식별값."""
-
-    _fields_ = [("volume", ctypes.c_ulonglong), ("file_id", ctypes.c_ubyte * 16)]
-
-
 def _ownership_api():
     api = file_api()
-    api.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int,
-                                                ctypes.c_void_p, wintypes.DWORD]
-    api.GetFileInformationByHandleEx.restype = wintypes.BOOL
     api.CreateMutexExW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
     api.CreateMutexExW.restype = wintypes.HANDLE
     api.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
@@ -33,12 +24,8 @@ def _ownership_api():
 
 
 def _mutex_name(api, directory):
-    info = FileIdInformation()
-    if not api.GetFileInformationByHandleEx(directory, win32.FileIdInfo,
-                                           ctypes.byref(info), ctypes.sizeof(info)):
-        raise Problem("state_identity_failed", "실제 작업 폴더의 식별값을 확인하지 못했습니다. 경로 문자열로 대신하지 않습니다.", 3)
-    identity = info.volume.to_bytes(8, "little") + bytes(info.file_id)
-    return "Global\\OnepLoom.Workspace." + hashlib.sha256(identity).hexdigest()
+    # 실행 소유는 같은 열린 객체를 조정한다. 변경 가능한 생성 시각을 이름에 넣지 않는다.
+    return "Global\\OnepLoom.Workspace." + hashlib.sha256(file_identity(api, directory)).hexdigest()
 
 
 @contextmanager

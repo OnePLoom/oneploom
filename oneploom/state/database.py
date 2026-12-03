@@ -12,7 +12,7 @@ from ..platforms.windows.paths import check_local_path, windows_path
 from .header import _check_header
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _state_path(path: Path) -> Path:

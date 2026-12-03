@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from oneploom.plans.models import TaskPlan
 from oneploom.errors import Problem
+from oneploom.platforms.windows.files import directory_identity
 from oneploom.state.database import SCHEMA_VERSION, transaction
 from oneploom.state.initialization import initialize_database
 
@@ -62,8 +63,8 @@ class DatabaseInitializationTests(unittest.TestCase):
         def prepare(db):
             self.assertTrue(db.in_transaction)
             self.assertEqual(db.execute("SELECT id FROM tasks").fetchall(), [(self.task.task_id,)])
-            db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision) "
-                       "VALUES(1,'sample',?,0)", (str(self.root),))
+            db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision,project_identity) "
+                       "VALUES(1,'sample',?,0,?)", (str(self.root), directory_identity(self.root)))
             calls.append(db)
             return "prepared"
         self.assertEqual(self.initialize(prepare=prepare), "prepared")

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .config import parse_settings
 from ..errors import Problem
+from ..platforms.windows.files import directory_identity
 from ..platforms.windows.paths import windows_path
 
 
@@ -26,16 +27,18 @@ def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
         raise Problem("invalid_state_request", "조회할 프로젝트 식별자와 경로를 확인해 주세요.", 2)
     rows = db.execute(
         "SELECT singleton, project_id, project_root, revision, wiki_path, codex_path, "
-        "launch_args, launch_context FROM current_connection"
+        "launch_args, launch_context, project_identity FROM current_connection"
     ).fetchmany(2)
     if not rows:
         raise Problem("connection_state_missing", "상태 DB에 현재 연결 기록이 없습니다. 최초 연결 준비 또는 복구 상태를 확인해 주세요.", 3)
     if len(rows) != 1:
         raise Problem("invalid_connection_state", "상태 DB의 현재 연결이 하나로 정해져 있지 않습니다. 기존 기록을 보존해 주세요.")
-    singleton, stored_id, stored_root, revision, wiki, codex, args, context = rows[0]
+    singleton, stored_id, stored_root, revision, wiki, codex, args, context, identity = rows[0]
     if (type(singleton) is not int or singleton != 1 or type(revision) is not int
             or not 0 <= revision < 2**63 or not isinstance(stored_id, str) or not stored_id.strip()
-            or any(ord(c) < 32 for c in stored_id)):
+            or any(ord(c) < 32 for c in stored_id)
+            or not isinstance(identity, str) or len(identity) != 64
+            or any(char not in "0123456789abcdef" for char in identity)):
         raise Problem("invalid_connection_state", "현재 연결의 식별 또는 변경 번호 형식이 올바르지 않습니다.")
     if stored_id != project_id:
         raise Problem("state_mismatch", "상태 DB의 연결이 다른 프로젝트에 속합니다. 기존 기록을 사용하지 않습니다.")
@@ -46,6 +49,8 @@ def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
             raise ValueError("different working copy")
     except (ValueError, OSError) as error:
         raise Problem("state_mismatch", "상태 DB의 작업 사본과 현재 프로젝트를 대조할 수 없습니다. 경로 변경 또는 복구가 필요한지 확인해 주세요.") from error
+    if directory_identity(root) != identity:
+        raise Problem("state_mismatch", "기록을 준비한 실제 작업 폴더와 현재 폴더가 다릅니다. 기존 기록을 보존하고 사본 또는 복구 상태를 확인해 주세요.", 3)
 
     values = {}
     if wiki is not None:

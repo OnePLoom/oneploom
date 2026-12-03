@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from ..errors import Problem
+from ..platforms.windows.files import directory_identity
 from ..platforms.windows.ownership import directory_ownership
 from ..plans.models import (ChangeAction, ChangeTarget, CheckStage, ExecutionPolicy, PlanChange,
                             PlanCheck, PlanUnit, Requirement, TaskPlan, VerificationPlan)
@@ -93,13 +94,14 @@ def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id,
             raise Problem("state_recovery_required", "이전 반영 작업의 비정상 종료가 관측됐습니다. 남은 기록을 확인한 뒤 재개해 주세요.", 3)
         # 실행 소유를 얻은 뒤 현재 설치와 입력을 다시 확인한다.
         module = _connection_module(root)
+        identity = directory_identity(root)
         initial = SavedSettings(0, {})
         values, mapping = _connection_values(root, module, wiki_path, initial.values)
         task = _connection_task(root, module, initial, values, mapping, task_id, plan_id)
 
         def prepare(db):
-            db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision) VALUES(1,?,?,0)",
-                       (module.project_id, str(root)))
+            db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision,project_identity) "
+                       "VALUES(1,?,?,0,?)", (module.project_id, str(root), identity))
             # 파일 생성 전 관측과 같은 요청인지 기존 prepare_task가 대조한다.
             # 설치/위치표가 바뀌면 구조와 연결 기준까지 같은 트랜잭션에서 취소된다.
             return prepare_connection(db, root, wiki_path, task_id=task_id, plan_id=plan_id,

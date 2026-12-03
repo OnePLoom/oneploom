@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import subprocess
 import sys
 import unittest
@@ -270,3 +271,10 @@ os._exit(62)
             with transaction(self.path, db_id="connection-db", schema_version=1):
                 self.fail("old caller must not read new format")
         self.assertEqual(caught.exception.reason, "unsupported_state_version")
+
+    def test_approved_plan_is_not_applied_to_replacement_at_same_path(self):
+        self.approve()
+        old = self.base / "old-copy"
+        self.root.rename(old)
+        shutil.copytree(old, self.root)
+        self.assert_rejected("state_mismatch", self.apply)
