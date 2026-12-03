@@ -18,6 +18,7 @@ from .connection import read_map_state, resolve_connection
 from .discovery import find_module, resolve_project
 from .exclusion import protected_state_exclusion
 from .store import SavedSettings, read_settings
+from .layout import LOCAL_DIRECTORY
 
 
 def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, verification_id):
@@ -81,8 +82,8 @@ def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id,
 
     호출자가 새 clone/기록 유실/이전 중단, 상태 위치와 생성 허용을 먼저 구분한다.
     같은 실제 루트의 실행 소유 안에서 설치/입력을 다시 대조하며, 프로젝트 내부
-    생성은 .harness의 실제 공유 제외도 확인한다. 소유 획득은 생성 허가가 아니다.
-    파일 부재만으로 호출하지 않는다. 기존 JSON/DB의 이전이나 자동 재개는
+    생성은 로컬 상태 영역의 실제 공유 제외도 확인한다. 소유 획득은 생성 허가가 아니다.
+    파일 부재만으로 호출하지 않는다. 기존 DB의 변환이나 자동 재개는
     수행하지 않는다. 새 WIKI 선택은 아직 계획이며 승인/실제 적용은 별도다.
     """
     _check_request(root, wiki_path, task_id, plan_id, verification_id)
@@ -108,7 +109,7 @@ def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id,
                                       verification_id=verification_id)
 
         if path.is_relative_to(root):
-            if not path.is_relative_to(root / ".harness"):
+            if not path.is_relative_to(root / LOCAL_DIRECTORY):
                 raise Problem("unsupported_state_location", "프로젝트 내부의 새 DB는 로컬 상태 영역에만 준비할 수 있습니다.", 5)
             protection.enter_context(protected_state_exclusion(root))
         review = initialize_database(path, db_id=db_id, task=task, prepare=prepare)
@@ -138,8 +139,6 @@ def _connection_module(root):
     if actual_root != root:
         raise Problem("project_mismatch", "발견한 프로젝트 루트를 그대로 전달해 주세요. 상위 프로젝트로 대체하지 않습니다.", 3)
     module = find_module(root)
-    if module.local is not None and set(module.local) & {"wiki_path", "codex_path", "launch"}:
-        raise Problem("connection_migration_required", "기존 JSON의 운영 설정이 남아 있습니다. 이전 상태를 확인한 뒤 연결을 변경해 주세요.", 3)
     if module.wiki["path"] is not None:
         raise Problem("connection_conflict", "내부 WIKI를 외부 경로로 바꾸려면 공유 설정의 전환 계획이 필요합니다.", 3)
     return module

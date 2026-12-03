@@ -30,8 +30,6 @@ def load_setup_review(root: Path) -> tuple[Path, PlanReview]:
         module = find_module(root)
         if find_state_database(root) is not None:
             raise Problem("setup_recovery_required", "프로젝트 DB가 이미 있습니다. 기존 DB와 최초 기록의 인계 관계를 먼저 확인해 주세요.", 3)
-        if module.local is not None and set(module.local) & {"wiki_path", "codex_path", "launch"}:
-            raise Problem("connection_migration_required", "기존 JSON의 운영 설정이 남아 있습니다. 이전 상태를 먼저 확인해 주세요.", 3)
         records = find_setup_records(root)
         if not records:
             raise Problem("setup_record_not_found", "현재 프로젝트 위치에 최초 보존 기록이 없습니다. 이동 또는 기록 유실 여부를 확인해 주세요.", 3)

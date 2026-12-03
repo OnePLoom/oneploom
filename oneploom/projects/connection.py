@@ -29,7 +29,7 @@ def read_map_state(path: Path):
 
 
 def resolve_connection(root: Path, module: Module, settings: dict) -> Connection:
-    """받은 운영 선택으로 실제 WIKI를 확인한다. JSON과 DB 중 원본을 고르는 책임은 호출자에게 있다."""
+    """받은 운영 선택으로 실제 WIKI를 확인한다. DB 조회와 대상 대조는 호출자가 담당한다."""
     external, codex, launch = parse_settings(settings)
     internal = module.wiki["path"] is not None
     if internal:

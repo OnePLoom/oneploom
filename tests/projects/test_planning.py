@@ -62,7 +62,7 @@ from pathlib import Path
 from oneploom.projects.planning import prepare_connection
 from oneploom.state.database import SCHEMA_VERSION, transaction
 root=Path(sys.argv[1])
-with transaction(root/'.harness/state/state.db',db_id='connection-db',schema_version=SCHEMA_VERSION,write=True) as db:
+with transaction(root/'.oneploom/state/state.db',db_id='connection-db',schema_version=SCHEMA_VERSION,write=True) as db:
     review=prepare_connection(db,root,'../新 WIKI',task_id='connect-task',plan_id='connect-plan',verification_id='connect-checks')
 print(review.scope_json)
 """.replace("../新 WIKI", "../" + self.wiki.name)
@@ -134,18 +134,18 @@ print(review.scope_json)
         location = self.root / "tools/custom"
         location.parent.mkdir()
         self.module.rename(location)
-        self.write_json(self.root / ".harness/local.json",
+        self.write_json(self.root / ".oneploom/local.json",
                         {"project_id": "project-a", "project_root": str(self.root), "module_path": "tools/custom"})
         plan = json.loads(self.prepare().scope_json)["plans"][0]
         self.assertEqual(plan["target"]["module_path"], "tools/custom")
 
-    def test_legacy_json_is_not_merged_or_given_priority(self):
+    def test_operational_fields_in_discovery_json_stop_planning(self):
         for field, value in {"wiki_path": str(self.old), "codex_path": "C:/Programs/codex.exe",
                              "launch": {"args": self.args, "context": "a" * 64}}.items():
             with self.subTest(field=field):
-                self.write_json(self.root / ".harness/local.json",
+                self.write_json(self.root / ".oneploom/local.json",
                                 {"project_id": "project-a", "project_root": str(self.root), field: value})
-                self.assert_rejected("connection_migration_required", self.prepare)
+                self.assert_rejected("invalid_config", self.prepare)
 
     def test_internal_wiki_is_not_silently_changed_to_external(self):
         self.shared["wiki"]["path"] = "docs"

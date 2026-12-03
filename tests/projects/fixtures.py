@@ -29,7 +29,7 @@ class ConnectionFixture:
         self.shared = {"project_id": "project-a", "wiki": {"path": None, "map": "map.json"}}
         self.write_json(self.config, self.shared)
         (self.module / "cli.py").write_text("# 실행하지 않는 합성 설치 진입점\n", encoding="utf8")
-        state = self.root / ".harness/state"
+        state = self.root / ".oneploom/state"
         state.mkdir(parents=True)
         self.path = state / "state.db"
         initialize_database(self.path, db_id="connection-db", task=task_plan())

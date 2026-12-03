@@ -104,7 +104,7 @@ class ProjectBindingTests(ConnectionFixture, unittest.TestCase):
         moved = self.base / "moved"
         self.root.rename(moved)
         self.assertEqual(directory_identity(moved), identity)
-        self.path = moved / ".harness/state/state.db"
+        self.path = moved / ".oneploom/state/state.db"
         with inspect_database(self.path) as db, self.assertRaises(Problem) as caught:
             read_settings(db, project_id="project-a", root=moved)
         self.assertEqual(caught.exception.reason, "state_mismatch")

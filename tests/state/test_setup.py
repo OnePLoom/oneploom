@@ -56,7 +56,7 @@ class SetupRecordTests(unittest.TestCase):
         before = self.files()
         self.assertEqual(find_setup_records(self.root), (record,))
         self.assertEqual(self.files(), before)
-        self.assertFalse((self.root / ".harness").exists())
+        self.assertFalse((self.root / ".oneploom").exists())
 
     def test_case_variants_find_the_same_record(self):
         with reserve_setup_record(self.root, "work") as record:
@@ -292,7 +292,7 @@ class SetupRecordTests(unittest.TestCase):
         self.assertIsNotNone(review)
         self.assertEqual(find_setup_records(self.root), (record,))
         self.assertEqual(original.read_bytes(), b"# keep existing\r\n")
-        self.assertFalse((self.root / ".harness").exists())
+        self.assertFalse((self.root / ".oneploom").exists())
 
     def test_terminated_process_leaves_discoverable_record(self):
         code = """

@@ -9,6 +9,7 @@ from ..errors import Problem
 from ..platforms.windows.files import protected_file
 from .discovery import resolve_project
 from .git import _git_environment
+from .layout import LOCAL_DIRECTORY, check_state_layout
 
 
 @contextmanager
@@ -20,8 +21,9 @@ def protected_state_exclusion(root: Path):
     """
     if not isinstance(root, Path) or resolve_project(str(root), root) != root:
         raise Problem("project_mismatch", "발견한 프로젝트 루트에서 제외 상태를 확인해 주세요.", 3)
+    check_state_layout(root)
     try:
-        info = (root / ".harness").lstat()
+        info = (root / LOCAL_DIRECTORY).lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise Problem("state_exclusion_required", "로컬 상태 위치에는 실제 프로젝트 내부 폴더가 필요합니다.", 3)
         (root / ".gitignore").lstat()
@@ -39,12 +41,12 @@ def protected_state_exclusion(root: Path):
 def _check_exclusion(root, git, env):
     try:
         # Windows의 같은 폴더가 index에 다른 대소문자로 등록된 경우도 포함한다.
-        tracked = subprocess.run([git, "-C", str(root), "ls-files", "--cached", "-z", "--", ":(icase).harness"],
+        tracked = subprocess.run([git, "-C", str(root), "ls-files", "--cached", "-z", "--", f":(icase){LOCAL_DIRECTORY}"],
                                  env=env, capture_output=True, check=True)
         if tracked.stdout:
             raise Problem("state_files_tracked", "로컬 상태 영역에 Git이 추적 중인 파일이 있습니다. 기존 등록을 확인해 주세요.", 3)
 
-        paths = (".harness", ".harness/state/state.db")
+        paths = (LOCAL_DIRECTORY, f"{LOCAL_DIRECTORY}/state/state.db")
         result = subprocess.run([git, "-C", str(root), "check-ignore", "--no-index", "--verbose",
                                  "--non-matching", "-z", "--stdin"],
                                 input=("\0".join(paths) + "\0").encode("utf8"), env=env, capture_output=True)
@@ -58,6 +60,6 @@ def _check_exclusion(root, git, env):
             if actual != path or (line and (not line.isascii() or not line.isdecimal() or int(line) < 1)):
                 raise Problem("state_git_lookup_failed", "Git 제외 조회의 경로 또는 규칙 위치가 올바르지 않습니다.", 3)
             if result.returncode != 0 or source != ".gitignore" or not line or not pattern or pattern.startswith("!"):
-                raise Problem("state_exclusion_required", "프로젝트 루트의 .gitignore에서 .harness 폴더 전체를 제외해 주세요.", 3)
+                raise Problem("state_exclusion_required", f"프로젝트 루트의 .gitignore에서 {LOCAL_DIRECTORY} 폴더 전체를 제외해 주세요.", 3)
     except (OSError, UnicodeError, subprocess.CalledProcessError) as error:
         raise Problem("state_git_lookup_failed", "Git의 추적/제외 상태를 확인하지 못했습니다. 기존 자료를 보존합니다.", 3) from error
