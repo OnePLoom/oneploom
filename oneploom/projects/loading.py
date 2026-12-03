@@ -19,7 +19,7 @@ def load_connection(root: Path):
     legacy = {key: module.local[key] for key in ("wiki_path", "codex_path", "launch")
               if module.local is not None and key in module.local}
     parse_settings(legacy)
-    path = _database_location(root)
+    path = find_state_database(root)
     if path is None:
         if legacy:
             raise Problem("connection_migration_required", "기존 JSON에 운영 연결이 남아 있습니다. 원문을 보존한 이전이 필요합니다. 아직 자동 이전하지 않습니다.", 3)
@@ -34,7 +34,7 @@ def load_connection(root: Path):
     return resolve_connection(root, module, saved.values)
 
 
-def _database_location(root):
+def find_state_database(root):
     """고정 상태 위치만 검사한다. 부재와 접근 오류, 중단 파일을 구분하고 만들지 않는다."""
     directory = root
     try:

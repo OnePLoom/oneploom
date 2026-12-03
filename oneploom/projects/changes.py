@@ -1,48 +1,16 @@
 """승인한 외부 WIKI 변경을 현용 연결과 같은 DB 기록에 반영한다."""
 
 from datetime import datetime, timezone
-import json
 from pathlib import Path
 
 from ..errors import Problem
-from ..plans.models import ChangeAction, ChangeTarget, PlanDecision, PlanReference, PlanReview, Requirement
+from ..plans.models import PlanDecision, PlanReference, PlanReview
 from ..plans.review import read_review
 from ..plans.store import read_current_decision
 from ..plans.validation import is_identifier, json_object
-from ..platforms.windows.paths import windows_path
-from .config import parse_settings
 from .connection import read_map_state, resolve_connection
 from .discovery import find_module, resolve_project
-from .store import read_settings
-
-
-def _connection_change(scope):
-    """공통 계획 중 이 저장기가 지원하는 단일 외부 연결 수정만 해석한다."""
-    try:
-        plan = json.loads(scope)["plans"][0]
-        context, details = plan["change"]["context"], plan["change"]["details"]
-        before, after, revision = context["before"], details["after"], context["connection_revision"]
-        parse_settings(before)
-        parse_settings(after)
-        change, = plan["changes"]
-        unit, = plan["units"]
-        windows_path(plan["target"]["project_root"], absolute=True)
-        if (type(revision) is not int or not 0 <= revision < 2**63 - 1
-                or set(plan["target"]) != {"project_id", "project_root", "module_path"}
-                or set(context) != {"connection_revision", "before", "wiki", "map"}
-                or set(details) != {"after"}
-                or set(plan["request"]) != {"operation", "wiki_path"}
-                or plan["request"]["operation"] != "wiki.connect"
-                or after != before | {"wiki_path": plan["request"]["wiki_path"]} or after == before
-                or change["target"] != ChangeTarget.CONNECTION or change["action"] != ChangeAction.MODIFY
-                or change["candidate_id"] is not None or change["unit_id"] != unit["id"]
-                or any(unit[name] != Requirement.REQUIRED for name in ("requirement", "apply_verification", "restore_verification"))
-                or unit["dependencies"]
-                or change["details"] != {"table": "current_connection", "before": before, "after": after}):
-            raise ValueError("unsupported connection change")
-        return plan, before, after, revision, change, unit
-    except (KeyError, TypeError, ValueError, Problem) as error:
-        raise Problem("invalid_connection_plan", "지원하는 외부 WIKI 연결 변경 계획인지 확인해 주세요. 기존 값을 보존합니다.") from error
+from .store import parse_connection_change, read_settings
 
 
 def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, attempt_id: str):
@@ -63,7 +31,7 @@ def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, at
     current = read_review(db, [reference.task_id], operation=review.operation)
     if current.db_id != review.db_id or current.scope_json != review.scope_json or current.plans[0].plan_id != reference.plan_id:
         raise Problem("plan_changed", "확인한 범위와 현재 계획이 다릅니다. 옛 계획을 적용하지 않습니다.", 3)
-    plan, before, after, revision, change, unit = _connection_change(current.scope_json)
+    plan, before, after, revision, change, unit = parse_connection_change(current.scope_json)
     target = plan["target"]
     if Path(target["project_root"]) != root:
         raise Problem("project_mismatch", "계획을 준비한 프로젝트 루트와 적용 대상이 다릅니다.", 3)
