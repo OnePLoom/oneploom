@@ -167,6 +167,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [plans/store.py](oneploom/plans/store.py) | 검증한 계획/확인 기록의 DB 조회/저장과 재전달 대조 |
 | [plans/review.py](oneploom/plans/review.py) | 저장된 확인 범위의 읽기/해시와 확인 저장 전 재대조 |
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
+| [state/backup.py](oneploom/state/backup.py) | 보호한 원본의 새 DB 사본 생성과 전체 구조/기록 대조 |
 | [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |
 | [state/setup.py](oneploom/state/setup.py) | 프로젝트 위치별 최초 보존 폴더의 확보와 기존 후보 발견 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
@@ -178,6 +179,8 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. 제품 내부의 동기 준비 함수를 받으면 같은 트랜잭션에서 기능별 준비까지 수행하며, 프로젝트 업무를 state에 직접 넣지 않는다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 발견, 실제 WIKI 확인과 DB 조회는 `projects/config.py`의 JSON/값 해석을 사용한다. config가 discovery나 connection을 역으로 불러오지 않는다. 등록 목록의 번호 선택은 CLI가 담당하며 `projects/store.py`는 새 DB를 열지 않고 호출자가 제공한 트랜잭션을 사용한다. `projects/changes.py`도 받은 트랜잭션을 사용하고 DB를 새로 열지 않는다. 계획의 대상은 파일과 DB 연결로 구분해 그에 맞는 관측을 요구하며, DB 기반에 프로젝트 업무 코드를 역으로 넣지 않는다. 배포 패키지의 SQL 포함 검증은 남아 있다.
 
 DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 생성용 `state.initialization.initialize_database`를 호출한다. 경로/식별/실행 조건 검사와 저수준 연결은 `_`로 표시한 state 내부 보조 함수다. 초기화 조합은 같은 하위 기능 안에서 이를 재사용하며, 접두어를 실행 시 접근 차단으로 취급하지 않는다. 일반 명명 기준과 비교 근거는 개발 WIKI의 `development/standards.md`와 `discussions/development/package-layout.md`가 소유한다.
+
+DB 사본은 `state.backup.backup_database`로 새 대상에만 만든다. SQLite Backup API가 대상 트랜잭션을 소유하므로 `_connect`는 연결 설정/종료만 공유하고 `_open_transaction`이 일반 조회/저장의 BEGIN/COMMIT/ROLLBACK을 맡는다. 사본 함수는 원본 읽기 보호와 대상 확보, 복사와 재연결 검증을 조합하며 프로젝트의 생성 허가나 인계 활성화까지 판단하지 않는다. 상위 업무 모듈을 불러오지 않는다.
 
 `state.setup`은 실제 사용자 데이터 위치와 Windows 폴더 보호를 조합한다. 프로젝트 업무나 DB 내용을 읽지 않으며 폴더 발견 결과를 재사용 승인으로 바꾸지 않는다. 호출자는 새 설치 허가와 DB의 대상/내용/인계를 확인하고, 보호된 새 폴더 안에서 기존 초기 준비를 조합한다. 정상 운영 DB 조회는 외부 최초 보존 공간을 의존하지 않는다.
 
@@ -210,6 +213,8 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 `tests/platforms/windows/test_ownership.py`는 실제 별도 프로세스의 경합과 종료, 폴더 식별/이름 변경, 비상속 핸들, 객체 이름 충돌과 접근 거부를 검사한다. API 식별/대기/반환 오류는 주입 검사로 구분한다. `ownership_support.py`는 시험 자식의 준비/회수만 맡고 제품 대기 정책을 바꾸지 않는다. 다른 Windows 로그인 세션/계정과 모든 파일시스템의 통과를 뜻하지 않는다.
 
 `tests/state/test_initialization.py`는 제품 SQL 정의로 새 DB와 첫 작업/계획을 생성하고 재연결해 확인한다. 구조/기록 생성 실패의 원자성, 기존 파일 보존, COMMIT 전후의 실제 시험 프로세스 종료와 재조회, 저장/종료 오류를 검사한다. `tests/plans/test_task.py`는 같은 DB의 후속 작업, 동일 입력 재전달, 다른 내용/일부 기록 충돌과 승인/취소 뒤 계획의 고정을 확인한다. 초안 준비를 사용자 확인이나 설치 완료로 처리하지 않으며, 상태 위치의 소유/제외 확인과 CLI 초기화/재개는 별도 검증 대상이다.
+
+`tests/state/test_backup.py`는 같은 제품 DB의 계획/결정/인계 준비 기록과 파일 참조 보존, 구조/전체 행/자료형의 대조, 원본 보호와 기존 대상 거부를 검사한다. 실제 Windows의 SQLite 경합, 별도 자식 프로세스 종료/재조회와 주입한 복사/종료 오류를 구별한다. 새 후보의 CHECK/외래키 위반과 복사 뒤 변조도 거부해야 한다. 사본 검증 통과를 인계 활성화, 외부 참조 파일의 보존이나 모든 디스크 장애 대응으로 계산하지 않는다.
 
 `tests/plans/test_preparation.py`는 첫 변경 계획의 단위와 선행 관계, 변경 순서, 적용/복원 검사 의무를 함께 저장하고 마지막에 현재 계획을 연결하는 내부 처리를 검사한다. 동일 재전달의 무변경, 누락/중복/순환과 다른 계획의 후보 거부, 오래된 요청/일부 기록 보존, 단계별 저장 오류와 취소 및 COMMIT 전후 실제 자식 프로세스 종료를 확인한다. JSON 상세의 업무 의미, 실제 후보 파일의 유효성, 확인 범위 해시와 CLI 적용은 이 검사의 범위가 아니다.
 

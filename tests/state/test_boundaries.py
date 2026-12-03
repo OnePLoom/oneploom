@@ -11,6 +11,8 @@ class ImportBoundaryTests(unittest.TestCase):
         cases = (
             ("oneploom.state.database", ("oneploom.plans", "oneploom.state.initialization",
                                          "oneploom.projects", "oneploom.cli")),
+            ("oneploom.state.backup", ("oneploom.plans", "oneploom.state.initialization",
+                                       "oneploom.projects", "oneploom.cli")),
             ("oneploom.platforms.windows.files", ("oneploom.state", "oneploom.plans",
                                                  "oneploom.projects", "oneploom.cli")),
         )

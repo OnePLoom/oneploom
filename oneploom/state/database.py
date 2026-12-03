@@ -107,17 +107,12 @@ def _check_request(db_id, schema_version, write):
 
 
 @contextmanager
-def _open_transaction(path: Path, *, write: bool):
-    """확인한 기존 파일 또는 직접 확보한 새 파일의 공통 SQL 수명을 관리한다.
-
-    DB 식별/형식을 대조한 조회와 저장은 transaction을 사용한다. 최초 생성기는
-    파일 확보와 입력 검사를 먼저 마친 뒤 이 문맥 안에서 구조와 식별을 만든다.
-    """
+def _connect(path: Path, *, write: bool):
+    """연결의 열기/설정/닫기를 공유한다. 트랜잭션 시작은 사용하는 작업이 담당한다."""
     sqlite3 = _check_runtime()
     # as_uri가 경로의 #, %와 공백 등을 인코딩한다. URI 옵션을 입력 문자열에 붙이지 않는다.
     uri = path.as_uri() + ("?mode=rw" if write else "?mode=ro")
     connection = None
-    committing = False
     try:
         # 잠금은 즉시 보고한다. 숨은 반복이나 실행 중인 다른 프로세스의 종료는 하지 않는다.
         connection = sqlite3.connect(uri, uri=True, autocommit=True, timeout=0)
@@ -130,21 +125,41 @@ def _open_transaction(path: Path, *, write: bool):
             connection.execute("PRAGMA synchronous = EXTRA")
             if connection.execute("PRAGMA synchronous").fetchone() != (3,):
                 raise Problem("unsupported_state_settings", "SQLite 저장 동기화 설정을 확인할 수 없습니다.", 5)
-        connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-        try:
-            yield connection
-            if not connection.in_transaction:
-                raise Problem("state_transaction_ended", "저장 코드가 트랜잭션을 먼저 종료했습니다. 작업 식별자로 실제 기록을 다시 확인해야 합니다.")
-            committing = True
-            connection.execute("COMMIT")
-        except BaseException:
-            # KeyboardInterrupt/SystemExit도 앞선 SQL만 남기지 않고 호출자에게 전달한다.
-            if connection.in_transaction:
-                try:
-                    connection.execute("ROLLBACK")
-                except sqlite3.Error as error:
-                    raise Problem("state_rollback_failed", "DB 취소를 확인하지 못했습니다. 재적용 전에 같은 작업 식별자로 기록을 확인해 주세요.") from error
-            raise
+        yield connection
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except sqlite3.Error as error:
+                raise Problem("state_close_failed", "DB 연결 종료를 확인하지 못했습니다. 새 쓰기 전에 같은 작업 기록을 확인해 주세요.") from error
+
+
+@contextmanager
+def _open_transaction(path: Path, *, write: bool):
+    """확인한 기존 파일 또는 직접 확보한 새 파일의 공통 SQL 수명을 관리한다.
+
+    DB 식별/형식을 대조한 조회와 저장은 transaction을 사용한다. 최초 생성기는
+    파일 확보와 입력 검사를 먼저 마친 뒤 이 문맥 안에서 구조와 식별을 만든다.
+    """
+    sqlite3 = _check_runtime()
+    committing = False
+    try:
+        with _connect(path, write=write) as connection:
+            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            try:
+                yield connection
+                if not connection.in_transaction:
+                    raise Problem("state_transaction_ended", "저장 코드가 트랜잭션을 먼저 종료했습니다. 작업 식별자로 실제 기록을 다시 확인해야 합니다.")
+                committing = True
+                connection.execute("COMMIT")
+            except BaseException:
+                # KeyboardInterrupt/SystemExit도 앞선 SQL만 남기지 않고 호출자에게 전달한다.
+                if connection.in_transaction:
+                    try:
+                        connection.execute("ROLLBACK")
+                    except sqlite3.Error as error:
+                        raise Problem("state_rollback_failed", "DB 취소를 확인하지 못했습니다. 재적용 전에 같은 작업 식별자로 기록을 확인해 주세요.") from error
+                raise
     except sqlite3.Error as error:
         if committing:
             raise Problem("state_commit_failed", "DB 저장 완료를 확인하지 못했습니다. 같은 작업 식별자로 기록을 조회한 뒤 재개해 주세요.") from error
@@ -154,9 +169,3 @@ def _open_transaction(path: Path, *, write: bool):
         if code == sqlite3.SQLITE_CONSTRAINT:
             raise Problem("state_constraint_failed", "저장 기록의 참조 또는 제약조건이 맞지 않아 이번 묶음을 저장하지 못했습니다.") from error
         raise Problem("state_database_failed", "상태 DB 작업에 실패했습니다. 원본을 보존하고 DB 형식, 접근과 복구 상태를 확인해 주세요.") from error
-    finally:
-        if connection is not None:
-            try:
-                connection.close()
-            except sqlite3.Error as error:
-                raise Problem("state_close_failed", "DB 연결 종료를 확인하지 못했습니다. 새 쓰기 전에 같은 작업 기록을 확인해 주세요.") from error
