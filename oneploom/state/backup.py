@@ -5,7 +5,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 from ..errors import Problem
-from ..platforms.windows.files import reserve_database
+from ..platforms.windows.files import ReservedDatabase, reserve_database
 from .content import iter_database_content
 from .database import (SCHEMA_VERSION, _check_identity, _check_request, _check_runtime,
                        _connect, inspect_database, transaction)
@@ -15,32 +15,57 @@ def backup_database(source: Path, destination: Path, *, db_id: str) -> None:
     """새 후보만 복사/검증한다. 기존 대상은 비어 있어도 덮거나 다시 사용하지 않는다.
 
     호출자는 현재 프로젝트, 실행 소유, 새 후보 생성 허가와 제외 효력, 인계의 준비
-    기록을 먼저 확인해야 한다. 원본은 이 호출 동안 읽기 보호하며 실패/중단 뒤 후보도
+    조건을 먼저 확인해야 한다. 대상 식별을 준비 기록에 넣어야 하는 인계에는
+    copy_to_reserved_database를 사용한다. 원본은 이 호출 동안 읽기 보호하며 실패/중단 뒤 후보도
     보존한다. 일반 파일/보안 정보 복사와 수신/원본 확인/활성화는 별도 책임이다.
     성공은 같은 DB 내용의 사본 확인이며 그 위치를 운영 DB로 허가하지 않는다.
     """
-    sqlite3 = _check_runtime()
+    _check_runtime()
     _check_request(db_id, SCHEMA_VERSION, True)
     if not isinstance(source, Path) or not isinstance(destination, Path):
         raise Problem("invalid_state_request", "원본과 새 후보 DB에는 확인한 경로를 사용해 주세요.", 2)
+
+    with inspect_database(source) as original:
+        _check_identity(original, db_id, SCHEMA_VERSION)
+        with reserve_database(destination) as reserved:
+            _copy_database(original, reserved.claim_empty(), db_id=db_id)
+
+
+def copy_to_reserved_database(source: Path, reserved: ReservedDatabase, *, db_id: str) -> None:
+    """같은 실행이 새로 확보해 보호 중인 대상에 준비 기록을 포함한 DB 전체를 복사한다.
+
+    호출자가 reserve_database 문맥에서 대상 식별을 원본에 기록한 뒤 사용한다.
+    복사 전에 원본의 준비 트랜잭션을 끝내야 한다. 기존 경로나 닫힌 대상을 받아
+    다시 열지 않으며 보호의 종료는 호출자가 맡는다. 실패한 대상도 재사용하지 않는다.
+    """
+    _check_runtime()
+    _check_request(db_id, SCHEMA_VERSION, True)
+    if not isinstance(source, Path) or not isinstance(reserved, ReservedDatabase):
+        raise Problem("invalid_state_request", "원본 경로와 현재 실행이 새로 확보한 DB 대상을 전달해 주세요.", 2)
+    destination = reserved.claim_empty()
+    with inspect_database(source) as original:
+        _check_identity(original, db_id, SCHEMA_VERSION)
+        _copy_database(original, destination, db_id=db_id)
+
+
+def _copy_database(original, destination, *, db_id):
+    """호출부가 소비한 새 대상에 복사하고 기존과 같은 전체 검사를 수행한다."""
+    sqlite3 = _check_runtime()
 
     def progress(status, remaining, total):
         # Python backup은 BUSY/LOCKED를 반복하므로 callback에서 즉시 반환한다.
         if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise Problem("state_busy", "DB 사본을 준비할 파일이 사용 중입니다. 남은 후보를 보존하고 상태를 확인해 주세요.", 3)
 
-    with inspect_database(source) as original:
-        _check_identity(original, db_id, SCHEMA_VERSION)
-        with reserve_database(destination):
-            try:
-                # Backup API가 대상 트랜잭션을 소유한다. BEGIN을 먼저 실행하지 않는다.
-                with _connect(destination, write=True) as target:
-                    original.backup(target, progress=progress, sleep=0)
-                # 쓰기 가능한 새 사본을 재연결해 CHECK까지 검사한다. 원본은 읽기 전용이다.
-                with transaction(destination, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as target:
-                    _check_copy(original, target)
-            except sqlite3.Error as error:
-                raise Problem("state_backup_failed", "DB 사본 생성을 확인하지 못했습니다. 원본과 남은 후보를 보존하고 복구 상태를 확인해 주세요.") from error
+    try:
+        # Backup API가 대상 트랜잭션을 소유한다. BEGIN을 먼저 실행하지 않는다.
+        with _connect(destination, write=True) as target:
+            original.backup(target, progress=progress, sleep=0)
+        # 쓰기 가능한 새 사본을 재연결해 CHECK까지 검사한다. 원본은 읽기 전용이다.
+        with transaction(destination, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as target:
+            _check_copy(original, target)
+    except sqlite3.Error as error:
+        raise Problem("state_backup_failed", "DB 사본 생성을 확인하지 못했습니다. 원본과 남은 후보를 보존하고 복구 상태를 확인해 주세요.") from error
 
 
 def _check_copy(source, target):

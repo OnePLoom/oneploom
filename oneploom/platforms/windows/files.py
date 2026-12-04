@@ -103,22 +103,26 @@ def file_identity(api, handle):
     info = FileIdInformation()
     if not api.GetFileInformationByHandleEx(handle, win32.FileIdInfo,
                                            ctypes.byref(info), ctypes.sizeof(info)):
-        raise Problem("state_identity_failed", "실제 작업 폴더의 식별값을 확인하지 못했습니다. 경로 문자열로 대신하지 않습니다.", 3)
+        raise Problem("state_identity_failed", "열린 대상의 식별값을 확인하지 못했습니다. 경로 문자열로 대신하지 않습니다.", 3)
     return info.volume.to_bytes(8, "little") + bytes(info.file_id)
 
 
 def directory_identity(path: Path) -> str:
     """폴더의 볼륨/파일 ID와 생성 시각을 묶은 관측값. 사용자 승인이나 영구 ID가 아니다."""
     with protected_directory(path) as handle:
-        api = file_api()
-        identity = file_identity(api, handle)
-        info = FileInformation()
-        if not api.GetFileInformationByHandle(handle, ctypes.byref(info)):
-            raise Problem("state_identity_failed", "작업 폴더의 생성 시각을 확인하지 못했습니다.", 3)
-        created = (info.creation_time.dwHighDateTime << 32) | info.creation_time.dwLowDateTime
-        if not created:
-            raise Problem("state_identity_failed", "생성 시각을 제공하지 않는 폴더에는 연결 식별을 기록할 수 없습니다.", 3)
-        return hashlib.sha256(identity + created.to_bytes(8, "little")).hexdigest()
+        return _observed_identity(file_api(), handle)
+
+
+def _observed_identity(api, handle):
+    """열린 파일/폴더의 식별과 생성 시각을 같은 형식으로 묶는다."""
+    identity = file_identity(api, handle)
+    info = FileInformation()
+    if not api.GetFileInformationByHandle(handle, ctypes.byref(info)):
+        raise Problem("state_identity_failed", "열린 대상의 생성 시각을 확인하지 못했습니다.", 3)
+    created = (info.creation_time.dwHighDateTime << 32) | info.creation_time.dwLowDateTime
+    if not created:
+        raise Problem("state_identity_failed", "생성 시각을 제공하지 않는 대상에는 연결 식별을 기록할 수 없습니다.", 3)
+    return hashlib.sha256(identity + created.to_bytes(8, "little")).hexdigest()
 
 
 def close_handle(api, handle):
@@ -349,13 +353,58 @@ def candidate_file(path: Path):
             yield stream
 
 
+class ReservedDatabase:
+    """reserve_database 문맥에서 확보한 새 대상. 초기화/복사에 한 번만 전달한다.
+
+    직접 생성하지 않고 reserve_database의 반환값을 사용한다.
+    경로와 식별 관측은 준비 기록에 쓸 수 있지만 사용자 허가나 영구 소유 증명은
+    아니다. Python 내부 API의 오용 검사이며 악의적인 Python 호출자를 격리하지 않는다.
+    """
+
+    def __init__(self, path, stream):
+        import msvcrt
+
+        self._path = path
+        self._stream = stream
+        self._used = False
+        self._identity = _observed_identity(file_api(), msvcrt.get_osfhandle(stream.fileno()))
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    @property
+    def identity(self) -> str:
+        return self._identity
+
+    def claim_empty(self) -> Path:
+        """보호 중인 같은 빈 파일을 한 번 확인하고 초기화/복사 대상으로 소비한다."""
+        if self._stream is None or self._stream.closed or self._used:
+            raise Problem("invalid_database_reservation", "새 DB 대상의 보호가 끝났거나 이미 사용했습니다. 남은 파일을 확인해 주세요.", 3)
+        # 실패한 시도도 재사용하지 않는다. 후보를 지우거나 새로 확보하지 않는다.
+        self._used = True
+        import msvcrt
+
+        api = file_api()
+        try:
+            handle = msvcrt.get_osfhandle(self._stream.fileno())
+            check_handle(api, handle, self.path, directory=False)
+            if (_observed_identity(api, handle) != self.identity
+                    or os.fstat(self._stream.fileno()).st_size != 0):
+                raise Problem("database_reservation_changed", "확보한 새 DB 대상의 식별이나 빈 상태가 바뀌었습니다. 내용을 덮지 않습니다.", 3)
+        except OSError as error:
+            raise Problem("invalid_database_reservation", "확보한 새 DB 대상의 상태를 확인하지 못했습니다. 남은 파일을 보존해 주세요.", 3) from error
+        return self.path
+
+
 @contextmanager
 def reserve_database(path: Path):
     """SQLite 초기화/백업에 사용할 새 파일만 확보하고 이름과 부모를 보호한다.
 
     호출자는 최초 생성의 승인, 위치/소유와 제외 효력을 먼저 확인한다. 부모는
-    존재해야 하며 기존 파일은 빈 파일이어도 재사용하지 않는다. 반환한 경로를
-    SQLite의 mode=rw로 열고, 모든 연결을 이 문맥 안에서 닫아야 한다.
+    존재해야 하며 기존 파일은 빈 파일이어도 재사용하지 않는다. 반환한 대상의
+    path/identity로 준비 기록을 먼저 남길 수 있다. claim_empty로 한 번 소비한
+    경로를 SQLite의 mode=rw로 열고, 모든 연결을 이 문맥 안에서 닫아야 한다.
     읽기/쓰기는 SQLite와 공유한다. 임의 원시 쓰기나 늦은 하드 링크까지 차단하지
     않으며 승인/실행 소유와 SQLite 트랜잭션을 대신하지 않는다.
     이 함수는 스키마/초기 기록을 만들지 않고 오류 뒤 파일을 삭제하지 않는다.
@@ -370,8 +419,14 @@ def reserve_database(path: Path):
         share = win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE
         handle = create_handle(parent, path.name, access=access, share=share)
         with checked_stream(api, handle, path) as stream:
-            yield path
-            check_handle(api, msvcrt.get_osfhandle(stream.fileno()), path, directory=False)
+            reserved = ReservedDatabase(path, stream)
+            try:
+                yield reserved
+                check_handle(api, msvcrt.get_osfhandle(stream.fileno()), path, directory=False)
+                if _observed_identity(api, msvcrt.get_osfhandle(stream.fileno())) != reserved.identity:
+                    raise Problem("database_reservation_changed", "새 DB 대상의 식별이 준비 이후 달라졌습니다. 인계를 완료하지 않습니다.", 3)
+            finally:
+                reserved._stream = None
 
 
 def file_state(stream) -> FileState:
