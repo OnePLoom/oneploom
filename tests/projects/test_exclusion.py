@@ -1,15 +1,18 @@
 """실제 Windows Git의 제외 해석과 조회 중 원본 보호를 확인한다."""
 
 import hashlib
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from oneploom.errors import Problem
 from oneploom.projects.exclusion import protected_state_exclusion
+from oneploom.platforms.windows.files import candidate_file
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows Git 제외 검사")
@@ -33,14 +36,14 @@ class StateExclusionTests(unittest.TestCase):
         return {str(p.relative_to(self.base)): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in self.base.rglob("*") if p.is_file()}
 
-    def inspect(self):
-        with protected_state_exclusion(self.root):
+    def inspect(self, *, prepare=False):
+        with protected_state_exclusion(self.root, prepare=prepare):
             pass
 
-    def assert_rejected(self, reason):
+    def assert_rejected(self, reason, *, prepare=False):
         before = self.snapshot()
         with self.assertRaises(Problem) as caught:
-            self.inspect()
+            self.inspect(prepare=prepare)
         self.assertEqual(caught.exception.reason, reason)
         self.assertNotIn("PRIVATE_VALUE", str(caught.exception))
         self.assertEqual(self.snapshot(), before)
@@ -212,3 +215,245 @@ class StateExclusionTests(unittest.TestCase):
     def test_subdirectory_is_not_silently_promoted_to_project(self):
         self.root = self.area
         self.assert_rejected("project_mismatch")
+
+    def test_internal_rules_are_read_without_rewriting_files_or_index(self):
+        self.rules.unlink()
+        internal = self.area / ".gitignore"
+        internal.write_bytes(b"# local state\r\n\r\n*\r\n")
+        (self.area / "state/state.db").write_bytes(b"PRIVATE_VALUE")
+        before = self.snapshot()
+        self.inspect()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_existing_internal_rules_are_never_completed_or_overwritten(self):
+        self.rules.unlink()
+        internal = self.area / ".gitignore"
+        for body in (b"", b"state/\n", b"*\n!state.db\n", b"\xff", b"\xef\xbb\xbf*\n"):
+            with self.subTest(body=body):
+                internal.write_bytes(body)
+                self.assert_rejected("state_exclusion_required", prepare=True)
+
+    def test_sufficient_shared_rules_do_not_require_internal_rules(self):
+        internal = self.area / ".gitignore"
+        internal.write_bytes(b"# unrelated existing file\n")
+        before = self.snapshot()
+        self.inspect(prepare=True)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_explicit_preparation_creates_only_internal_rule_and_preserves_root(self):
+        self.rules.write_bytes(b"# existing project rules\r\n*.log\r\n")
+        before = self.snapshot()
+        self.inspect(prepare=True)
+        internal = self.area / ".gitignore"
+        self.assertEqual(internal.read_bytes(), b"*\n")
+        added = str(internal.relative_to(self.base))
+        after = self.snapshot()
+        self.assertEqual(set(after) - set(before), {added})
+        self.assertEqual({k: v for k, v in after.items() if k != added}, before)
+
+    def test_missing_local_area_is_created_only_by_explicit_preparation(self):
+        self.rules.unlink()
+        self.area.rename(self.base / "kept")
+        self.assert_rejected("state_exclusion_required")
+        self.assertFalse(self.area.exists())
+        self.inspect(prepare=True)
+        self.assertEqual((self.area / ".gitignore").read_bytes(), b"*\n")
+        self.assertFalse(self.rules.exists())
+
+    def test_repeated_preparation_preserves_existing_state_and_rule_identity(self):
+        self.rules.unlink()
+        self.inspect(prepare=True)
+        internal = self.area / ".gitignore"
+        identity = internal.stat().st_ino
+        (self.area / "state/state.db").write_bytes(b"PRIVATE_VALUE")
+        before = self.snapshot()
+        self.inspect(prepare=True)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(internal.stat().st_ino, identity)
+
+    def test_unknown_existing_material_is_not_hidden_by_new_rule(self):
+        self.rules.unlink()
+        for relative in ("local.json", "state/state.db", "extra/kept.txt"):
+            with self.subTest(relative=relative):
+                item = self.area / relative
+                item.parent.mkdir(exist_ok=True)
+                item.write_bytes(b"PRIVATE_VALUE")
+                self.assert_rejected("state_exclusion_required", prepare=True)
+                self.assertFalse((self.area / ".gitignore").exists())
+                item.unlink()
+                if relative.startswith("extra/"):
+                    item.parent.rmdir()
+
+    def test_existing_empty_other_directory_is_not_adopted(self):
+        self.rules.unlink()
+        (self.area / "another-tool").mkdir()
+        self.assert_rejected("state_exclusion_required", prepare=True)
+
+    def test_new_rule_excludes_itself_and_nested_material_from_normal_add(self):
+        self.rules.unlink()
+        self.inspect(prepare=True)
+        (self.area / "state/state.db").write_bytes(b"PRIVATE_VALUE")
+        self.git("add", ".")
+        self.assertEqual(self.git("ls-files").stdout, b"")
+        self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all").stdout, b"")
+
+    def test_new_clone_and_worktree_prepare_their_own_private_rule(self):
+        self.rules.unlink()
+        (self.root / "README.md").write_text("fixture\n", encoding="utf8")
+        self.git("add", "README.md")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+        self.inspect(prepare=True)
+        (self.area / "state/state.db").write_bytes(b"PRIVATE_VALUE")
+        before = (self.area / ".gitignore").read_bytes()
+        for kind in ("clone", "worktree"):
+            with self.subTest(kind=kind):
+                destination = self.base / kind
+                if kind == "clone":
+                    self.git("clone", "--no-hardlinks", str(self.root), str(destination))
+                else:
+                    self.git("worktree", "add", "--detach", str(destination))
+                self.assertFalse((destination / ".oneploom").exists())
+                with protected_state_exclusion(destination, prepare=True):
+                    self.assertEqual((destination / ".oneploom/.gitignore").read_bytes(), b"*\n")
+                    self.assertFalse((destination / ".oneploom/state/state.db").exists())
+                result = subprocess.run(["git", "-C", str(destination), "status", "--porcelain",
+                                         "--untracked-files=all"], capture_output=True, check=True)
+                self.assertEqual(result.stdout, b"")
+        self.assertEqual((self.area / ".gitignore").read_bytes(), before)
+        self.assertEqual((self.area / "state/state.db").read_bytes(), b"PRIVATE_VALUE")
+
+    def test_force_added_internal_rule_is_rejected_without_untracking(self):
+        self.rules.unlink()
+        self.inspect(prepare=True)
+        self.git("add", "-f", ".oneploom/.gitignore")
+        self.assert_rejected("state_files_tracked", prepare=True)
+
+    def test_internal_rule_works_with_parent_reinclusion_and_child_negation(self):
+        self.rules.write_text("/.oneploom/\n!/.oneploom/\n", encoding="utf8")
+        self.inspect(prepare=True)
+        (self.area / "state/.gitignore").write_text("!state.db\n", encoding="utf8")
+        (self.area / "state/state.db").write_bytes(b"PRIVATE_VALUE")
+        self.inspect()
+        self.git("add", ".")
+        self.assertEqual(self.git("ls-files").stdout, b".gitignore\n")
+
+    def test_info_exclude_does_not_replace_required_internal_file(self):
+        self.rules.unlink()
+        (self.root / ".git/info/exclude").write_text("/.oneploom/\n", encoding="utf8")
+        self.inspect(prepare=True)
+        self.assertEqual((self.area / ".gitignore").read_bytes(), b"*\n")
+
+    def test_internal_rule_is_protected_until_operation_finishes(self):
+        self.rules.unlink()
+        internal = self.area / ".gitignore"
+        with protected_state_exclusion(self.root, prepare=True):
+            self.assertEqual(internal.read_bytes(), b"*\n")
+            with self.assertRaises(OSError):
+                internal.write_bytes(b"changed")
+            with self.assertRaises(OSError):
+                internal.rename(self.area / "moved")
+        internal.write_bytes(b"# released\n")
+
+    def test_deleted_rule_does_not_silently_hide_existing_state_on_retry(self):
+        self.rules.unlink()
+        self.inspect(prepare=True)
+        (self.area / "state/state.db").write_bytes(b"PRIVATE_VALUE")
+        (self.area / ".gitignore").unlink()
+        self.assert_rejected("state_exclusion_required", prepare=True)
+
+    def test_short_write_leaves_incomplete_file_and_retry_preserves_it(self):
+        self.rules.unlink()
+        @contextmanager
+        def short_write(path):
+            with candidate_file(path) as stream:
+                wrapped = Mock(wraps=stream)
+                wrapped.write.return_value = 0
+                yield wrapped
+        with patch("oneploom.projects.exclusion.candidate_file", short_write):
+            with self.assertRaises(Problem) as caught:
+                self.inspect(prepare=True)
+        self.assertEqual(caught.exception.reason, "state_exclusion_write_failed")
+        self.assertEqual((self.area / ".gitignore").read_bytes(), b"")
+        self.assert_rejected("state_exclusion_required", prepare=True)
+
+    def test_flush_failure_is_not_reported_as_ready(self):
+        self.rules.unlink()
+        with patch("oneploom.projects.exclusion.os.fsync", side_effect=OSError("PRIVATE_VALUE")):
+            with self.assertRaises(Problem) as caught:
+                self.inspect(prepare=True)
+        self.assertEqual(caught.exception.reason, "state_access_failed")
+        self.assertNotIn("PRIVATE_VALUE", str(caught.exception))
+        self.assertTrue((self.area / ".gitignore").exists())
+
+    def test_replaced_rule_between_creation_and_reopening_is_rejected(self):
+        self.rules.unlink()
+        @contextmanager
+        def replace_after_close(path):
+            with candidate_file(path) as stream:
+                yield stream
+            path.rename(self.base / "preserved-rule")
+            path.write_bytes(b"*\n")
+        with patch("oneploom.projects.exclusion.candidate_file", replace_after_close):
+            with self.assertRaises(Problem) as caught:
+                self.inspect(prepare=True)
+        self.assertEqual(caught.exception.reason, "state_exclusion_changed")
+        self.assertEqual((self.base / "preserved-rule").read_bytes(), b"*\n")
+        self.assertEqual((self.area / ".gitignore").read_bytes(), b"*\n")
+
+    def test_git_failure_after_creation_keeps_rule_but_does_not_enter_operation(self):
+        self.rules.unlink()
+        original = subprocess.run
+        def fail(args, **kwargs):
+            if "check-ignore" in args and (self.area / ".gitignore").exists():
+                return subprocess.CompletedProcess(args, 128, b"", b"PRIVATE_VALUE")
+            return original(args, **kwargs)
+        with patch("oneploom.projects.exclusion.subprocess.run", side_effect=fail):
+            with self.assertRaises(Problem) as caught:
+                self.inspect(prepare=True)
+        self.assertEqual(caught.exception.reason, "state_git_lookup_failed")
+        self.assertEqual((self.area / ".gitignore").read_bytes(), b"*\n")
+
+    def test_process_exit_after_file_reservation_preserves_partial_file(self):
+        self.rules.unlink()
+        script = '''
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+import os, sys
+from oneploom.platforms.windows.files import candidate_file
+from oneploom.projects.exclusion import protected_state_exclusion
+@contextmanager
+def interrupt(path):
+    with candidate_file(path) as stream:
+        os._exit(29)
+        yield stream
+with patch("oneploom.projects.exclusion.candidate_file", interrupt):
+    with protected_state_exclusion(Path(sys.argv[1]), prepare=True):
+        raise AssertionError("must not reach protected operation")
+'''
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(self.root)], capture_output=True)
+        self.assertEqual(result.returncode, 29, result.stderr)
+        self.assertEqual((self.area / ".gitignore").read_bytes(), b"")
+        self.assert_rejected("state_exclusion_required", prepare=True)
+
+    def test_invalid_preparation_flag_preserves_files(self):
+        for value in (None, 1, "yes"):
+            with self.subTest(value=value):
+                self.assert_rejected("invalid_connection_request", prepare=value)
+
+    def test_caller_error_is_not_reclassified_as_preparation_failure(self):
+        failure = OSError("caller failed")
+        with self.assertRaises(OSError) as caught:
+            with protected_state_exclusion(self.root):
+                raise failure
+        self.assertIs(caught.exception, failure)
+
+    def test_hardlinked_internal_rule_is_rejected(self):
+        self.rules.unlink()
+        internal = self.area / ".gitignore"
+        internal.write_bytes(b"*\n")
+        os.link(internal, self.base / "kept-rule")
+        before = self.snapshot()
+        with self.assertRaises(Problem):
+            self.inspect(prepare=True)
+        self.assertEqual(self.snapshot(), before)
