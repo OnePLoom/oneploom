@@ -34,8 +34,8 @@ def initialize_database(path: Path, *, db_id: str, task: TaskPlan, prepare=None)
     except (OSError, UnicodeError) as error:
         raise Problem("state_schema_unavailable", "DB 구조 정의를 읽지 못했습니다. 배포 파일을 확인해 주세요.", 3) from error
 
-    with reserve_database(path):
-        with _open_transaction(path, write=True) as db:
+    with reserve_database(path) as reserved:
+        with _open_transaction(reserved.claim_empty(), write=True) as db:
             if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is not None:
                 raise Problem("state_initialization_conflict", "새 DB 파일에 다른 구조가 있습니다. 덮거나 합치지 않습니다.")
             # autocommit=True이므로 executescript가 기존 BEGIN을 암묵적으로 COMMIT하지 않는다.

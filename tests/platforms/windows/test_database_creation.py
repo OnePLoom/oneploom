@@ -53,7 +53,8 @@ class DatabaseCreationTests(unittest.TestCase):
             return db.execute("SELECT id FROM initial_record").fetchall()
 
     def test_new_file_is_not_a_ready_database(self):
-        with reserve_database(self.path) as path:
+        with reserve_database(self.path) as reserved:
+            path = reserved.claim_empty()
             self.assertEqual(path, self.path)
             self.assertEqual(path.stat().st_size, 0)
             with self.assertRaises(Problem):
@@ -63,7 +64,8 @@ class DatabaseCreationTests(unittest.TestCase):
             self.read_ready()
 
     def test_sqlite_initialization_and_existing_transaction_share_guard(self):
-        with reserve_database(self.path) as path:
+        with reserve_database(self.path) as reserved:
+            path = reserved.claim_empty()
             before = path.stat()
             with closing(self.open_new(path)) as db:
                 self.initialize(db)
@@ -71,6 +73,109 @@ class DatabaseCreationTests(unittest.TestCase):
             self.assertEqual(self.read_ready(), [("setup",)])
             self.assertEqual((path.stat().st_dev, path.stat().st_ino), (before.st_dev, before.st_ino))
         self.assertEqual(self.read_ready(), [("setup",)])
+
+    def test_reservation_identity_is_available_before_initialization(self):
+        with reserve_database(self.path) as reserved:
+            self.assertEqual(reserved.path, self.path)
+            self.assertRegex(reserved.identity, r"^[0-9a-f]{64}$")
+            with reserve_database(self.root / "second.db") as other:
+                self.assertNotEqual(reserved.identity, other.identity)
+            self.assertEqual(self.path.read_bytes(), b"")
+            for name, value in (("path", self.root / "other.db"), ("identity", "a" * 64)):
+                with self.subTest(name=name), self.assertRaises(AttributeError):
+                    setattr(reserved, name, value)
+            self.assertEqual(reserved.claim_empty(), self.path)
+            with self.assertRaises(Problem) as caught:
+                reserved.claim_empty()
+            self.assertEqual(caught.exception.reason, "invalid_database_reservation")
+
+    def test_unused_reservation_expires_on_normal_or_interrupted_exit(self):
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                path = self.root / f"expired-{interrupted}.db"
+                try:
+                    with reserve_database(path) as reserved:
+                        if interrupted:
+                            raise KeyboardInterrupt()
+                except KeyboardInterrupt:
+                    pass
+                with self.assertRaises(Problem) as caught:
+                    reserved.claim_empty()
+                self.assertEqual(caught.exception.reason, "invalid_database_reservation")
+                self.assertEqual(path.read_bytes(), b"")
+                path.rename(path.with_suffix(".leftover"))
+
+    def test_dirty_reservation_is_rejected_and_cannot_be_retried(self):
+        with reserve_database(self.path) as reserved:
+            self.path.write_bytes(b"other writer")
+            with self.assertRaises(Problem) as caught:
+                reserved.claim_empty()
+            self.assertEqual(caught.exception.reason, "database_reservation_changed")
+            self.assertEqual(self.path.read_bytes(), b"other writer")
+            with self.assertRaises(Problem) as caught:
+                reserved.claim_empty()
+            self.assertEqual(caught.exception.reason, "invalid_database_reservation")
+
+    def test_changed_identity_is_rejected_before_consumption(self):
+        with reserve_database(self.path) as reserved:
+            with patch.object(files, "_observed_identity", return_value="different"):
+                with self.assertRaises(Problem) as caught:
+                    reserved.claim_empty()
+            self.assertEqual(caught.exception.reason, "database_reservation_changed")
+            self.assertEqual(self.path.read_bytes(), b"")
+
+    def test_late_hardlink_is_rejected_before_consumption(self):
+        alias = self.root / "late-before-use.db"
+        with self.assertRaises(Problem):
+            with reserve_database(self.path) as reserved:
+                os.link(self.path, alias)
+                with self.assertRaises(Problem) as caught:
+                    reserved.claim_empty()
+                self.assertEqual(caught.exception.reason, "unsupported_file")
+                self.assertEqual(alias.read_bytes(), b"")
+        self.assertEqual(self.path.read_bytes(), b"")
+
+    def test_creation_time_change_after_use_is_detected_before_success(self):
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        with self.assertRaises(Problem) as caught:
+            with reserve_database(self.path) as reserved:
+                reserved.claim_empty()
+                # 열린 핸들의 이름은 유지되지만 준비 기록의 생성 시각 관측은 달라진다.
+                api = files.file_api()
+                api.SetFileTime.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.FILETIME),
+                                           ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME)]
+                api.SetFileTime.restype = wintypes.BOOL
+                info = files.FileInformation()
+                handle = msvcrt.get_osfhandle(reserved._stream.fileno())
+                self.assertTrue(api.GetFileInformationByHandle(handle, ctypes.byref(info)))
+                info.creation_time.dwHighDateTime -= 1
+                self.assertTrue(api.SetFileTime(handle, ctypes.byref(info.creation_time), None, None))
+        self.assertEqual(caught.exception.reason, "database_reservation_changed")
+        self.assertEqual(self.path.read_bytes(), b"")
+        with self.assertRaises(Problem):
+            reserved.claim_empty()
+
+    def test_reservation_expires_even_when_protection_close_reports_failure(self):
+        from contextlib import contextmanager
+
+        original = files.checked_stream
+        @contextmanager
+        def failed_close(*args, **kwargs):
+            with original(*args, **kwargs) as stream:
+                yield stream
+            raise Problem("file_close_failed", "injected close report")
+
+        with patch.object(files, "checked_stream", failed_close), self.assertRaises(Problem) as caught:
+            with reserve_database(self.path) as reserved:
+                pass
+        self.assertEqual(caught.exception.reason, "file_close_failed")
+        with self.assertRaises(Problem) as caught:
+            reserved.claim_empty()
+        self.assertEqual(caught.exception.reason, "invalid_database_reservation")
+        self.path.rename(self.path.with_suffix(".leftover"))
 
     def test_existing_empty_text_database_and_directory_are_preserved(self):
         for kind in ("empty", "text", "database", "directory"):
@@ -172,7 +277,8 @@ try:
 except sqlite3.Error as e:print(e.sqlite_errorname)
 else:raise AssertionError('second writer acquired transaction')
 """
-        with reserve_database(self.path) as path:
+        with reserve_database(self.path) as reserved:
+            path = reserved.claim_empty()
             with closing(self.open_new(path)) as db:
                 self.initialize(db)
                 result = subprocess.run([sys.executable, "-B", "-c", source, str(path)],
@@ -182,7 +288,8 @@ else:raise AssertionError('second writer acquired transaction')
         self.assertEqual(self.read_ready(), [("setup",)])
 
     def test_initialization_rollback_leaves_no_ready_record(self):
-        with reserve_database(self.path) as path:
+        with reserve_database(self.path) as reserved:
+            path = reserved.claim_empty()
             with closing(self.open_new(path)) as db:
                 self.initialize(db)
                 with self.assertRaises(sqlite3.IntegrityError):
@@ -205,7 +312,8 @@ import os,sqlite3,sys
 from contextlib import closing
 from pathlib import Path
 from oneploom.platforms.windows.files import reserve_database
-with reserve_database(Path(sys.argv[1])) as path:
+with reserve_database(Path(sys.argv[1])) as reserved:
+    path = reserved.claim_empty()
     if sys.argv[2]=='reserve':os._exit(21)
     with closing(sqlite3.connect(path.as_uri()+'?mode=rw',uri=True,autocommit=True)) as db:
         db.execute('PRAGMA synchronous=EXTRA')

@@ -183,7 +183,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 
 DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 생성용 `state.initialization.initialize_database`를 호출한다. 경로/식별/실행 조건 검사와 저수준 연결은 `_`로 표시한 state 내부 보조 함수다. 초기화 조합은 같은 하위 기능 안에서 이를 재사용하며, 접두어를 실행 시 접근 차단으로 취급하지 않는다. 일반 명명 기준과 비교 근거는 개발 WIKI의 `development/standards.md`와 `discussions/development/package-layout.md`가 소유한다.
 
-DB 사본은 `state.backup.backup_database`로 새 대상에만 만든다. SQLite Backup API가 대상 트랜잭션을 소유하므로 `_connect`는 연결 설정/종료만 공유하고 `_open_transaction`이 일반 조회/저장의 BEGIN/COMMIT/ROLLBACK을 맡는다. 사본 함수는 원본 읽기 보호와 대상 확보, 복사와 재연결 검증을 조합하며 프로젝트의 생성 허가나 인계 활성화까지 판단하지 않는다. 상위 업무 모듈을 불러오지 않는다.
+DB 사본은 `state.backup.backup_database`로 새 대상에만 만든다. 인계 순서상 대상 식별을 먼저 기록해야 하면 `reserve_database`의 `ReservedDatabase`를 같은 보호 문맥 안에서 `copy_to_reserved_database`에 전달한다. 초기화와 사본 모두 `claim_empty`로 새 대상을 한 번 소비한다. 경로만 넘겨 기존 빈 파일을 재사용하는 API는 제공하지 않는다. SQLite Backup API가 대상 트랜잭션을 소유하므로 `_connect`는 연결 설정/종료만 공유하고 `_open_transaction`이 일반 조회/저장의 BEGIN/COMMIT/ROLLBACK을 맡는다. 사본 함수는 원본 읽기 보호와 대상 확보, 복사와 재연결 검증을 조합하며 프로젝트의 생성 허가나 인계 활성화까지 판단하지 않는다. 상위 업무 모듈을 불러오지 않는다.
 
 DB 내용은 `state.content.iter_database_content`가 열린 트랜잭션에서 순회한다. 사본은 이 결과를 행별로 직접 비교하고, `state.handoff.database_fingerprint`는 준비된 인계 행 하나를 제외한 결과로 지문을 계산한다. 현재 시도와 다른 이력은 제외하지 않는다. 공통 순회와 사본은 상위 계획 패키지를 불러오지 않으며 인계 조합만 계획의 식별자 검사를 사용한다. 정렬에 사용하는 Python 함수는 해당 내부 연결에만 잠시 등록하며 DB 파일에 저장하지 않는다. 순회를 도중에 끝내는 소비자는 `contextlib.closing`으로 닫아 조회와 임시 함수를 해제한다. 파일 목록, 위치/소유 검사와 쓰기 동결은 이 순회의 책임이 아니다.
 
@@ -192,6 +192,8 @@ DB 내용은 `state.content.iter_database_content`가 열린 트랜잭션에서 
 `projects.recovery`는 기존 발견, DB 읽기와 계획 검사를 조합한다. 현재 DB 위치의 확인은 `loading.find_state_database`, 연결 계획의 해석은 `store.parse_connection_change`를 재사용한다. 후자는 적용 함수와 같은 계약을 사용하며 state에 프로젝트 복구 코드를 넣지 않는다. 반환한 계획은 조회 시점의 결과이므로 실제 반영에서는 실행 소유와 현재 입력, 승인 범위를 다시 확인해야 한다.
 
 ## 검사와 문서
+
+`tests/state/test_reserved_backup.py`는 새 대상 확보 후 원본에 준비 기록을 저장하고 그 기록까지 사본으로 이어지는 순서를 확인한다. 경로만 전달/보호 종료/반복 사용/다른 내용/원본 오류와 실제 자식 프로세스의 확보 직후, 준비 저장 뒤, 복사 뒤 종료를 검사한다. `tests/platforms/windows/test_database_creation.py`는 확보 대상의 수명, 사용 전과 종료 전 식별 대조, 늦은 하드 링크와 생성 시각 변경도 확인한다. 전체 인계 단계와 사용자 명령은 별도 검증 대상이다.
 
 `tests/state/test_content.py`는 실제 Windows 파일 DB에서 전체 스키마와 기록, 정확한 자료형/값/행 경계, 삽입 순서와 무관한 지문, 임시 테이블의 가림 방지와 인계 행 하나의 제외를 확인한다. 기본 정렬에서 동률인 부호 있는 0, NULL을 포함한 복합 키와 NOCASE도 구분한다. 읽기 실패/중단과 부분 순회 종료, 큰 정수/실수/이진 데이터, 생성 열과 마지막 행의 포함을 검사한다. `tests/state/test_backup.py`와 함께 기존 사본의 보존/대조 계약도 확인하며 전체 인계와 사용자 명령의 완료로 세지 않는다.
 

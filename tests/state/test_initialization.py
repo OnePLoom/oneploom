@@ -255,17 +255,18 @@ initialize_database(Path(sys.argv[2]), db_id='initial-db', task=task_plan())
             self.assertEqual(db.execute("SELECT id FROM plans").fetchall(), [(self.task.plan_id,)])
 
     def test_initialization_race_does_not_merge_unexpected_structure(self):
-        from oneploom.platforms.windows.files import reserve_database
+        from oneploom.state.database import _open_transaction
         from contextlib import contextmanager
 
         @contextmanager
-        def competing_writer(path):
-            with reserve_database(path):
-                with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, autocommit=True)) as db:
-                    db.execute("CREATE TABLE competing(value)")
-                yield path
+        def competing_writer(path, *, write):
+            # 빈 대상 확인 뒤 실제 SQLite 연결 직전에 들어온 쓰기도 기존 검사가 거부한다.
+            with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, autocommit=True)) as db:
+                db.execute("CREATE TABLE competing(value)")
+            with _open_transaction(path, write=write) as db:
+                yield db
 
-        with patch("oneploom.state.initialization.reserve_database", competing_writer):
+        with patch("oneploom.state.initialization._open_transaction", competing_writer):
             with self.assertRaises(Problem) as caught:
                 self.initialize()
         self.assertEqual(caught.exception.reason, "state_initialization_conflict")
