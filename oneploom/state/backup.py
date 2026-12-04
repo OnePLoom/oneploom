@@ -1,10 +1,12 @@
 """동결할 원본의 전체 DB 사본을 새 후보에 만들고 다시 읽어 대조한다."""
 
+from contextlib import closing
 from itertools import zip_longest
 from pathlib import Path
 
 from ..errors import Problem
 from ..platforms.windows.files import reserve_database
+from .content import iter_database_content
 from .database import (SCHEMA_VERSION, _check_identity, _check_request, _check_runtime,
                        _connect, inspect_database, transaction)
 
@@ -46,20 +48,8 @@ def _check_copy(source, target):
     if (target.execute("PRAGMA integrity_check(1)").fetchall() != [("ok",)]
             or target.execute("PRAGMA foreign_key_check").fetchone() is not None):
         raise Problem("invalid_backup_state", "DB 사본의 구조, 값 또는 참조 검사를 통과하지 못했습니다. 후보를 활성화하지 않습니다.", 3)
-    schema_sql = "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"
-    schema = source.execute(schema_sql).fetchall()
-    if target.execute(schema_sql).fetchall() != schema:
-        raise Problem("backup_mismatch", "원본과 사본의 DB 구조가 다릅니다. 자료를 보존해 주세요.", 3)
-    for kind, name, _, _ in schema:
-        if kind != "table":
-            continue
-        # 이름은 sqlite_schema의 값이지만 SQL 식별자로 다시 인용한다.
-        table = '"' + name.replace('"', '""') + '"'
-        keys = source.execute("SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk", (name,)).fetchall()
-        order = ",".join('"' + key.replace('"', '""') + '"' for key, in keys) if keys else "rowid"
-        statement = f"SELECT * FROM {table} ORDER BY {order}"
-        # 한 행씩 비교해 큰 이력을 전부 메모리에 올리지 않는다. 끝이 다른 경우도 실패다.
-        for left, right in zip_longest(source.execute(statement), target.execute(statement)):
-            if (left is None or right is None or left != right
-                    or any(type(a) is not type(b) for a, b in zip(left, right))):
-                raise Problem("backup_mismatch", "원본과 사본의 기록이 다릅니다. 일부 행의 일치로 완료하지 않습니다.", 3)
+    # 복사 직후에는 인계 행도 포함해 전체 내용을 직접 비교한다. 해시 일치로 대신하지 않는다.
+    with closing(iter_database_content(source)) as original, closing(iter_database_content(target)) as candidate:
+        for left, right in zip_longest(original, candidate):
+            if left != right:
+                raise Problem("backup_mismatch", "원본과 사본의 구조 또는 기록이 다릅니다. 일부 일치로 완료하지 않습니다.", 3)
