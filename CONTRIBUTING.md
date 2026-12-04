@@ -169,6 +169,8 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [plans/review.py](oneploom/plans/review.py) | 저장된 확인 범위의 읽기/해시와 확인 저장 전 재대조 |
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
 | [state/backup.py](oneploom/state/backup.py) | 보호한 원본의 새 DB 사본 생성과 전체 구조/기록 대조 |
+| [state/content.py](oneploom/state/content.py) | 스키마/행/자료형의 공통 순회 |
+| [state/handoff.py](oneploom/state/handoff.py) | 준비된 인계의 DB 내용 지문. 수신/활성화는 후속 |
 | [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |
 | [state/setup.py](oneploom/state/setup.py) | 프로젝트 위치별 최초 보존 폴더의 확보와 기존 후보 발견 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
@@ -183,11 +185,15 @@ DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 �
 
 DB 사본은 `state.backup.backup_database`로 새 대상에만 만든다. SQLite Backup API가 대상 트랜잭션을 소유하므로 `_connect`는 연결 설정/종료만 공유하고 `_open_transaction`이 일반 조회/저장의 BEGIN/COMMIT/ROLLBACK을 맡는다. 사본 함수는 원본 읽기 보호와 대상 확보, 복사와 재연결 검증을 조합하며 프로젝트의 생성 허가나 인계 활성화까지 판단하지 않는다. 상위 업무 모듈을 불러오지 않는다.
 
+DB 내용은 `state.content.iter_database_content`가 열린 트랜잭션에서 순회한다. 사본은 이 결과를 행별로 직접 비교하고, `state.handoff.database_fingerprint`는 준비된 인계 행 하나를 제외한 결과로 지문을 계산한다. 현재 시도와 다른 이력은 제외하지 않는다. 공통 순회와 사본은 상위 계획 패키지를 불러오지 않으며 인계 조합만 계획의 식별자 검사를 사용한다. 정렬에 사용하는 Python 함수는 해당 내부 연결에만 잠시 등록하며 DB 파일에 저장하지 않는다. 순회를 도중에 끝내는 소비자는 `contextlib.closing`으로 닫아 조회와 임시 함수를 해제한다. 파일 목록, 위치/소유 검사와 쓰기 동결은 이 순회의 책임이 아니다.
+
 `state.setup`은 실제 사용자 데이터 위치와 Windows 폴더 보호를 조합한다. 프로젝트 업무나 DB 내용을 읽지 않으며 폴더 발견 결과를 재사용 승인으로 바꾸지 않는다. 호출자는 새 설치 허가와 DB의 대상/내용/인계를 확인하고, 보호된 새 폴더 안에서 기존 초기 준비를 조합한다. 정상 운영 DB 조회는 외부 최초 보존 공간을 의존하지 않는다.
 
 `projects.recovery`는 기존 발견, DB 읽기와 계획 검사를 조합한다. 현재 DB 위치의 확인은 `loading.find_state_database`, 연결 계획의 해석은 `store.parse_connection_change`를 재사용한다. 후자는 적용 함수와 같은 계약을 사용하며 state에 프로젝트 복구 코드를 넣지 않는다. 반환한 계획은 조회 시점의 결과이므로 실제 반영에서는 실행 소유와 현재 입력, 승인 범위를 다시 확인해야 한다.
 
 ## 검사와 문서
+
+`tests/state/test_content.py`는 실제 Windows 파일 DB에서 전체 스키마와 기록, 정확한 자료형/값/행 경계, 삽입 순서와 무관한 지문, 임시 테이블의 가림 방지와 인계 행 하나의 제외를 확인한다. 기본 정렬에서 동률인 부호 있는 0, NULL을 포함한 복합 키와 NOCASE도 구분한다. 읽기 실패/중단과 부분 순회 종료, 큰 정수/실수/이진 데이터, 생성 열과 마지막 행의 포함을 검사한다. `tests/state/test_backup.py`와 함께 기존 사본의 보존/대조 계약도 확인하며 전체 인계와 사용자 명령의 완료로 세지 않는다.
 
 `tests/projects/test_recovery.py`는 최초 계획의 반복/새 프로세스 조회, 승인/취소 이력 보존, 다른 대상/다중 후보/손상/구형 DB 거부, 이미 실행/인계한 자료와 초기 계획의 구별을 검사한다. 실제 Windows 파일과 DB를 사용하며 사용자 데이터 위치는 합성 폴더로 대체한다. 다른 프로세스와의 실행 소유 경합도 실제로 확인하고, 비정상 소유 관측과 읽기 중 오류/중단의 일부는 주입한다. DB 검사만으로 완료하지 않고 현재 연결 값과 계획의 관계를 따로 검증한다. 이 내부 조회의 통과는 전체 DB 인계, 사용자 확인 화면이나 CLI 자동 재개 완료가 아니다.
 
