@@ -113,6 +113,86 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
             self.initial()
         (self.root / ".gitignore").write_text("# released\n", encoding="utf8")
 
+    def test_missing_local_area_prepares_rule_before_database_and_preserves_root(self):
+        preserved = self.base / "preserved-state"
+        (self.root / ".oneploom").rename(preserved)
+        rules = self.root / ".gitignore"
+        rules.write_bytes(b"# project rules\r\n*.log\r\n")
+        before = rules.read_bytes()
+        original = initialize_database
+        def inspect(*args, **kwargs):
+            self.assertEqual((self.root / ".oneploom/.gitignore").read_bytes(), b"*\n")
+            result = subprocess.run(["git", "-C", str(self.root), "check-ignore", "--no-index",
+                                     ".oneploom/state/state.db"], capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return original(*args, **kwargs)
+        with patch("oneploom.projects.planning.initialize_database", side_effect=inspect):
+            review = self.initial()
+        self.assertEqual(rules.read_bytes(), before)
+        self.assertTrue((preserved / "state/state.db").is_file())
+        with self.tx() as db:
+            self.assertEqual(read_review(db, ["connect-task"], operation="wiki.connect"), review)
+
+    def test_missing_root_rules_are_not_created_during_initial_connection(self):
+        (self.root / ".oneploom").rename(self.base / "preserved-state")
+        (self.root / ".gitignore").unlink()
+        self.initial()
+        self.assertFalse((self.root / ".gitignore").exists())
+        self.assertEqual((self.root / ".oneploom/.gitignore").read_bytes(), b"*\n")
+
+    def test_invalid_database_identifier_does_not_prepare_local_rules(self):
+        (self.root / ".oneploom").rename(self.base / "preserved-state")
+        (self.root / ".gitignore").unlink()
+        for value in (None, "", "  ", "\ud800"):
+            with self.subTest(value=repr(value)):
+                self.assert_rejected("invalid_connection_request", lambda: self.initial(db_id=value))
+                self.assertFalse((self.root / ".oneploom").exists())
+
+    def test_missing_wiki_does_not_prepare_local_rules(self):
+        (self.root / ".oneploom").rename(self.base / "preserved-state")
+        (self.root / ".gitignore").unlink()
+        self.assert_rejected("wiki_not_found", lambda: self.initial(wiki_path=str(self.base / "missing")))
+        self.assertFalse((self.root / ".oneploom").exists())
+
+    def test_sufficient_shared_rule_does_not_add_internal_file(self):
+        self.initial()
+        self.assertFalse((self.root / ".oneploom/.gitignore").exists())
+
+    def test_internal_rule_remains_protected_through_database_readback(self):
+        (self.root / ".oneploom/state/state.db").rename(self.base / "preserved.db")
+        (self.root / ".gitignore").unlink()
+        original = read_settings
+        def inspect(*args, **kwargs):
+            with self.assertRaises(OSError):
+                (self.root / ".oneploom/.gitignore").write_bytes(b"changed")
+            return original(*args, **kwargs)
+        with patch("oneploom.projects.planning.read_settings", side_effect=inspect):
+            self.initial()
+
+    def test_rule_creation_failure_does_not_create_database(self):
+        (self.root / ".oneploom/state/state.db").rename(self.base / "preserved.db")
+        (self.root / ".gitignore").unlink()
+        with patch("oneploom.projects.exclusion.os.fsync", side_effect=OSError("injected")):
+            with self.assertRaises(Problem) as caught:
+                self.initial()
+        self.assertEqual(caught.exception.reason, "state_access_failed")
+        self.assertFalse(self.path.exists())
+        self.assertTrue((self.root / ".oneploom/.gitignore").exists())
+
+    def test_rule_verification_failure_does_not_create_database(self):
+        (self.root / ".oneploom/state/state.db").rename(self.base / "preserved.db")
+        (self.root / ".gitignore").unlink()
+        original = subprocess.run
+        def fail(args, **kwargs):
+            if "check-ignore" in args and (self.root / ".oneploom/.gitignore").exists():
+                return subprocess.CompletedProcess(args, 128, b"", b"PRIVATE_VALUE")
+            return original(args, **kwargs)
+        with patch("oneploom.projects.exclusion.subprocess.run", side_effect=fail):
+            with self.assertRaises(Problem) as caught:
+                self.initial()
+        self.assertEqual(caught.exception.reason, "state_git_lookup_failed")
+        self.assertFalse(self.path.exists())
+
     def test_existing_prepared_database_is_preserved_on_repeated_initialization(self):
         self.initial()
         before = self.files()

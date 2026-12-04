@@ -4,13 +4,13 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from ..errors import Problem
-from ..platforms.windows.files import directory_identity
+from ..platforms.windows.files import directory_identity, protected_directory
 from ..platforms.windows.ownership import directory_ownership
 from ..plans.models import (ChangeAction, ChangeTarget, CheckStage, ExecutionPolicy, PlanChange,
                             PlanCheck, PlanUnit, Requirement, TaskPlan, VerificationPlan)
 from ..plans.review import read_review
 from ..plans.store import prepare_plan
-from ..plans.validation import is_identifier
+from ..plans.validation import is_identifier, is_text
 from ..platforms.windows.paths import windows_path
 from ..state.database import SCHEMA_VERSION, transaction
 from ..state.initialization import initialize_database
@@ -82,13 +82,13 @@ def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id,
 
     호출자가 새 clone/기록 유실/이전 중단, 상태 위치와 생성 허용을 먼저 구분한다.
     같은 실제 루트의 실행 소유 안에서 설치/입력을 다시 대조하며, 프로젝트 내부
-    생성은 로컬 상태 영역의 실제 공유 제외도 확인한다. 소유 획득은 생성 허가가 아니다.
+    생성은 로컬 제외 규칙을 먼저 준비/확인한다. 소유 획득은 생성 허가가 아니다.
     파일 부재만으로 호출하지 않는다. 기존 DB의 변환이나 자동 재개는
     수행하지 않는다. 새 WIKI 선택은 아직 계획이며 승인/실제 적용은 별도다.
     """
     _check_request(root, wiki_path, task_id, plan_id, verification_id)
-    if not isinstance(path, Path):
-        raise Problem("invalid_connection_request", "새 DB의 절대 파일 경로를 전달해 주세요.", 2)
+    if not isinstance(path, Path) or not is_text(db_id):
+        raise Problem("invalid_connection_request", "새 DB의 절대 파일 경로와 UTF-8 식별자를 전달해 주세요.", 2)
     with ExitStack() as protection:
         abandoned = protection.enter_context(directory_ownership(root))
         if abandoned:
@@ -111,7 +111,9 @@ def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id,
         if path.is_relative_to(root):
             if not path.is_relative_to(root / LOCAL_DIRECTORY):
                 raise Problem("unsupported_state_location", "프로젝트 내부의 새 DB는 로컬 상태 영역에만 준비할 수 있습니다.", 5)
-            protection.enter_context(protected_state_exclusion(root))
+            protection.enter_context(protected_state_exclusion(root, prepare=True))
+            # 제외 확인 뒤에만 실제 DB 부모를 준비한다. 외부 최초 보존 폴더는 호출자가 확보한다.
+            protection.enter_context(protected_directory(path.parent, create=True))
         review = initialize_database(path, db_id=db_id, task=task, prepare=prepare)
         with transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION) as db:
             current = read_review(db, [task_id], operation="wiki.connect")
