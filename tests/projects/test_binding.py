@@ -19,7 +19,7 @@ from oneploom.platforms.windows.ownership import directory_ownership
 from oneploom.projects.loading import load_connection
 from oneploom.projects.planning import prepare_initial_connection
 from oneploom.projects.store import read_settings
-from oneploom.state.database import inspect_database
+from oneploom.state.database import SCHEMA_VERSION, inspect_database
 from tests.projects.fixtures import ConnectionFixture
 from tests.platforms.windows.ownership_support import probe_directory
 
@@ -120,12 +120,12 @@ class ProjectBindingTests(ConnectionFixture, unittest.TestCase):
                    side_effect=Problem("state_identity_failed", "query failed", 3)):
             self.assert_rejected("state_identity_failed", lambda: load_connection(self.root))
 
-    def test_old_format_is_not_filled_with_current_folder_identity(self):
+    def test_unsupported_format_is_not_filled_with_current_folder_identity(self):
         self.path.rename(self.base / "current-format.db")
-        # 과거 형식 거부에 필요한 최소 식별 DB다. 제품의 불변 기록을 고쳐 만들지 않는다.
+        # 미지원 번호 거부에 필요한 최소 식별 DB다. 배포된 구버전을 재현하는 것은 아니다.
         with closing(sqlite3.connect(self.path, autocommit=True)) as db:
             db.execute("CREATE TABLE metadata(singleton INTEGER PRIMARY KEY,db_id TEXT,schema_version INTEGER)")
-            db.execute("INSERT INTO metadata VALUES(1,'old',2)")
+            db.execute("INSERT INTO metadata VALUES(1,'unsupported',?)", (SCHEMA_VERSION + 1,))
         self.assert_rejected("unsupported_state_version", lambda: load_connection(self.root))
 
     def test_creation_time_change_does_not_create_a_second_execution_owner(self):

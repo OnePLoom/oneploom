@@ -46,7 +46,7 @@ class DatabaseInitializationTests(unittest.TestCase):
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(db.execute("SELECT db_id, schema_version FROM metadata").fetchone(),
-                             ("initial-db", SCHEMA_VERSION))
+                             ("initial-db", 1))  # 첫 배포 형식의 고정 기대값이다.
             self.assertEqual(db.execute("SELECT id, current_change_plan_id, revision FROM tasks").fetchone(),
                              (self.task.task_id, None, 0))
             self.assertEqual(db.execute("SELECT id, task_id, kind, previous_id FROM plans").fetchone(),

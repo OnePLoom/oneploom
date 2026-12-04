@@ -256,21 +256,27 @@ os._exit(62)
                 with self.assertRaises(sqlite3.IntegrityError):
                     db.execute(statement)
 
-    def test_old_database_format_is_rejected_without_conversion(self):
-        legacy = self.base / "legacy.db"
-        with closing(sqlite3.connect(legacy, autocommit=True)) as db:
+    def test_unsupported_database_or_requested_format_is_rejected(self):
+        unsupported = self.base / "unsupported.db"
+        with closing(sqlite3.connect(unsupported, autocommit=True)) as db:
             db.execute("CREATE TABLE metadata(singleton INTEGER PRIMARY KEY,db_id TEXT,schema_version INTEGER)")
-            db.execute("INSERT INTO metadata VALUES(1,'old',1)")
-        before = legacy.read_bytes()
+            db.execute("INSERT INTO metadata VALUES(1,'unsupported',?)", (SCHEMA_VERSION + 1,))
+        before = unsupported.read_bytes()
         with self.assertRaises(Problem) as caught:
-            with transaction(legacy, db_id="old", schema_version=SCHEMA_VERSION, write=True):
-                self.fail("old format must not be opened")
+            with transaction(unsupported, db_id="unsupported", schema_version=SCHEMA_VERSION, write=True):
+                self.fail("unsupported format must not be opened")
         self.assertEqual(caught.exception.reason, "unsupported_state_version")
-        self.assertEqual(legacy.read_bytes(), before)
+        self.assertEqual(unsupported.read_bytes(), before)
         with self.assertRaises(Problem) as caught:
-            with transaction(self.path, db_id="connection-db", schema_version=1):
-                self.fail("old caller must not read new format")
+            with transaction(self.path, db_id="connection-db", schema_version=SCHEMA_VERSION + 1):
+                self.fail("mismatched requested format must not be accepted")
         self.assertEqual(caught.exception.reason, "unsupported_state_version")
+
+    def test_current_version_missing_folder_identity_blocks_approved_change(self):
+        self.approve()
+        with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+            db.execute("ALTER TABLE current_connection RENAME COLUMN project_identity TO unavailable_identity")
+        self.assert_rejected("state_database_failed", self.apply)
 
     def test_approved_plan_is_not_applied_to_replacement_at_same_path(self):
         self.approve()

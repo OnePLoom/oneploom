@@ -87,7 +87,8 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
 
     def test_inspection_rejects_invalid_metadata_and_unsupported_format(self):
-        for values, reason in (([(1, "test-db", 1)], "unsupported_state_version"),
+        for values, reason in (([(1, "test-db", SCHEMA_VERSION + 1)], "unsupported_state_version"),
+                               ([(1, "test-db", SCHEMA_VERSION + 2)], "unsupported_state_version"),
                                ([], "invalid_state_identity"),
                                ([(1, "", SCHEMA_VERSION)], "invalid_state_identity")):
             with closing(sqlite3.connect(self.path, autocommit=True)) as db:

@@ -17,6 +17,7 @@ from oneploom.plans.review import read_review, save_review
 from oneploom.projects.changes import apply_connection
 from oneploom.projects.planning import prepare_initial_connection
 from oneploom.projects.recovery import load_setup_review
+from oneploom.state.database import SCHEMA_VERSION
 from oneploom.state.setup import reserve_setup_record
 from tests.platforms.windows.ownership_support import held_directory
 from tests.projects.fixtures import ConnectionFixture
@@ -131,8 +132,12 @@ class SetupReviewTests(ConnectionFixture, unittest.TestCase):
 
     def test_unsupported_format_is_not_converted(self):
         self.damage("DROP TRIGGER metadata_immutable")
-        self.damage("UPDATE metadata SET schema_version=2")
+        self.damage("UPDATE metadata SET schema_version=?", (SCHEMA_VERSION + 1,))
         self.assert_rejected("unsupported_state_version", self.load)
+
+    def test_current_version_without_plan_details_does_not_return_a_review(self):
+        self.damage("ALTER TABLE plans RENAME COLUMN details_json TO unavailable_details")
+        self.assert_rejected("state_database_failed", self.load)
 
     def test_constraint_violation_is_rejected_even_if_integrity_reports_ok(self):
         with closing(sqlite3.connect(self.path, autocommit=True)) as db:

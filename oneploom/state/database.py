@@ -12,7 +12,8 @@ from ..platforms.windows.paths import check_local_path, windows_path
 from .header import _check_header
 
 
-SCHEMA_VERSION = 3
+# 첫 배포의 저장 계약 번호. SQLite 자체 PRAGMA schema_version과 구분한다.
+SCHEMA_VERSION = 1
 
 
 def _state_path(path: Path) -> Path:
@@ -35,7 +36,7 @@ def _state_path(path: Path) -> Path:
 
 
 def _check_identity(connection, db_id: str | None, schema_version: int) -> None:
-    """형식과 식별을 검사한다. 최초 조회만 예상 ID 없이 읽고 대상은 호출자가 대조한다."""
+    """식별 행과 요청한 형식을 검사한다. 업무에 필요한 구조와 대상은 소비자가 대조한다."""
     rows = connection.execute("SELECT singleton, db_id, schema_version FROM metadata").fetchmany(2)
     if (len(rows) != 1 or type(rows[0][0]) is not int or rows[0][0] != 1
             or not isinstance(rows[0][1], str) or not rows[0][1].strip()

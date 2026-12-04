@@ -70,6 +70,7 @@ class DatabaseBackupTests(unittest.TestCase):
         with transaction(self.source, db_id="backup-db", schema_version=SCHEMA_VERSION) as source:
             expected = read_review(source, ["task-a"], operation="wiki.connect")
         with transaction(self.target, db_id="backup-db", schema_version=SCHEMA_VERSION) as target:
+            self.assertEqual(target.execute("SELECT schema_version FROM metadata").fetchone(), (1,))
             self.assertEqual(read_review(target, ["task-a"], operation="wiki.connect"), expected)
             self.assertEqual(target.execute("SELECT count(*) FROM plan_decisions").fetchone(), (2,))
             self.assertEqual(target.execute("SELECT * FROM sample ORDER BY id").fetchall(),
@@ -118,8 +119,15 @@ class DatabaseBackupTests(unittest.TestCase):
     def test_unsupported_format_does_not_create_target(self):
         with closing(sqlite3.connect(self.source, autocommit=True)) as db:
             db.execute("DROP TRIGGER metadata_immutable")
-            db.execute("UPDATE metadata SET schema_version=2")
+            db.execute("UPDATE metadata SET schema_version=?", (SCHEMA_VERSION + 1,))
         self.rejected(self.copy, reason="unsupported_state_version")
+        self.assertFalse(self.target.exists())
+
+    def test_current_version_without_database_identity_does_not_create_target(self):
+        with closing(sqlite3.connect(self.source, autocommit=True)) as db:
+            db.execute("ALTER TABLE metadata RENAME COLUMN db_id TO unavailable_identity")
+            self.assertEqual(db.execute("SELECT schema_version FROM metadata").fetchone(), (SCHEMA_VERSION,))
+        self.rejected(self.copy, reason="state_database_failed")
         self.assertFalse(self.target.exists())
 
     def test_empty_or_broken_source_is_not_repaired(self):

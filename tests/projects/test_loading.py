@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from oneploom.errors import Problem
 from oneploom.projects.loading import load_connection
+from oneploom.state.database import SCHEMA_VERSION
 from tests.projects.fixtures import ConnectionFixture
 
 
@@ -117,8 +118,20 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
     def test_unsupported_schema_is_not_converted(self):
         with closing(sqlite3.connect(self.path, autocommit=True)) as db:
             db.execute("DROP TRIGGER metadata_immutable")
-            db.execute("UPDATE metadata SET schema_version=1")
+            db.execute("UPDATE metadata SET schema_version=?", (SCHEMA_VERSION + 1,))
         self.assert_rejected("unsupported_state_version", lambda: load_connection(self.root))
+
+    def test_current_version_without_connection_table_is_not_accepted(self):
+        with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+            db.execute("ALTER TABLE current_connection RENAME TO unavailable_connection")
+            self.assertEqual(db.execute("SELECT schema_version FROM metadata").fetchone(), (SCHEMA_VERSION,))
+        self.assert_rejected("state_database_failed", lambda: load_connection(self.root))
+
+    def test_current_version_without_folder_identity_is_not_filled_in(self):
+        with closing(sqlite3.connect(self.path, autocommit=True)) as db:
+            db.execute("ALTER TABLE current_connection RENAME COLUMN project_identity TO unavailable_identity")
+            self.assertEqual(db.execute("SELECT schema_version FROM metadata").fetchone(), (SCHEMA_VERSION,))
+        self.assert_rejected("state_database_failed", lambda: load_connection(self.root))
 
     def test_state_directory_file_collision_is_not_treated_as_absence(self):
         self.path.unlink()
