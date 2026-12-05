@@ -1,0 +1,127 @@
+"""WIKI 연결의 미리보기, 계획 확인과 적용을 사람/JSON 입력으로 제공한다."""
+
+import json
+from pathlib import Path
+
+from ..errors import Problem
+from ..plans.models import PlanDecision
+from ..projects import connect
+from ..projects.config import parse_json
+from ..projects.loading import load_connection
+from ..projects.planning import connection_module, connection_values
+from ..projects.store import parse_connection_change
+
+
+def read_request(args, stream):
+    if args.input is None:
+        data = {}
+    else:
+        try:
+            text = stream.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
+            data = parse_json(text)
+        except (OSError, UnicodeError, ValueError, RecursionError) as error:
+            raise Problem("invalid_connection_input", "연결 입력을 UTF-8 JSON 객체로 전달해 주세요. 입력 원문은 출력하지 않습니다.", 2) from error
+    allowed = {"project_root", "plan_ref", "decision", "evidence"} if args.apply else {
+        "project_root", "wiki_root", "register_command", "initialize_local"}
+    if not isinstance(data, dict) or set(data) - allowed:
+        raise Problem("invalid_connection_input", "connect에서 지원하는 입력 필드와 객체 형식을 확인해 주세요.", 2)
+    for field in ("project_root", "wiki_root"):
+        if field in data and (not isinstance(data[field], str) or not data[field].strip()):
+            raise Problem("invalid_connection_input", "프로젝트와 WIKI 경로에는 비어 있지 않은 문자열이 필요합니다.", 2)
+    for field in ("register_command", "initialize_local"):
+        if field in data and type(data[field]) is not bool:
+            raise Problem("invalid_connection_input", "등록과 최초 준비 여부에는 true 또는 false가 필요합니다.", 2)
+    if data.get("register_command"):
+        raise Problem("command_registration_not_implemented", "기기 명령 등록은 아직 제공하지 않습니다. 이번 연결 입력에서는 register_command를 생략해 주세요.", 5)
+    if args.apply and not {"plan_ref", "decision", "evidence"} <= set(data):
+        raise Problem("connection_confirmation_required", "적용에는 준비한 plan_ref와 decision, 실제 응답의 evidence가 필요합니다.", 3)
+    return data
+
+
+def _ask(stream, output, message):
+    print(message, end="", file=output, flush=True)
+    response = stream.readline()
+    if response == "":
+        raise Problem("input_ended", "입력이 종료됐습니다. 저장한 계획과 기존 연결은 보존합니다.", 3)
+    return response.strip()
+
+
+def _confirm(stream, output, message):
+    while True:
+        response = _ask(stream, output, message + " [y/N]: ")
+        if response.lower() in ("", "n", "no", "y", "yes"):
+            return response, response.lower() in ("y", "yes")
+        print("y 또는 n을 입력해 주세요. Enter는 취소입니다.", file=output)
+
+
+def _result(root, stage, status, message, **details):
+    return {"operation": "connect", "stage": stage, "status": status,
+            "project_root": str(root), "message": message, **details}
+
+
+def run(root, args, data, stream, output):
+    interactive = not args.json and args.input != "-" and stream.isatty()
+    if args.apply:
+        connected = connect.apply_request(root, data["plan_ref"], decision=data["decision"], evidence=data["evidence"])
+        if connected is None:
+            return _result(root, "apply", "cancelled", "연결 계획을 취소했습니다. 기존 연결은 보존했습니다."), 4
+        return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. Codex 실행 권한은 시작 단계에서 확인합니다.",
+                       wiki_root=str(connected.wiki_root)), 0
+
+    module = connection_module(root)
+    wiki = data.get("wiki_root")
+    if wiki is None:
+        try:
+            current = load_connection(root)
+        except Problem as error:
+            if error.reason not in ("connection_setup_required", "wiki_not_connected", "wiki_not_found", "wiki_map_not_found"):
+                raise
+            current = None
+        if interactive:
+            wiki = _ask(stream, output, "연결할 WIKI 폴더" + (f" (Enter: {current.wiki_root})" if current else "") + ": ")
+            if not wiki and current:
+                wiki = str(current.wiki_root)
+        elif current:
+            wiki = str(current.wiki_root)
+        if not wiki:
+            raise Problem("wiki_path_required", "연결할 WIKI 경로를 wiki_root로 전달해 주세요.", 3)
+    values, _ = connection_values(root, module, wiki, {})
+    if args.preview:
+        return _result(root, "plan", "ready", "연결할 위치를 확인했습니다. 계획 저장과 실제 반영은 하지 않았습니다.",
+                       wiki_root=values["wiki_path"]), 0
+    initial = data.get("initialize_local", False)
+    try:
+        plan = connect.prepare_request(root, wiki, initialize_local=initial)
+    except Problem as error:
+        if error.reason != "local_setup_confirmation_required" or not interactive:
+            raise
+        _, agreed = _confirm(stream, output, "이 작업 사본에는 로컬 기록이 없습니다. 기존 기록의 유실이 아닌 새 작업 사본의 첫 연결이 맞나요?")
+        if not agreed:
+            return _result(root, "plan", "cancelled", "최초 준비를 취소했습니다. 기존 기록을 복구하거나 새 작업 사본인지 확인해 주세요."), 4
+        plan = connect.prepare_request(root, wiki, initialize_local=True)
+    if plan is None:
+        current = load_connection(root)
+        return _result(root, "connection", "ready", "이미 같은 WIKI를 사용하고 있습니다. 새 계획과 확인을 만들지 않았습니다.",
+                       wiki_root=str(current.wiki_root)), 0
+    _, before, after, *_ = parse_connection_change(plan.review.scope_json)
+    result = _result(root, "plan", "ready", "연결 계획을 준비했습니다. 확인 전에는 새 연결을 적용하지 않습니다.",
+                     wiki_root=after["wiki_path"], previous_wiki_root=before.get("wiki_path"), plan_ref=plan.reference(),
+                     resume_policy="승인 뒤 중단되면 다음 시작/연결에서 같은 대상과 조건을 다시 확인하고 남은 저장만 이어갑니다.")
+    if args.prepare:
+        if not args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2), file=output)
+        return result, 0
+    if not interactive:
+        return result | {"status": "needs_input", "reason": "connection_confirmation_required",
+                         "message": "준비한 plan_ref를 실제 사용자 선택과 함께 connect --apply --input에 전달해 주세요."}, 3
+    print(f"프로젝트: {root}\n기존 WIKI: {before.get('wiki_path') or '없음'}\n새 WIKI: {after['wiki_path']}", file=output)
+    print("연결 기록은 이 작업 사본의 로컬 영역에 저장합니다. 기존 문서와 Codex 전역 설정은 변경하지 않습니다.", file=output)
+    print(result["resume_policy"], file=output)
+    response, agreed = _confirm(stream, output, "이 연결을 적용할까요?")
+    decision = PlanDecision.APPROVED if agreed else PlanDecision.CANCELLED
+    connected = connect.apply_request(root, plan.reference(), decision=decision,
+                                      evidence={"channel": "terminal", "response": response or "Enter (취소)"})
+    if connected is None:
+        return result | {"stage": "apply", "status": "cancelled", "message": "연결 계획을 취소했습니다. 기존 연결은 보존했습니다."}, 4
+    return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. Codex 실행 권한은 시작 단계에서 확인합니다.",
+                   wiki_root=str(connected.wiki_root)), 0
