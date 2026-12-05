@@ -102,7 +102,7 @@ CREATE TABLE attempts (
     id TEXT NOT NULL PRIMARY KEY CHECK (typeof(id) = 'text' AND length(trim(id)) > 0),
     task_id TEXT NOT NULL,
     plan_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('verify', 'apply', 'restore', 'handoff', 'backup', 'migrate', 'cleanup')),
+    kind TEXT NOT NULL CHECK (kind IN ('verify', 'apply', 'restore', 'handoff', 'backup', 'repair', 'migrate', 'cleanup')),
     unit_id TEXT,
     previous_id TEXT CHECK (previous_id IS NULL OR previous_id <> id),
     restore_of TEXT CHECK (restore_of IS NULL OR restore_of <> id),
@@ -128,7 +128,7 @@ CREATE TABLE attempts (
     FOREIGN KEY (task_id, previous_id) REFERENCES attempts(task_id, id),
     FOREIGN KEY (plan_id, unit_id, restore_of) REFERENCES attempts(plan_id, unit_id, id),
     CHECK ((kind IN ('apply', 'restore') AND unit_id IS NOT NULL)
-        OR (kind IN ('verify', 'handoff', 'backup', 'migrate', 'cleanup') AND unit_id IS NULL)),
+        OR (kind IN ('verify', 'handoff', 'backup', 'repair', 'migrate', 'cleanup') AND unit_id IS NULL)),
     CHECK ((kind = 'restore' AND restore_of IS NOT NULL) OR (kind <> 'restore' AND restore_of IS NULL)),
     CHECK ((kind = 'verify' AND command_json IS NOT NULL AND length(command_json) > 0)
         OR (kind <> 'verify' AND command_json IS NULL AND process_json IS NULL AND exit_code IS NULL)),
@@ -510,7 +510,7 @@ CREATE TRIGGER attempts_kind BEFORE INSERT ON attempts BEGIN
         THEN RAISE(ABORT, '시도 순서는 요청의 마지막 기록 뒤여야 합니다') END;
     SELECT CASE WHEN (SELECT kind FROM plans WHERE id = NEW.plan_id)
         <> CASE WHEN NEW.kind = 'verify' THEN 'verification'
-            WHEN NEW.kind IN ('backup', 'migrate', 'cleanup') THEN 'maintenance' ELSE 'change' END
+            WHEN NEW.kind IN ('backup', 'repair', 'migrate', 'cleanup') THEN 'maintenance' ELSE 'change' END
         THEN RAISE(ABORT, '시도와 계획 종류가 다릅니다') END;
     SELECT CASE WHEN NEW.kind = 'restore' AND (SELECT kind FROM attempts WHERE id = NEW.restore_of) <> 'apply'
         THEN RAISE(ABORT, '복원할 적용 시도가 필요합니다') END;

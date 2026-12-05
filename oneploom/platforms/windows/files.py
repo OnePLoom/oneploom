@@ -495,15 +495,20 @@ def _observe_stream(stream, path, *, read_content=False):
     return FileObservation(identity, digest, size), body
 
 
-def copy_verified_file(source: Path, destination: Path, *, expected: FileObservation) -> FileObservation:
+def copy_verified_file(source: Path, destination: Path, *, expected: FileObservation,
+                       on_created=None) -> FileObservation:
     """확인한 일반 파일의 본문을 새 후보에 저장하고 닫힌 뒤까지 대조한다.
 
     호출자는 작업/허가와 후보 위치를 먼저 기록한다. 기존 파일을 덮지 않으며
     실패 뒤 후보를 보존한다. 권한/속성 복제, 최종 배치나 DB 기록 완료는 아니다.
     현용 SQLite 파일과 보조 파일에는 전용 Backup API 경로를 사용한다.
+    on_created는 본문 저장 전 빈 후보의 식별을 기록하는 내부 동기 함수다.
+    실패하면 본문을 쓰지 않고 후보를 보존한다. DB 기록의 COMMIT까지 끝내야 한다.
     """
     if not isinstance(expected, FileObservation):
         raise Problem("invalid_file_request", "복사에는 확인한 원본의 파일 식별, 해시와 크기가 필요합니다.", 2)
+    if on_created is not None and not callable(on_created):
+        raise Problem("invalid_file_request", "후보 생성 기록에는 내부 동기 함수가 필요합니다.", 2)
     check_file_path(source)
     check_file_path(destination)
     try:
@@ -512,6 +517,9 @@ def copy_verified_file(source: Path, destination: Path, *, expected: FileObserva
             if before != expected:
                 raise Problem("file_changed", "복사 원본이 확인한 내용이나 파일과 다릅니다. 새 후보를 만들지 않습니다.", 3)
             with candidate_file(destination) as candidate:
+                if on_created is not None:
+                    created, _ = _observe_stream(candidate, destination)
+                    on_created(created)
                 original.seek(0)
                 for block in iter(lambda: original.read(READ_BUFFER_SIZE), b""):
                     if candidate.write(block) != len(block):
@@ -528,6 +536,32 @@ def copy_verified_file(source: Path, destination: Path, *, expected: FileObserva
         return copied
     except OSError as error:
         raise Problem("file_copy_failed", "파일 복사 또는 저장 확인에 실패했습니다. 원본과 남은 후보를 보존해 주세요.", 3) from error
+
+
+def place_verified_file(source: Path, destination: Path, *, expected: FileObservation) -> FileObservation:
+    """기록한 후보 식별/본문을 같은 보호 수명에서 대조하고 없는 대상에만 배치한다.
+
+    이름 변경과 DB 기록은 하나의 트랜잭션이 아니다. 호출자는 앞선 후보와 실제
+    대상의 관측으로 중단을 대조해야 하며 이 함수는 실패 뒤 자동 복원/삭제하지 않는다.
+    """
+    if not isinstance(expected, FileObservation):
+        raise Problem("invalid_file_request", "배치할 후보의 실제 식별과 본문 관측이 필요합니다.", 2)
+    if source == destination:
+        raise Problem("invalid_file_request", "후보와 배치 대상은 다른 경로여야 합니다.", 2)
+    try:
+        with protected_file(source, rename=True) as candidate:
+            before, _ = _observe_stream(candidate, source)
+            if before != expected:
+                raise Problem("file_changed", "배치할 후보가 확인한 식별이나 내용과 다릅니다.", 3)
+            rename_file(candidate, destination, expected=file_state(candidate))
+            placed, _ = _observe_stream(candidate, destination)
+            if placed != expected:
+                raise Problem("file_changed", "배치한 파일이 확인한 후보와 다릅니다. 실제 위치를 대조해 주세요.", 3)
+        if observe_file(destination) != placed:
+            raise Problem("file_changed", "배치 뒤 파일 관측이 달라졌습니다. 기존 기록과 파일을 보존해 주세요.", 3)
+        return placed
+    except OSError as error:
+        raise Problem("file_place_failed", "배치 또는 저장 확인에 실패했습니다. 실제 후보와 대상 위치를 대조해 주세요.", 3) from error
 
 
 def _hash_content(stream):
