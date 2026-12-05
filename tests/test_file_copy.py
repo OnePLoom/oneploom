@@ -208,6 +208,30 @@ class FileCopyTests(unittest.TestCase):
                 files.copy_verified_file(self.source, self.destination, expected=None)
         self.assertEqual(caught.exception.reason, "invalid_file_request")
 
+    def test_created_callback_observes_empty_candidate_before_body_write(self):
+        observations = []
+        copied = files.copy_verified_file(self.source, self.destination, expected=self.expected,
+                                           on_created=observations.append)
+        self.assertEqual(len(observations), 1)
+        self.assertEqual(observations[0].size, 0)
+        self.assertEqual(observations[0].sha256, hashlib.sha256(b"").hexdigest())
+        self.assertEqual(observations[0].identity, copied.identity)
+        self.assertEqual(self.destination.read_bytes(), self.source.read_bytes())
+
+    def test_created_callback_failure_does_not_write_body(self):
+        def record(_):
+            raise Problem("record_failed", "injected record failure")
+        with self.assertRaises(Problem) as caught:
+            files.copy_verified_file(self.source, self.destination, expected=self.expected, on_created=record)
+        self.assertEqual(caught.exception.reason, "record_failed")
+        self.assertEqual(self.destination.read_bytes(), b"")
+        self.assert_original()
+
+    def test_invalid_created_callback_is_rejected_before_open(self):
+        with patch.object(files, "protected_file", side_effect=AssertionError("must not open")):
+            with self.assertRaises(Problem):
+                files.copy_verified_file(self.source, self.destination, expected=self.expected, on_created="record")
+
 
 if __name__ == "__main__":
     unittest.main()
