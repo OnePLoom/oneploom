@@ -4,6 +4,7 @@ from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
+import re
 from types import MappingProxyType
 from collections.abc import Mapping
 
@@ -33,16 +34,26 @@ class HandoffFileObservation:
     file: FileObservation
 
 
-def observe_handoff_file(state_root: Path, relative_path: str) -> HandoffFileObservation:
-    """상태 루트 밖으로 나가지 않고 일반 파일의 본문/식별을 확인한다.
+@dataclass(frozen=True)
+class RegisteredHandoffFile:
+    """같은 실제 파일의 경로별 관측과 등록 참조. 원래 DB 행은 바꾸지 않는다."""
 
-    루트가 이 인계에 속하는지는 호출자가 먼저 확인해야 한다. 없는 파일을 정리된
-    부재로 인정하거나 경로를 자동 교정하지 않으며, DB/일반 파일은 쓰지 않는다.
-    실제 파일 관측은 DB 조회 트랜잭션을 닫은 뒤 수행하고 목록 저장 전 재대조한다.
-    """
+    observations: tuple[HandoffFileObservation, ...]
+    artifact_ids: tuple[str, ...]
+    backup_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RegisteredHandoffFiles:
+    """DB 조회 기준에 연결된 등록 파일 관측. 전체 인계 목록이나 복사 허가가 아니다."""
+
+    references: HandoffReferences
+    root_identity: str
+    files: tuple[RegisteredHandoffFile, ...]
+
+
+def _handoff_file_path(relative_path):
     try:
-        if not isinstance(state_root, Path):
-            raise ValueError("상태 루트의 절대 Path가 필요합니다.")
         relative = windows_path(relative_path, relative=True)
         if any(part in ("", ".", "..") for part in relative_path.replace("\\", "/").split("/")):
             raise ValueError("축약하지 않은 상대 파일 경로가 필요합니다.")
@@ -52,6 +63,19 @@ def observe_handoff_file(state_root: Path, relative_path: str) -> HandoffFileObs
             raise ValueError("현용 DB와 보조 파일은 일반 파일 조회 대상이 아닙니다.")
     except ValueError as error:
         raise Problem("invalid_handoff_file", "인계할 일반 파일의 상태 루트와 상대 경로를 확인해 주세요.", 2) from error
+    return relative
+
+
+def observe_handoff_file(state_root: Path, relative_path: str) -> HandoffFileObservation:
+    """상태 루트 밖으로 나가지 않고 일반 파일의 본문/식별을 확인한다.
+
+    루트가 이 인계에 속하는지는 호출자가 먼저 확인해야 한다. 없는 파일을 정리된
+    부재로 인정하거나 경로를 자동 교정하지 않으며, DB/일반 파일은 쓰지 않는다.
+    실제 파일 관측은 DB 조회 트랜잭션을 닫은 뒤 수행하고 목록 저장 전 재대조한다.
+    """
+    if not isinstance(state_root, Path):
+        raise Problem("invalid_handoff_file", "인계할 상태 루트의 절대 Path를 확인해 주세요.", 2)
+    relative = _handoff_file_path(relative_path)
 
     with protected_directory(state_root):
         root_identity = directory_identity(state_root)
@@ -59,6 +83,73 @@ def observe_handoff_file(state_root: Path, relative_path: str) -> HandoffFileObs
         if directory_identity(state_root) != root_identity:
             raise Problem("state_identity_changed", "파일을 확인하는 동안 상태 폴더 식별이 달라졌습니다. 기존 자료를 보존해 주세요.", 3)
         result = HandoffFileObservation(relative_path, root_identity, observation)
+    return result
+
+
+def observe_registered_handoff_files(state_root: Path, references: HandoffReferences) -> RegisteredHandoffFiles:
+    """state 등록 자료와 백업 목록 파일을 실제 본문과 대조한다.
+
+    DB 조회를 닫고 같은 인계의 원본 루트 소유를 확인한 호출자가 사용한다. 정리
+    기록으로 대상을 제외하지 않으며, 부재/불일치/중단은 부분 성공으로 반환하지
+    않는다. 백업 내부 사본, active/과거 관측, 정리된 부재와 미등록 파일은 아직
+    해석하지 않는다. 파일 전체의 동시 snapshot이 아니므로 저장/복사 전 재대조한다.
+    """
+    if not isinstance(state_root, Path) or not isinstance(references, HandoffReferences):
+        raise Problem("invalid_handoff_request", "상태 루트와 같은 인계에서 조회한 DB 참조가 필요합니다.", 2)
+
+    # 같은 경로의 여러 등록을 먼저 모은다. 구분자만 비교하고 대소문자/Unicode는
+    # 바꾸지 않는다. 문자열을 소문자로 만든 결과로 실제 파일의 동일성을 추정하지 않는다.
+    by_path = {}
+    registrations = [
+        (row["path"], row["sha256"], "artifacts", row["id"])
+        for row in references.records["artifacts"] if row["root"] == "state"
+    ]
+    registrations.extend(
+        (row["manifest_path"], row["manifest_sha256"], "backups", row["id"])
+        for row in references.records["backups"]
+    )
+    for path, digest, table, identifier in registrations:
+        parts = _handoff_file_path(path).parts
+        if (not is_identifier(identifier) or not isinstance(digest, str)
+                or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
+            raise Problem("invalid_handoff_reference", "등록 파일의 식별자와 SHA-256 형식을 확인해 주세요.", 3)
+        group = by_path.setdefault(parts, [])
+        if group and group[0][1] != digest:
+            raise Problem("handoff_reference_conflict", f"같은 인계 경로의 등록 내용이 다릅니다: {path}", 3)
+        group.append((path, digest, table, identifier))
+    for group in by_path.values():
+        group.sort()
+
+    by_identity = {}
+    with protected_directory(state_root):
+        root_identity = directory_identity(state_root)
+        for group in sorted(by_path.values(), key=lambda rows: rows[0][0]):
+            path, expected, _, _ = group[0]
+            observed = observe_handoff_file(state_root, path)
+            if observed.root_identity != root_identity:
+                raise Problem("state_identity_changed", "등록 파일을 확인하는 동안 상태 폴더 식별이 달라졌습니다.", 3)
+            if observed.file.sha256 != expected:
+                raise Problem("handoff_content_mismatch", f"등록 내용과 실제 인계 파일이 다릅니다: {path}", 3)
+            previous = by_identity.get(observed.file.identity)
+            if previous and previous.observations[0].file != observed.file:
+                raise Problem("state_identity_changed", "같은 실제 파일의 인계 관측이 서로 다릅니다. 다시 확인해 주세요.", 3)
+            artifacts = tuple(row[3] for row in group if row[2] == "artifacts")
+            backups = tuple(row[3] for row in group if row[2] == "backups")
+            observations = (observed,)
+            if previous:
+                # 별칭을 하나의 새 경로로 덮어쓰지 않는다. 후속 재대조에 쓸 관측을 남긴다.
+                observations = previous.observations + observations
+                artifacts = previous.artifact_ids + artifacts
+                backups = previous.backup_ids + backups
+            by_identity[observed.file.identity] = RegisteredHandoffFile(
+                observations, tuple(sorted(artifacts)), tuple(sorted(backups))
+            )
+        if directory_identity(state_root) != root_identity:
+            raise Problem("state_identity_changed", "등록 파일을 확인하는 동안 상태 폴더 식별이 달라졌습니다.", 3)
+        result = RegisteredHandoffFiles(
+            references, root_identity,
+            tuple(sorted(by_identity.values(), key=lambda item: item.observations[0].path)),
+        )
     return result
 
 

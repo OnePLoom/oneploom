@@ -170,7 +170,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
 | [state/backup.py](oneploom/state/backup.py) | 보호한 원본의 새 DB 사본 생성과 전체 구조/기록 대조 |
 | [state/content.py](oneploom/state/content.py) | 스키마/행/자료형의 공통 순회 |
-| [state/handoff.py](oneploom/state/handoff.py) | 준비된 인계의 DB 지문/참조 조회와 명시된 상태 파일 관측. 수신/활성화는 후속 |
+| [state/handoff.py](oneploom/state/handoff.py) | 준비된 인계의 DB 지문/참조 조회, 실제 파일 관측과 등록 내용 대조. 수신/활성화는 후속 |
 | [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |
 | [state/setup.py](oneploom/state/setup.py) | 프로젝트 위치별 최초 보존 폴더의 확보와 기존 후보 발견 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
@@ -191,11 +191,15 @@ DB 내용은 `state.content.iter_database_content`가 열린 트랜잭션에서 
 
 `state.handoff.observe_handoff_file`은 호출자가 확인한 상태 루트와 명시된 상대 파일 경로를 받아, 기존 Windows 보호 아래 본문/크기와 실제 식별을 관측한다. 루트 이탈과 모호한 경로, 현용 state.db/보조 파일은 열기 전에 거부한다. 없는 파일은 오류이고 허용된 부재 판정은 별도다. `platforms.windows.files.observe_file`은 보호/전후 대조를 맡고, `_hash_content`는 기존 `file_state`와 새 관측의 본문 순회를 공유한다. 반환값은 기본 본문만 대상으로 하며 보안 속성/추가 스트림이나 전체 목록 검증을 뜻하지 않는다.
 
+`state.handoff.observe_registered_handoff_files`는 조회를 닫은 `HandoffReferences`와 확인한 원본 루트를 받아 state 자료와 백업 목록의 실제 본문을 등록 해시에 대조한다. 같은 경로의 중복 등록은 한 번 읽고, 다른 표기의 경로는 실제 식별/내용을 대조한 뒤 묶되 경로별 관측을 유지한다. 같은 내용의 다른 파일은 합치지 않는다. 반환한 `RegisteredHandoffFiles`는 원래 DB 조회와 파일 관측을 연결하며 모든 파일의 동시 고정이나 최종 목록을 뜻하지 않는다. 현재 의존/정리 근거, 백업 내부 사본, 미등록 자료와 저장 직전 재대조는 별도다.
+
 `state.setup`은 실제 사용자 데이터 위치와 Windows 폴더 보호를 조합한다. 프로젝트 업무나 DB 내용을 읽지 않으며 폴더 발견 결과를 재사용 승인으로 바꾸지 않는다. 호출자는 새 설치 허가와 DB의 대상/내용/인계를 확인하고, 보호된 새 폴더 안에서 기존 초기 준비를 조합한다. 정상 운영 DB 조회는 외부 최초 보존 공간을 의존하지 않는다.
 
 `projects.recovery`는 기존 발견, DB 읽기와 계획 검사를 조합한다. 현재 DB 위치의 확인은 `loading.find_state_database`, 연결 계획의 해석은 `store.parse_connection_change`를 재사용한다. 후자는 적용 함수와 같은 계약을 사용하며 state에 프로젝트 복구 코드를 넣지 않는다. 반환한 계획은 조회 시점의 결과이므로 실제 반영에서는 실행 소유와 현재 입력, 승인 범위를 다시 확인해야 한다.
 
 ## 검사와 문서
+
+`tests/state/test_handoff_registered_files.py`는 실제 DB 등록과 원문 대조, 같은 경로/실제 파일의 중복 참조 보존, 코드/WIKI 참조 분리, 잘못된 경로/등록 해시/자료형과 부재/변경/중단을 확인한다. 정리 선점이나 해제된 보호 때문에 보관 파일을 빼지 않고, 과거 제거 기록만으로 부재나 새 파일을 수용하지 않는 경계도 검사한다. 백업 목록의 본문 확인과 내부 사본/복구 가능성 검증을 구분한다.
 
 `tests/state/test_handoff_file.py`는 Windows의 전체 원문/크기/식별, 상대경로와 DB 역할 분리, 파일/루트의 생성 시각, 읽기 실패/중단과 보존을 확인한다. 실제 링크/경합/자식 프로세스 종료와 주입한 읽기/종료 오류를 구별한다. 기존 `test_file_rename.py`는 공통 본문 순회로 바뀐 뒤에도 이름 변경의 식별과 읽기 위치 보존을 확인한다.
 
