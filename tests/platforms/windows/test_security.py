@@ -183,12 +183,12 @@ with private_directory(Path(sys.argv[1])) as path:
         self.assertNotIn(";;;WD)", access_text(self.path / "note.txt"))
 
     def test_lookup_failure_does_not_create_target(self):
-        api = Mock(wraps=security._security_api())
+        api = Mock(wraps=security.security_api())
         def denied(*args):
             ctypes.set_last_error(win32.ERROR_ACCESS_DENIED)
             return False
         api.OpenThreadToken.side_effect = denied
-        with patch.object(security, "_security_api", return_value=api):
+        with patch.object(security, "security_api", return_value=api):
             with self.assertRaises(Problem) as error, private_directory(self.path):
                 self.fail("unknown caller accepted")
         self.assertEqual(error.exception.reason, "state_protection_failed")
@@ -196,20 +196,20 @@ with private_directory(Path(sys.argv[1])) as path:
         self.assertFalse(self.path.exists())
 
     def test_descriptor_failure_does_not_create_target(self):
-        api = Mock(wraps=security._security_api())
+        api = Mock(wraps=security.security_api())
         def denied(*args):
             ctypes.set_last_error(win32.ERROR_ACCESS_DENIED)
             return False
         api.ConvertStringSecurityDescriptorToSecurityDescriptorW.side_effect = denied
-        with patch.object(security, "_security_api", return_value=api):
+        with patch.object(security, "security_api", return_value=api):
             with self.assertRaises(Problem), private_directory(self.path):
                 self.fail("missing protection accepted")
         self.assertFalse(self.path.exists())
 
     def test_security_query_failure_leaves_candidate_without_contents(self):
-        api = Mock(wraps=security._security_api())
+        api = Mock(wraps=security.security_api())
         api.GetSecurityInfo.return_value = win32.ERROR_ACCESS_DENIED
-        with patch.object(security, "_security_api", return_value=api):
+        with patch.object(security, "security_api", return_value=api):
             with self.assertRaises(Problem) as error, private_directory(self.path):
                 self.fail("unverified directory exposed")
         self.assertEqual(error.exception.reason, "state_protection_failed")

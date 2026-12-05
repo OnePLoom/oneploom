@@ -103,3 +103,14 @@ OWNER_SECURITY_INFORMATION = 0x00000001
 SE_FILE_OBJECT = 1  # SE_OBJECT_TYPE.
 SDDL_REVISION_1 = 1
 ERROR_NO_TOKEN = 1008
+
+# 일반 내부 자료 인계에서 생략하면 안 되는 데이터 스트림과 접근 조건.
+# https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-win32_find_stream_data
+# https://learn.microsoft.com/en-us/windows/win32/secauthz/security-information
+ERROR_HANDLE_EOF = 38
+FindStreamInfoStandard = 0
+MAX_PATH = 260
+MAX_STREAM_NAME = MAX_PATH + 36
+LABEL_SECURITY_INFORMATION = 0x00000010
+ATTRIBUTE_SECURITY_INFORMATION = 0x00000020
+SCOPE_SECURITY_INFORMATION = 0x00000040
