@@ -34,6 +34,11 @@ class ProcessTests(unittest.TestCase):
         self.source = Path(__file__).resolve().parents[1]
         self.env = os.environ.copy()
         self.env["PYTHONPATH"] = str(self.source)
+        # 미리보기는 이 합성 공개 진입을 발견만 하고 실행하지 않는다.
+        executable = self.base / "tools/codex.exe"
+        executable.parent.mkdir()
+        executable.write_bytes(b"preview-only synthetic executable")
+        self.env["PATH"] = str(executable.parent) + os.pathsep + self.env["PATH"]
 
     def prepare_database(self, root, wiki=None):
         path = root / ".oneploom/state/state.db"
@@ -54,12 +59,12 @@ class ProcessTests(unittest.TestCase):
     def test_actual_subprocess_preserves_project_and_returns_utf8_json(self):
         before = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in self.root.rglob("*") if p.is_file()}
         result = self.run_cli("start", "--project", str(self.root), "--preview", "--json")
-        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, b"")
         output = json.loads(result.stdout.decode("utf-8"))
         self.assertEqual(output["project_root"], str(self.root))
         self.assertEqual(output["wiki_root"], str(self.root / "docs"))
-        self.assertEqual(output["reason"], "runtime_not_implemented")
+        self.assertEqual(output["status"], "ready")
         after = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in self.root.rglob("*") if p.is_file()}
         self.assertEqual(before, after)
 
@@ -69,7 +74,7 @@ class ProcessTests(unittest.TestCase):
         for cwd in (self.root, child):
             with self.subTest(cwd=cwd):
                 result = self.run_cli("start", "--preview", "--json", cwd=cwd)
-                self.assertEqual(result.returncode, 5, result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
                 output = json.loads(result.stdout)
                 self.assertEqual(output["project_root"], str(self.root))
                 self.assertEqual(output["wiki_root"], str(self.root / "docs"))
@@ -87,10 +92,10 @@ class ProcessTests(unittest.TestCase):
         for command in ("start", "resume"):
             with self.subTest(command=command):
                 result = self.run_cli(command, "--preview", "--json")
-                self.assertEqual(result.returncode, 5, result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
                 output = json.loads(result.stdout)
                 self.assertEqual(output["wiki_root"], str(external))
-                self.assertEqual(output["reason"], "runtime_not_implemented")
+                self.assertEqual(output["status"], "ready")
         self.assertEqual(before, {str(p): p.read_bytes() for p in self.base.rglob("*") if p.is_file()})
 
     def test_missing_external_connection_does_not_fall_back_to_internal_docs(self):
@@ -121,7 +126,7 @@ class ProcessTests(unittest.TestCase):
         for root, wiki in targets:
             with self.subTest(root=root):
                 result = self.run_cli("start", "--project", str(root), "--preview", "--json")
-                self.assertEqual(result.returncode, 5, result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
                 output = json.loads(result.stdout)
                 self.assertEqual(output["project_root"], str(root))
                 self.assertEqual(output["wiki_root"], str(wiki))
@@ -140,7 +145,7 @@ class ProcessTests(unittest.TestCase):
 
     def test_valid_explicit_target_outside_current_project(self):
         result = self.run_cli("start", "--project", str(self.root), "--preview", "--json", cwd=self.base)
-        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["project_root"], str(self.root))
 
     def test_outside_json_is_not_interactive(self):
@@ -162,7 +167,7 @@ class ProcessTests(unittest.TestCase):
         command = f"& '{python}' -B -m oneploom.cli start --project '{project}' --preview --json; exit $LASTEXITCODE"
         result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
                                 cwd=self.source, env=self.env, capture_output=True)
-        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout.decode("utf-8"))["project_root"], str(self.root))
 
     def test_actual_windows_share_denial_is_not_empty_config(self):
