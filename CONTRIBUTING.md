@@ -151,6 +151,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | 위치 | 책임 |
 | --- | --- |
 | [cli.py](oneploom/cli.py) | 명령 해석과 사용자 입출력 |
+| [codex/discovery.py](oneploom/codex/discovery.py), [codex/npm.py](oneploom/codex/npm.py) | 설치된 Codex의 선택과 npm 표준 진입 해석. 실행/설정 저장은 별도 |
 | [projects/layout.py](oneploom/projects/layout.py) | 공유/로컬 이름과 로컬 대상의 종류 및 충돌 검사 |
 | [projects/discovery.py](oneploom/projects/discovery.py) | Git 작업 사본과 설치 위치 발견, 등록 목록 조회 |
 | [projects/git.py](oneploom/projects/git.py) | 다른 저장소의 환경 변수를 제거한 읽기 전용 Git 조회 준비 |
@@ -204,6 +205,8 @@ DB 내용은 `state.content.iter_database_content`가 열린 트랜잭션에서 
 `projects.recovery`는 기존 발견, DB 읽기와 계획 검사를 조합한다. 현재 DB 위치의 확인은 `loading.find_state_database`, 연결 계획의 해석은 `store.parse_connection_change`를 재사용한다. 후자는 적용 함수와 같은 계약을 사용하며 state에 프로젝트 복구 코드를 넣지 않는다. 반환한 계획은 조회 시점의 결과이므로 실제 반영에서는 실행 소유와 현재 입력, 승인 범위를 다시 확인해야 한다.
 
 ## 검사와 문서
+
+`tests.codex.test_discovery`는 실제 Windows 파일과 정션을 사용한 합성 설치에서 경로 선택, npm 진입 대조, Node 선택, 입력 보존과 실패 시 다른 설치로 바꾸지 않는 동작을 검사한다. 실제 Codex를 설치하거나 실행하지 않으므로 버전/도움말, 대화 입력과 종료 검증은 별도 근거로 남긴다. 발견 함수는 프로젝트/DB를 참조하지 않으며 호스트 연결이 이 결과를 소비한다. npm 명령 형식의 출처와 ISC 고지는 [외부 자료 고지](THIRD_PARTY_NOTICES.md)에 둔다.
 
 백업 복구 기록 변경은 `tests.state.test_repair_records`와 초기화/인계 참조 검사를 함께 확인한다. 파일 생성 콜백과 배치는 `tests.test_file_copy`, `tests.test_file_placement`에서 Windows의 실제 파일로 확인한다. DB 관계 검사의 관측 값과 실제 복사/중단 재개 검증을 구분한다. `tests.state.test_repair_execution`은 실제 파일/DB 실행, 보존 후보의 인계와 별도 Windows 프로세스의 강제 종료 후 재개를 검사한다. 전원 차단 시험이나 사용자 명령의 전체 지원과 구분한다.
 
