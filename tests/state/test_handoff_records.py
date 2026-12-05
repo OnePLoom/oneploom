@@ -34,8 +34,9 @@ class HandoffRecordTests(unittest.TestCase):
         return records.handoff_transaction(self.target_path if target else self.db_path,
                                            db_id="db-a", handoff_id="handoff-a")
 
-    def prepare(self, *, include_backup=False):
-        (self.state / "active.md").write_text("진행 중 기록\n", encoding="utf8")
+    def prepare(self, *, include_backup=False, include_active=True):
+        if include_active:
+            (self.state / "active.md").write_text("진행 중 기록\n", encoding="utf8")
         if include_backup:
             self.make_backup()
         self.inventory = self.inputs()

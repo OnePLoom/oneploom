@@ -10,6 +10,7 @@ from unittest.mock import patch
 from oneploom.errors import Problem
 from oneploom.platforms.windows import files
 from oneploom.state import handoff, inventory, repair_execution as execution, repair_records as records
+from oneploom.state.handoff_manifest import build_file_manifest
 from tests.state import test_repair_records as fixture
 from tests.state import test_repair as assessment_fixture
 
@@ -128,6 +129,8 @@ class BackupRecoveryExecutionTests(unittest.TestCase):
         result = self.inventory()
         paths = {item.path for item in result.files}
         self.assertIn(old.path, paths)
+        entry, = [item for item in build_file_manifest(result) if item["path"] == old.path]
+        self.assertEqual(entry["refs"], [{"kind": "repair_candidate", "id": old.id}])
         self.assertIn("backups/backup-a/files/log", paths)
         self.assertEqual((self.state / old.path).read_bytes(), b"co")
         self.assertEqual(self.target().read_bytes(), b"copy")

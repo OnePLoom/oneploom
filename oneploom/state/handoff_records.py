@@ -14,11 +14,11 @@ import re
 
 from ..errors import Problem
 from ..plans.validation import is_identifier, json_object
-from ..platforms.windows.paths import windows_path
 from .database import SCHEMA_VERSION, _validated_transaction
 from .access import HandoffPhase, HandoffLocation, connection_location, same_location, validate_location
-from .handoff import HandoffFileObservation, database_fingerprint
+from .handoff import HandoffFileObservation, database_fingerprint, read_handoff_references
 from .inventory import HandoffInventory
+from .handoff_manifest import HandoffPresence, build_file_manifest, relative_file, validate_file_manifest
 
 
 @dataclass(frozen=True)
@@ -48,15 +48,6 @@ def _at_location(db, expected, observed):
 
 def _digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _relative(value):
-    path = windows_path(value, relative=True)
-    if any(part in ("", ".", "..") for part in value.replace("\\", "/").split("/")):
-        raise ValueError("unambiguous relative path required")
-    if len(path.parts) == 1 and path.name.casefold() in {"state.db" + end for end in ("", "-journal", "-wal", "-shm")}:
-        raise ValueError("live database is not a general file")
-    return path
 
 
 def _same_transfer(left, right):
@@ -92,23 +83,13 @@ def _payload(db, record):
                 or not is_identifier(value["db_id"]) or not isinstance(value["database_sha256"], str)
                 or re.fullmatch(r"[0-9a-f]{64}", value["database_sha256"]) is None):
             raise ValueError("unsupported payload")
-        if not isinstance(value["files"], list) or not isinstance(value["directories"], list):
-            raise ValueError("file inventory required")
-        seen = set()
-        for item in value["files"]:
-            if item.keys() != {"path", "identity", "sha256", "size"}:
-                raise ValueError("file contract changed")
-            path = _relative(item["path"])
-            key = tuple(part.casefold() for part in path.parts)
-            if key in seen or type(item["size"]) is not int or item["size"] < 0:
-                raise ValueError("duplicate or invalid file")
-            if (not is_identifier(item["identity"]) or not isinstance(item["sha256"], str)
-                    or re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) is None):
-                raise ValueError("invalid observation")
-            seen.add(key)
+        validate_file_manifest(value["files"])
+        if not isinstance(value["directories"], list):
+            raise ValueError("directories required")
+        seen = {tuple(part.casefold() for part in relative_file(item["path"]).parts) for item in value["files"]}
         directories = set()
         for directory in value["directories"]:
-            key = tuple(part.casefold() for part in _relative(directory).parts)
+            key = tuple(part.casefold() for part in relative_file(directory).parts)
             if key in directories or key in seen:
                 raise ValueError("directory conflicts")
             directories.add(key)
@@ -204,7 +185,7 @@ def prepare_handoff_record(db, *, handoff_id, source, target, inventory):
     metadata = db.execute("SELECT db_id,schema_version FROM metadata WHERE singleton=1").fetchone()
     data = {"db_id": metadata[0], "schema_version": metadata[1],
             "database_sha256": inventory.registered.references.database_sha256,
-            "files": [{"path": item.path, **asdict(item.file)} for item in inventory.files],
+            "files": build_file_manifest(inventory),
             "directories": list(inventory.directories)}
     payload = json_object(data)
     existing = db.execute("SELECT 1 FROM handoffs WHERE attempt_id=?", (handoff_id,)).fetchone()
@@ -217,8 +198,8 @@ def prepare_handoff_record(db, *, handoff_id, source, target, inventory):
         current = read_handoff_record(db, handoff_id)
         _same_transfer(current, expected)
         return current
-    if database_fingerprint(db, handoff_id=handoff_id) != data["database_sha256"]:
-        raise Problem("handoff_input_changed", "전체 목록 확인 뒤 원본 DB가 달라졌습니다.", 3)
+    if read_handoff_references(db, handoff_id=handoff_id) != inventory.registered.references:
+        raise Problem("handoff_input_changed", "전체 목록의 DB 내용 또는 원래 파일 참조가 현재 기록과 다릅니다.", 3)
     if db.execute("SELECT 1 FROM attempts WHERE id<>? AND state<>'ended' LIMIT 1", (handoff_id,)).fetchone():
         raise Problem("handoff_attempts_pending", "진행 중인 다른 실행이 있어 인계 내용을 고정할 수 없습니다.", 3)
     db.execute("INSERT INTO handoffs(attempt_id,state,source_json,target_json,payload_json,payload_sha256) "
@@ -247,7 +228,8 @@ def receive_handoff(db, expected, *, location, files, receipt_id):
     payload = _check_frozen_content(db, current)
     if not isinstance(files, tuple) or not all(isinstance(item, HandoffFileObservation) for item in files):
         raise Problem("invalid_handoff_inventory", "실제로 확인한 전체 대상 파일 관측이 필요합니다.", 2)
-    expected_files = {item["path"]: (item["sha256"], item["size"]) for item in payload["files"]}
+    expected_files = {item["path"]: (item["sha256"], item["size"]) for item in payload["files"]
+                      if item["presence"] == HandoffPresence.PRESENT}
     actual_files = {item.path: (item.file.sha256, item.file.size) for item in files}
     if (len(actual_files) != len(files) or actual_files != expected_files
             or any(item.root_identity != current.target.root_identity for item in files)):
