@@ -7,9 +7,10 @@ import stat
 import sys
 
 from ..errors import Problem
-from ..platforms.windows.files import protected_file
+from ..platforms.windows.files import protected_file, protected_database
 from ..platforms.windows.paths import check_local_path, windows_path
 from .header import _check_header
+from .access import check_operating_state
 
 
 # 첫 배포의 저장 계약 번호. SQLite 자체 PRAGMA schema_version과 구분한다.
@@ -75,12 +76,22 @@ def transaction(path: Path, *, db_id: str, schema_version: int, write: bool = Fa
     사용자 대기나 AI 호출, 별도의 트랜잭션 제어/ATTACH를 넣지 않는다.
     이 함수의 성공은 DB 저장의 성공이며 실제 파일 변경의 성공은 아니다.
     """
+    with _validated_transaction(path, db_id=db_id, schema_version=schema_version, write=write) as connection:
+        if write:
+            check_operating_state(connection)
+        yield connection
+
+
+@contextmanager
+def _validated_transaction(path: Path, *, db_id: str, schema_version: int, write: bool):
+    """기존 DB의 보호/식별/SQL 수명. 인계 전환과 사본 검사도 같은 기반을 사용한다."""
     _check_runtime()
     _check_request(db_id, schema_version, write)
     path = _state_path(path)
-    with _open_transaction(path, write=write) as connection:
-        _check_identity(connection, db_id, schema_version)
-        yield connection
+    with protected_database(path):
+        with _open_transaction(path, write=write) as connection:
+            _check_identity(connection, db_id, schema_version)
+            yield connection
 
 
 def _check_runtime():

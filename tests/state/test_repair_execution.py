@@ -309,7 +309,7 @@ class BackupRecoveryExecutionTests(unittest.TestCase):
         with self.assertRaises(Problem) as caught, self.tx(write=True) as db:
             records.prepare_backup_repair(db, assessment, assessment.replacements[0],
                                           task_id="task-a", plan_id="repair-plan", attempt_id="repair-attempt")
-        self.assertEqual(caught.exception.reason, "handoff_frozen")
+        self.assertEqual(caught.exception.reason, "handoff_pending")
 
     def test_pending_repair_does_not_write_after_handoff_freeze(self):
         self.prepare()
@@ -326,7 +326,7 @@ class BackupRecoveryExecutionTests(unittest.TestCase):
         self.freeze_handoff()
         with self.assertRaises(Problem) as caught:
             recovery._save(request, references, lambda db: self.fail("must not write"))
-        self.assertEqual(caught.exception.reason, "handoff_frozen")
+        self.assertEqual(caught.exception.reason, "handoff_pending")
 
     def abrupt_exit(self, phase):
         self.prepare()

@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests.state.fixtures import empty_handoffs
+
 from oneploom.errors import Problem
 from oneploom.state.database import SCHEMA_VERSION, inspect_database, transaction
 
@@ -26,6 +28,7 @@ class StorageTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path, autocommit=True)) as db:
             db.execute("CREATE TABLE metadata(singleton, db_id, schema_version)")
             db.execute("INSERT INTO metadata VALUES(1, 'test-db', 1)")
+            empty_handoffs(db)
             db.execute("CREATE TABLE parents(id INTEGER PRIMARY KEY)")
             db.execute("CREATE TABLE children(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parents(id))")
 

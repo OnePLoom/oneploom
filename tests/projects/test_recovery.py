@@ -212,7 +212,7 @@ class SetupReviewTests(ConnectionFixture, unittest.TestCase):
                        "VALUES('handoff','connect-task','connect-plan','handoff',1,'{}','prepared','handoff','test')")
             db.execute("INSERT INTO handoffs(attempt_id,state,source_json,target_json,payload_json,payload_sha256) "
                        "VALUES('handoff','prepared','{}','{}','{}',?)", ("a" * 64,))
-        self.assert_rejected("setup_recovery_required", self.load)
+        self.assert_rejected("handoff_pending", self.load)
 
     def test_other_process_owner_blocks_inspection_without_changing_files(self):
         with held_directory(self.root):
