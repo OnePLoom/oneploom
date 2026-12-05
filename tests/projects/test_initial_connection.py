@@ -308,7 +308,7 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
                 return original(*args, **kwargs)
             return call
 
-        with patch.object(planning, "_connection_module", side_effect=observe("input", planning._connection_module)), \
+        with patch.object(planning, "connection_module", side_effect=observe("input", planning.connection_module)), \
                 patch.object(planning, "initialize_database", side_effect=observe("create", initialize_database)), \
                 patch.object(planning, "read_settings", side_effect=observe("readback", read_settings)):
             self.initial()

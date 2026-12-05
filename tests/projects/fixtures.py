@@ -1,5 +1,7 @@
 """연결 계획과 적용 검사가 공유하는 Windows Git/WIKI/제품 DB 준비."""
 
+from dataclasses import replace
+from unittest.mock import patch
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +12,7 @@ from oneploom.errors import Problem
 from oneploom.platforms.windows.files import directory_identity
 from oneploom.plans.review import read_review
 from oneploom.projects.planning import prepare_connection
+from oneploom.projects import connect
 from oneploom.state.database import SCHEMA_VERSION, transaction
 from oneploom.state.initialization import initialize_database
 from tests.state.test_initialization import task_plan
@@ -71,3 +74,29 @@ class ConnectionFixture:
         self.assertEqual(caught.exception.reason, reason)
         self.assertNotIn("PRIVATE_VALUE", str(caught.exception))
         self.assertEqual(self.files(), before)
+
+
+class ConnectRequestFixture(ConnectionFixture):
+    def setUp(self):
+        with patch("tests.projects.fixtures.task_plan", return_value=replace(task_plan(), request={"operation": "fixture"})):
+            super().setUp()
+        (self.root / ".gitignore").write_text("/.oneploom/\n", encoding="utf8")
+        self.old.mkdir()
+        (self.old / "map.json").write_text('{}', encoding="utf8")
+        self.evidence = {"channel": "terminal", "response": "y"}
+        self.local_data = self.base / "사용자 데이터"
+        self.local_data.mkdir()
+        redirect = patch("oneploom.state.setup.local_app_data", return_value=self.local_data)
+        redirect.start()
+        self.addCleanup(redirect.stop)
+
+    def initial(self):
+        # 이 시험이 만든 자료만 첫 clone 상태로 준비한다.
+        self.path.unlink()
+        self.path.parent.rmdir()
+        self.path.parent.parent.rmdir()
+        return connect.prepare_request(self.root, str(self.wiki), initialize_local=True)
+
+    def apply(self, prepared, decision="approved", evidence=None):
+        return connect.apply_request(self.root, prepared.reference(), decision=decision,
+                                     evidence=self.evidence if evidence is None else evidence)

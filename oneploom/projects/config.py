@@ -32,10 +32,14 @@ def _invalid_constant(value):
     raise ValueError("non-JSON number")
 
 
+def parse_json(text):
+    """파일과 표준 입력에 같은 JSON 규칙을 적용한다. 오류 원문은 호출자가 가린다."""
+    return json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+
+
 def read_json(path, reason="invalid_config"):
     try:
-        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_object,
-                          parse_constant=_invalid_constant)
+        return parse_json(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError, RecursionError) as error:
         # 설정 본문이나 오류에 포함된 입력값은 진단에 복사하지 않는다.
         detail = "파일 접근 실패" if isinstance(error, OSError) else "UTF-8 JSON 형식 오류"

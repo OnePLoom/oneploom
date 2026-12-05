@@ -150,7 +150,9 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 
 | 위치 | 책임 |
 | --- | --- |
-| [cli.py](oneploom/cli.py) | 명령 해석과 사용자 입출력 |
+| [cli.py](oneploom/cli.py) | 명령 해석과 대상 선택, 명령별 처리 연결 |
+| [commands/connect.py](oneploom/commands/connect.py) | 대화형/JSON 연결 입력, 계획 표시와 확인 전달 |
+| [projects/connect.py](oneploom/projects/connect.py) | 연결 계획/결정/적용과 최초 인계, 승인된 중단 작업의 재개 조합 |
 | [codex/discovery.py](oneploom/codex/discovery.py), [codex/npm.py](oneploom/codex/npm.py) | 설치된 Codex의 선택과 npm 표준 진입 해석. 실행/설정 저장은 별도 |
 | [projects/layout.py](oneploom/projects/layout.py) | 공유/로컬 이름과 로컬 대상의 종류 및 충돌 검사 |
 | [projects/discovery.py](oneploom/projects/discovery.py) | Git 작업 사본과 설치 위치 발견, 등록 목록 조회 |
@@ -286,6 +288,8 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py
 단위/통합 검사와 실제 Windows 설치/사용 검증을 구분한다. 테스트 수나 커버리지 숫자를 보편적 합격선으로 만들지 않는다. 기능별 정상, 입력 경계, 오류, 중단, 재시도와 기존 사용자 변경 보존을 검토한다.
 
 WIKI에서는 요구사항, 설계, 결정, 검증 결과를 구분하고 같은 규칙의 원본을 한 곳에 둔다. 설명은 한국어로 작성하고 관계를 문장으로 표현한다. 가운뎃점으로 여러 의미를 축약하지 않는다. 파일 이동 시 링크와 입력/출력 경로를 함께 대조한다.
+
+`tests/projects/test_connect.py`와 `tests/commands/test_connect.py`는 같은 Windows 작업 사본에서 최초 준비, 계획 표시, 승인/취소, 실제 저장/재조회와 재개를 검사한다. 입력 종료, 다른 계획/대상, 위치표 변경과 기록된 빈 인계 후보를 포함한다. CLI 자식 프로세스 검사와 가상 터미널 입력 검사를 구분하며, 실제 Codex TUI나 공식 배포물 설치를 대신하지 않는다.
 
 ### Windows CI
 

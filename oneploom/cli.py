@@ -7,6 +7,8 @@ from pathlib import Path, PureWindowsPath
 import sys
 
 from .errors import Problem
+from .commands import connect as connect_command
+from .projects.connect import resume_connection
 from .projects.discovery import read_catalog, resolve_project
 from .projects.loading import load_connection
 from .platforms.windows.paths import catalog_path
@@ -31,6 +33,15 @@ def parse_args(argv):
         target.add_argument("--select", action="store_true", help="등록 목록에서 선택")
         command.add_argument("--preview", action="store_true", help="실행 없이 확인")
         command.add_argument("--json", action="store_true", help="미리보기 결과를 JSON으로 반환")
+    connection = commands.add_parser("connect", help="작업 사본의 WIKI 연결 준비와 적용", allow_abbrev=False)
+    connection.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
+    connection.add_argument("--input", metavar="FILE", help="UTF-8 JSON 파일 또는 표준 입력(-)")
+    mode = connection.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true", help="기록을 만들지 않고 위치 확인")
+    mode.add_argument("--prepare", action="store_true", help="확인할 연결 계획만 저장")
+    mode.add_argument("--apply", action="store_true", help="준비한 계획과 사용자 확인 적용")
+    connection.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
+    connection.set_defaults(select=False)
     projects = commands.add_parser("projects", help="등록된 프로젝트 조회", allow_abbrev=False)
     actions = projects.add_subparsers(dest="action")
     listing = actions.add_parser("list", help="등록 목록 조회", allow_abbrev=False)
@@ -48,13 +59,15 @@ def parse_args(argv):
     if args.command == "projects" and args.action is None:
         projects.print_help()
         return None
-    if args.command in ("start", "resume"):
+    if args.command in ("start", "resume", "connect"):
         if args.project is not None:
             if len(args.project) != 1 or not args.project[0].strip():
                 parser.error("project")
             args.project = args.project[0]
-        if args.json and not args.preview:
+        if args.command != "connect" and args.json and not args.preview:
             parser.error("json requires preview")
+        if args.command == "connect" and args.apply and args.input is None:
+            parser.error("apply requires input")
         if args.command == "resume" and args.session is not None and not args.session.strip():
             parser.error("session")
     return args
@@ -106,18 +119,28 @@ def main(argv=None):
                       "message": "등록된 프로젝트 목록을 조회했습니다. 각 프로젝트의 실행 준비 여부는 별도 확인이 필요합니다.", "projects": values}
         else:
             cwd = Path.cwd()
+            data = connect_command.read_request(args, sys.stdin) if args.command == "connect" else {}
+            input_root = resolve_project(data["project_root"], cwd) if "project_root" in data else None
             if args.project is not None:
                 root = resolve_project(args.project, cwd)
+                if input_root is not None and input_root != root:
+                    raise Problem("project_mismatch", "명령의 프로젝트와 JSON 입력의 프로젝트가 다릅니다.", 3)
+            elif input_root is not None:
+                root = input_root
             elif not args.select:
                 root = resolve_project(None, cwd)
             if root is None:
                 if args.json:
                     raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
                 root = resolve_project(_choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout), cwd)
-            connection = load_connection(root)
-            # 경로를 읽을 수 있어도 Codex의 권한 확인과 실행 준비가 끝난 것은 아니다.
-            raise Problem("runtime_not_implemented", "프로젝트와 WIKI 위치를 확인했습니다. 연결 저장과 Codex의 권한 확인 및 실행은 아직 구현되지 않았습니다.", 5)
-        code = 0
+            if args.command == "connect":
+                result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
+            else:
+                connection = load_connection(root) if args.preview else resume_connection(root)
+                # 연결 저장과 호스트의 권한 확인/실제 실행 완료를 구분한다.
+                raise Problem("runtime_not_implemented", "프로젝트와 WIKI 위치를 확인했습니다. Codex의 권한 확인 및 실행은 아직 구현되지 않았습니다.", 5)
+        if args.command != "connect":
+            code = 0
     except Problem as error:
         code = error.code
         if args is not None:
@@ -125,8 +148,9 @@ def main(argv=None):
         elif argv[:2] == ["projects", "list"]:
             operation = "projects.list"
         else:
-            operation = argv[0] if argv and argv[0] in ("start", "resume") else None
-        result = {"operation": operation, "stage": "catalog" if operation == "projects.list" else "prepare",
+            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect") else None
+        stage = "apply" if operation == "connect" and args is not None and args.apply else "plan" if operation == "connect" else "prepare"
+        result = {"operation": operation, "stage": "catalog" if operation == "projects.list" else stage,
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],
                   "reason": error.reason, "message": str(error)}
         if root is not None:

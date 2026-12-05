@@ -33,10 +33,10 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
         raise Problem("state_transaction_required", "연결 계획은 확인한 DB의 쓰기 트랜잭션 안에서 준비해야 합니다.")
     _check_request(root, wiki_path, task_id, plan_id, verification_id)
 
-    module = _connection_module(root)
+    module = connection_module(root)
     saved = read_settings(db, project_id=module.project_id, root=root)
 
-    values, mapping = _connection_values(root, module, wiki_path, saved.values)
+    values, mapping = connection_values(root, module, wiki_path, saved.values)
     if values == saved.values:
         return None
     if saved.revision == 2**63 - 1:
@@ -94,10 +94,10 @@ def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id,
         if abandoned:
             raise Problem("state_recovery_required", "이전 반영 작업의 비정상 종료가 관측됐습니다. 남은 기록을 확인한 뒤 재개해 주세요.", 3)
         # 실행 소유를 얻은 뒤 현재 설치와 입력을 다시 확인한다.
-        module = _connection_module(root)
+        module = connection_module(root)
         identity = directory_identity(root)
         initial = SavedSettings(0, {})
-        values, mapping = _connection_values(root, module, wiki_path, initial.values)
+        values, mapping = connection_values(root, module, wiki_path, initial.values)
         task = _connection_task(root, module, initial, values, mapping, task_id, plan_id)
 
         def prepare(db):
@@ -136,7 +136,7 @@ def _check_request(root, wiki_path, task_id, plan_id, verification_id):
         raise Problem("invalid_connection_request", "프로젝트 절대 경로와 지원하는 Windows WIKI 경로가 필요합니다.", 2) from error
 
 
-def _connection_module(root):
+def connection_module(root):
     actual_root = resolve_project(str(root), root)
     if actual_root != root:
         raise Problem("project_mismatch", "발견한 프로젝트 루트를 그대로 전달해 주세요. 상위 프로젝트로 대체하지 않습니다.", 3)
@@ -146,7 +146,7 @@ def _connection_module(root):
     return module
 
 
-def _connection_values(root, module, wiki_path, settings):
+def connection_values(root, module, wiki_path, settings):
     # 사용자 상대 입력은 터미널의 CWD가 아닌 확인한 프로젝트 루트에서 해석한다.
     candidate = Path(wiki_path)
     if not candidate.is_absolute():
