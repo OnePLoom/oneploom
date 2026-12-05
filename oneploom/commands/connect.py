@@ -8,6 +8,8 @@ from ..plans.models import PlanDecision
 from ..projects import connect
 from ..projects.config import parse_json
 from ..projects.loading import load_connection
+from ..projects.discovery import find_module
+from ..projects.local_setup import OPERATION as LOCAL_PREPARE, local_target
 from ..projects.planning import connection_module, connection_values
 from ..projects.store import parse_connection_change
 
@@ -68,9 +70,13 @@ def run(root, args, data, stream, output):
         return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. Codex 실행 권한은 시작 단계에서 확인합니다.",
                        wiki_root=str(connected.wiki_root)), 0
 
-    module = connection_module(root)
+    module = find_module(root)
     wiki = data.get("wiki_root")
-    if wiki is None:
+    internal = module.wiki["path"] is not None
+    if internal:
+        target = local_target(root, module, wiki)
+        wiki_root = str(target.wiki_root)
+    elif wiki is None:
         try:
             current = load_connection(root)
         except Problem as error:
@@ -85,10 +91,13 @@ def run(root, args, data, stream, output):
             wiki = str(current.wiki_root)
         if not wiki:
             raise Problem("wiki_path_required", "연결할 WIKI 경로를 wiki_root로 전달해 주세요.", 3)
-    values, _ = connection_values(root, module, wiki, {})
+    if not internal:
+        module = connection_module(root)
+        values, _ = connection_values(root, module, wiki, {})
+        wiki_root = values["wiki_path"]
     if args.preview:
         return _result(root, "plan", "ready", "연결할 위치를 확인했습니다. 계획 저장과 실제 반영은 하지 않았습니다.",
-                       wiki_root=values["wiki_path"]), 0
+                       wiki_root=wiki_root), 0
     initial = data.get("initialize_local", False)
     try:
         plan = connect.prepare_request(root, wiki, initialize_local=initial)
@@ -103,9 +112,14 @@ def run(root, args, data, stream, output):
         current = load_connection(root)
         return _result(root, "connection", "ready", "이미 같은 WIKI를 사용하고 있습니다. 새 계획과 확인을 만들지 않았습니다.",
                        wiki_root=str(current.wiki_root)), 0
-    _, before, after, *_ = parse_connection_change(plan.review.scope_json)
+    if plan.review.operation == LOCAL_PREPARE:
+        previous = wiki_root
+    else:
+        _, before, after, *_ = parse_connection_change(plan.review.scope_json)
+        previous, wiki_root = before.get("wiki_path"), after["wiki_path"]
     result = _result(root, "plan", "ready", "연결 계획을 준비했습니다. 확인 전에는 새 연결을 적용하지 않습니다.",
-                     wiki_root=after["wiki_path"], previous_wiki_root=before.get("wiki_path"), plan_ref=plan.reference(),
+                     wiki_root=wiki_root, previous_wiki_root=previous, plan_ref=plan.reference(),
+                     preparation="local_state" if internal else "external_connection",
                      resume_policy="승인 뒤 중단되면 다음 시작/연결에서 같은 대상과 조건을 다시 확인하고 남은 저장만 이어갑니다.")
     if args.prepare:
         if not args.json:
@@ -114,7 +128,9 @@ def run(root, args, data, stream, output):
     if not interactive:
         return result | {"status": "needs_input", "reason": "connection_confirmation_required",
                          "message": "준비한 plan_ref를 실제 사용자 선택과 함께 connect --apply --input에 전달해 주세요."}, 3
-    print(f"프로젝트: {root}\n기존 WIKI: {before.get('wiki_path') or '없음'}\n새 WIKI: {after['wiki_path']}", file=output)
+    print(f"프로젝트: {root}\n기존 WIKI: {previous or '없음'}\n사용할 WIKI: {wiki_root}", file=output)
+    if internal:
+        print("공유 설정의 내부 WIKI를 그대로 사용하고 이 작업 사본의 로컬 기록만 준비합니다.", file=output)
     print("연결 기록은 이 작업 사본의 로컬 영역에 저장합니다. 기존 문서와 Codex 전역 설정은 변경하지 않습니다.", file=output)
     print(result["resume_policy"], file=output)
     response, agreed = _confirm(stream, output, "이 연결을 적용할까요?")
