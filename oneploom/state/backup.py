@@ -8,7 +8,7 @@ from ..errors import Problem
 from ..platforms.windows.files import ReservedDatabase, reserve_database
 from .content import iter_database_content
 from .database import (SCHEMA_VERSION, _check_identity, _check_request, _check_runtime,
-                       _connect, inspect_database, transaction)
+                       _connect, _validated_transaction, inspect_database)
 
 
 def backup_database(source: Path, destination: Path, *, db_id: str) -> None:
@@ -62,7 +62,8 @@ def _copy_database(original, destination, *, db_id):
         with _connect(destination, write=True) as target:
             original.backup(target, progress=progress, sleep=0)
         # 쓰기 가능한 새 사본을 재연결해 CHECK까지 검사한다. 원본은 읽기 전용이다.
-        with transaction(destination, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as target:
+        # 새 사본의 검사는 일반 운영 쓰기가 아니다. 준비 상태도 원문 그대로 대조한다.
+        with _validated_transaction(destination, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as target:
             _check_copy(original, target)
     except sqlite3.Error as error:
         raise Problem("state_backup_failed", "DB 사본 생성을 확인하지 못했습니다. 원본과 남은 후보를 보존하고 복구 상태를 확인해 주세요.") from error

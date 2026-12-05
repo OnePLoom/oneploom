@@ -84,7 +84,8 @@ class DatabaseContentTests(unittest.TestCase):
             self.add_handoff(db)
             self.assertNotEqual(list(iter_database_content(db)), full_before)
         self.assertEqual(self.fingerprint(), before)
-        with self.tx(write=True) as db:
+        # 직렬화만 검사하도록 합성 인계 행을 직접 바꾼다. 일반 저장은 인계 중 차단된다.
+        with closing(sqlite3.connect(self.source)) as db, db:
             db.execute("UPDATE handoffs SET state='received',receipt_id='receipt-a' WHERE attempt_id='handoff-a'")
         self.assertEqual(self.fingerprint(), before)
 
@@ -99,7 +100,7 @@ class DatabaseContentTests(unittest.TestCase):
             self.add_attempt(db, "handoff-b", 2)
             self.add_handoff(db, "handoff-b")
         before = self.fingerprint()
-        with self.tx(write=True) as db:
+        with closing(sqlite3.connect(self.source)) as db, db:
             db.execute("UPDATE handoffs SET state='received',receipt_id='receipt-b' WHERE attempt_id='handoff-b'")
         self.assertNotEqual(self.fingerprint(), before)
 

@@ -9,6 +9,8 @@ import sqlite3
 import tempfile
 import unittest
 
+from tests.state.fixtures import empty_handoffs
+
 from oneploom.errors import Problem
 from oneploom.platforms.windows.files import directory_identity
 from oneploom.projects.config import Module
@@ -36,6 +38,7 @@ class ConnectionStoreTests(unittest.TestCase):
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("CREATE TABLE metadata(singleton INTEGER PRIMARY KEY, db_id TEXT, schema_version INTEGER)")
             db.execute("INSERT INTO metadata VALUES(1, 'connection-test', 1)")
+            empty_handoffs(db)
             db.execute(self.schema)
 
     def row(self, **changes):

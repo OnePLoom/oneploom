@@ -1,7 +1,9 @@
 """실제 Windows DB 사본 두 개에서 인계 기록의 위치/순서/내용을 대조한다."""
 
+from contextlib import closing
 from dataclasses import replace
 import os
+import sqlite3
 from pathlib import Path
 import unittest
 
@@ -28,6 +30,10 @@ class HandoffRecordTests(unittest.TestCase):
     def target_tx(self, *, write=False):
         return transaction(self.target_path, db_id="db-a", schema_version=SCHEMA_VERSION, write=write)
 
+    def record_tx(self, *, target=False):
+        return records.handoff_transaction(self.target_path if target else self.db_path,
+                                           db_id="db-a", handoff_id="handoff-a")
+
     def prepare(self, *, include_backup=False):
         (self.state / "active.md").write_text("진행 중 기록\n", encoding="utf8")
         if include_backup:
@@ -51,16 +57,16 @@ class HandoffRecordTests(unittest.TestCase):
         self.copied = tuple(handoff.observe_handoff_file(self.target_root, item.path) for item in self.inventory.files)
 
     def receive(self, *, receipt="receipt-a", copied=None):
-        with self.target_tx(write=True) as db:
+        with self.record_tx(target=True) as db:
             return records.receive_handoff(db, self.prepared, location=self.target,
                                            files=self.copied if copied is None else copied, receipt_id=receipt)
 
     def release(self, received):
-        with self.tx(write=True) as db:
+        with self.record_tx() as db:
             return records.release_handoff(db, received, location=self.source)
 
     def activate(self, released):
-        with self.target_tx(write=True) as db:
+        with self.record_tx(target=True) as db:
             return records.activate_handoff(db, released, location=self.target)
 
     def test_full_record_sequence_preserves_source_and_activates_only_target(self):
@@ -81,7 +87,7 @@ class HandoffRecordTests(unittest.TestCase):
 
     def test_duplicate_preparation_preserves_the_original(self):
         self.prepare()
-        with self.tx(write=True) as db:
+        with self.record_tx() as db:
             before = db.total_changes
             actual = records.prepare_handoff_record(db, handoff_id="handoff-a", source=self.source,
                                                     target=self.target, inventory=self.inventory)
@@ -101,21 +107,21 @@ class HandoffRecordTests(unittest.TestCase):
 
     def test_source_connection_cannot_register_target_receipt_even_with_target_observation(self):
         self.prepare()
-        with self.assertRaises(Problem) as caught, self.tx(write=True) as db:
+        with self.assertRaises(Problem) as caught, self.record_tx() as db:
             records.receive_handoff(db, self.prepared, location=self.target, files=self.copied, receipt_id="receipt-a")
         self.assertEqual(caught.exception.reason, "handoff_wrong_database")
 
     def test_target_connection_cannot_release_source(self):
         self.prepare()
         received = self.receive()
-        with self.assertRaises(Problem) as caught, self.target_tx(write=True) as db:
+        with self.assertRaises(Problem) as caught, self.record_tx(target=True) as db:
             records.release_handoff(db, received, location=self.source)
         self.assertEqual(caught.exception.reason, "handoff_wrong_database")
 
     def test_changed_location_identity_is_not_accepted(self):
         self.prepare()
         for location in (replace(self.target, root_identity="other"), replace(self.target, database_identity="other")):
-            with self.subTest(location=location), self.assertRaises(Problem) as caught, self.target_tx(write=True) as db:
+            with self.subTest(location=location), self.assertRaises(Problem) as caught, self.record_tx(target=True) as db:
                 records.receive_handoff(db, self.prepared, location=location, files=self.copied, receipt_id="receipt-a")
             self.assertEqual(caught.exception.reason, "handoff_location_changed")
 
@@ -157,7 +163,7 @@ class HandoffRecordTests(unittest.TestCase):
 
     def test_changed_database_after_copy_is_not_received(self):
         self.prepare()
-        with self.target_tx(write=True) as db:
+        with closing(sqlite3.connect(self.target_path, autocommit=True)) as db:
             # 외부 작성자의 잘못된 쓰기를 주입한다. 정상 인계 흐름은 이 쓰기를 하면 안 된다.
             db.execute("INSERT INTO plans(id,task_id,kind,reason,context_json,details_json,created_at) "
                        "VALUES('unexpected','task-a','maintenance','fixture','{}','{}','now')")
@@ -168,7 +174,7 @@ class HandoffRecordTests(unittest.TestCase):
     def test_activation_failure_rolls_back_attempt_and_handoff_together(self):
         self.prepare()
         released = self.release(self.receive())
-        with self.assertRaises(KeyboardInterrupt), self.target_tx(write=True) as db:
+        with self.assertRaises(KeyboardInterrupt), self.record_tx(target=True) as db:
             records.activate_handoff(db, released, location=self.target)
             raise KeyboardInterrupt
         with self.target_tx() as db:
@@ -236,14 +242,14 @@ class HandoffRecordTests(unittest.TestCase):
         cases += [replace(self.inventory, files=(item, replace(item, path="ACTIVE.md"))),
                   replace(self.inventory, directories=("active.md",))]
         for candidate in cases:
-            with self.subTest(candidate=candidate), self.assertRaises(Problem) as caught, self.tx(write=True) as db:
+            with self.subTest(candidate=candidate), self.assertRaises(Problem) as caught, self.record_tx() as db:
                 records.prepare_handoff_record(db, handoff_id="handoff-a", source=self.source,
                                                target=self.target, inventory=candidate)
             self.assertEqual(caught.exception.reason, "invalid_handoff_payload")
 
     def test_malformed_source_confirmation_is_not_accepted_on_read(self):
         self.prepare()
-        with self.tx(write=True) as db:
+        with closing(sqlite3.connect(self.db_path, autocommit=True)) as db:
             # SQL은 필드/순서를 검사하지만 JSON의 의미까지 검증하지 않는다.
             db.execute("UPDATE handoffs SET state='released',receipt_id='receipt-a',source_confirmation_json='{}'")
         with self.assertRaises(Problem) as caught, self.tx() as db:
@@ -256,7 +262,7 @@ class HandoffRecordTests(unittest.TestCase):
             with self.assertRaises(Problem) as caught:
                 action()
             self.assertEqual(caught.exception.reason, "invalid_handoff_record")
-        with self.assertRaises(Problem) as caught, self.target_tx(write=True) as db:
+        with self.assertRaises(Problem) as caught, self.record_tx(target=True) as db:
             records.receive_handoff(db, None, location=self.target, files=self.copied, receipt_id="receipt-a")
         self.assertEqual(caught.exception.reason, "invalid_handoff_record")
 

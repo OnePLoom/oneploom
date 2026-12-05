@@ -4,9 +4,9 @@
 실제 SQLite 연결 위치, 내용 지문을 대조하며 임의의 파일/프로세스를 조작하지 않는다.
 """
 
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from enum import StrEnum, unique
 import hashlib
 import json
 from pathlib import PureWindowsPath
@@ -15,24 +15,10 @@ import re
 from ..errors import Problem
 from ..plans.validation import is_identifier, json_object
 from ..platforms.windows.paths import windows_path
-from .database import SCHEMA_VERSION
+from .database import SCHEMA_VERSION, _validated_transaction
+from .access import HandoffPhase, HandoffLocation, connection_location, same_location, validate_location
 from .handoff import HandoffFileObservation, database_fingerprint
 from .inventory import HandoffInventory
-
-
-@unique
-class HandoffPhase(StrEnum):
-    PREPARED = "prepared"
-    RECEIVED = "received"
-    RELEASED = "released"
-    ACTIVE = "active"
-
-
-@dataclass(frozen=True)
-class HandoffLocation:
-    path: str
-    root_identity: str
-    database_identity: str
 
 
 @dataclass(frozen=True)
@@ -48,25 +34,12 @@ class HandoffRecord:
     activated_at: str | None
 
 
-def _location(value):
-    if not isinstance(value, HandoffLocation) or not all(
-            is_identifier(item) for item in (value.path, value.root_identity, value.database_identity)):
-        raise Problem("invalid_handoff_location", "실제 확인한 DB 위치와 폴더/파일 식별이 필요합니다.", 2)
-    try:
-        path = windows_path(value.path, absolute=True)
-        if path.name != "state.db" or any(part in (".", "..") for part in value.path.replace("\\", "/").split("/")):
-            raise ValueError("state.db required")
-    except ValueError as error:
-        raise Problem("invalid_handoff_location", "인계 위치에는 검증한 상태 폴더의 state.db 절대 경로가 필요합니다.", 2) from error
-    return value
-
-
 def _at_location(db, expected, observed):
     if not db.in_transaction:
         raise Problem("state_transaction_required", "인계 기록은 같은 DB 트랜잭션에서 처리해야 합니다.", 3)
-    _location(expected)
-    _location(observed)
-    if expected != observed:
+    validate_location(expected)
+    validate_location(observed)
+    if not same_location(expected, observed):
         raise Problem("handoff_location_changed", "현재 확인한 폴더/DB 식별이 인계 준비와 다릅니다.", 3)
     rows = [path for _, name, path in db.execute("PRAGMA database_list") if name == "main"]
     if len(rows) != 1 or PureWindowsPath(rows[0]) != PureWindowsPath(expected.path):
@@ -143,7 +116,7 @@ def _payload(db, record):
             if any(parts[:length] not in directories for length in range(1, len(parts))):
                 raise ValueError("parent directory missing")
         return value
-    except (ValueError, TypeError, KeyError, AttributeError) as error:
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
         raise Problem("invalid_handoff_payload", "확정한 인계 파일 목록과 DB 내용 기준을 읽지 못했습니다.", 3) from error
 
 
@@ -155,8 +128,8 @@ def read_handoff_record(db, attempt_id):
     if row is None:
         raise Problem("handoff_not_prepared", "확정한 인계 준비가 없습니다.", 3)
     try:
-        source = _location(HandoffLocation(**json.loads(row[1])))
-        target = _location(HandoffLocation(**json.loads(row[2])))
+        source = validate_location(HandoffLocation(**json.loads(row[1])))
+        target = validate_location(HandoffLocation(**json.loads(row[2])))
         if (row[1] != json_object(asdict(source)) or row[2] != json_object(asdict(target))
                 or PureWindowsPath(source.path) == PureWindowsPath(target.path)
                 or source.root_identity == target.root_identity
@@ -180,7 +153,7 @@ def read_handoff_record(db, attempt_id):
                 raise ValueError("activation time required")
         elif record.activated_at is not None:
             raise ValueError("time before activation")
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, RecursionError) as error:
         raise Problem("invalid_handoff_record", "인계의 위치/단계 기록을 확인하지 못했습니다.", 3) from error
     _payload(db, record)
     attempt = db.execute("SELECT kind,state,cancel_requested_at,unresolved_reason FROM attempts WHERE id=?", (attempt_id,)).fetchone()
@@ -190,10 +163,34 @@ def read_handoff_record(db, attempt_id):
     return record
 
 
+@contextmanager
+def handoff_transaction(path, *, db_id, handoff_id):
+    """인계 기록만 전환하는 저장 진입. 일반 기능은 database.transaction을 사용한다.
+
+    준비 전에는 같은 인계 시도가 필요하다. 준비 뒤에는 기록에 맞는 실제 원본 또는
+    대상에서만 연다. 파일 복사/사용자 대기를 넣지 않으며 호출자는 해당 기록 API만 사용한다.
+    """
+    with _validated_transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as db:
+        rows = db.execute("SELECT attempt_id FROM handoffs").fetchall()
+        if rows:
+            if rows != [(handoff_id,)]:
+                raise Problem("handoff_record_conflict", "같은 최초 인계의 기록만 이어갈 수 있습니다.", 3)
+            record = read_handoff_record(db, handoff_id)
+            actual = connection_location(db)
+            allowed = ((record.source, record.target) if record.phase is HandoffPhase.PREPARED else
+                       (record.source,) if record.phase is HandoffPhase.RELEASED else (record.target,))
+            if not any(same_location(location, actual) for location in allowed):
+                raise Problem("handoff_location_changed", "현재 인계 단계의 실제 위치가 아닙니다.", 3)
+        elif db.execute("SELECT kind,state,cancel_requested_at,unresolved_reason FROM attempts WHERE id=?",
+                        (handoff_id,)).fetchone() != ("handoff", "prepared", None, None):
+            raise Problem("handoff_not_prepared", "진행할 최초 인계 시도를 먼저 준비해야 합니다.", 3)
+        yield db
+
+
 def prepare_handoff_record(db, *, handoff_id, source, target, inventory):
     """실제 원본에서 내용과 새 대상 식별을 확정한다. 이후 일반 쓰기는 중단해야 한다."""
     _at_location(db, source, source)
-    _location(target)
+    validate_location(target)
     if (PureWindowsPath(source.path) == PureWindowsPath(target.path)
             or source.root_identity == target.root_identity or source.database_identity == target.database_identity):
         raise Problem("handoff_location_conflict", "인계 원본과 새 대상은 다른 실제 폴더/파일이어야 합니다.", 3)

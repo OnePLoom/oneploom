@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.state.fixtures import empty_handoffs
+
 from oneploom.plans.models import DecisionRequest
 from oneploom.plans.store import save_decisions
 from oneploom.errors import Problem
@@ -35,6 +37,7 @@ class PlanDecisionTests(unittest.TestCase):
                 INSERT INTO tasks VALUES('task-a', 'plan-a'), ('task-b', 'plan-b');
                 INSERT INTO plans VALUES('plan-a', 'task-a', 'change'), ('plan-b', 'task-b', 'change');
             """)
+            empty_handoffs(db)
             db.executescript(self.schema)
         self.first = DecisionRequest("decision-a", "task-a", "plan-a")
         self.second = DecisionRequest("decision-b", "task-b", "plan-b")

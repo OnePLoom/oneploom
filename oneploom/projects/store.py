@@ -9,6 +9,7 @@ from ..errors import Problem
 from ..plans.models import ChangeAction, ChangeTarget, Requirement
 from ..platforms.windows.files import directory_identity
 from ..platforms.windows.paths import windows_path
+from ..state.access import check_operating_state
 
 
 @dataclass
@@ -26,6 +27,7 @@ def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
     if (not isinstance(project_id, str) or not project_id.strip()
             or any(ord(c) < 32 for c in project_id) or not isinstance(root, Path)):
         raise Problem("invalid_state_request", "조회할 프로젝트 식별자와 경로를 확인해 주세요.", 2)
+    check_operating_state(db)
     rows = db.execute(
         "SELECT singleton, project_id, project_root, revision, wiki_path, codex_path, "
         "launch_args, launch_context, project_identity FROM current_connection"
