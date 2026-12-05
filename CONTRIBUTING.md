@@ -171,6 +171,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/backup.py](oneploom/state/backup.py) | 보호한 원본의 새 DB 사본 생성과 전체 구조/기록 대조 |
 | [state/content.py](oneploom/state/content.py) | 스키마/행/자료형의 공통 순회 |
 | [state/handoff.py](oneploom/state/handoff.py) | 준비된 인계의 DB 지문/참조 조회, 실제 파일 관측과 등록 내용 대조. 수신/활성화는 후속 |
+| [state/inventory.py](oneploom/state/inventory.py) | 등록/백업 관측과 실제 폴더의 대조, active와 미등록 자료 확인. 최종 복사 허가는 별도 |
 | [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |
 | [state/setup.py](oneploom/state/setup.py) | 프로젝트 위치별 최초 보존 폴더의 확보와 기존 후보 발견 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
