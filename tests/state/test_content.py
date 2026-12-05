@@ -86,7 +86,7 @@ class DatabaseContentTests(unittest.TestCase):
         self.assertEqual(self.fingerprint(), before)
         # 직렬화만 검사하도록 합성 인계 행을 직접 바꾼다. 일반 저장은 인계 중 차단된다.
         with closing(sqlite3.connect(self.source)) as db, db:
-            db.execute("UPDATE handoffs SET state='received',receipt_id='receipt-a' WHERE attempt_id='handoff-a'")
+            db.execute("UPDATE handoffs SET state='received',receipt_id='receipt-a',receipt_json='{}' WHERE attempt_id='handoff-a'")
         self.assertEqual(self.fingerprint(), before)
 
     def test_current_attempt_is_still_part_of_fingerprint(self):
@@ -101,7 +101,7 @@ class DatabaseContentTests(unittest.TestCase):
             self.add_handoff(db, "handoff-b")
         before = self.fingerprint()
         with closing(sqlite3.connect(self.source)) as db, db:
-            db.execute("UPDATE handoffs SET state='received',receipt_id='receipt-b' WHERE attempt_id='handoff-b'")
+            db.execute("UPDATE handoffs SET state='received',receipt_id='receipt-b',receipt_json='{}' WHERE attempt_id='handoff-b'")
         self.assertNotEqual(self.fingerprint(), before)
 
     def test_metadata_and_non_handoff_records_are_part_of_fingerprint(self):

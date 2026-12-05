@@ -6,5 +6,5 @@
 
 
 def empty_handoffs(db):
-    db.execute("CREATE TABLE handoffs(attempt_id, state, target_json, payload_sha256, "
-               "receipt_id, source_confirmation_json, activated_at)")
+    db.execute("CREATE TABLE handoffs(attempt_id, state, target_json, payload_json, payload_sha256, "
+               "receipt_id, receipt_json, source_confirmation_json, activated_at)")
