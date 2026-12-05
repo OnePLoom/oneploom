@@ -170,7 +170,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
 | [state/backup.py](oneploom/state/backup.py) | 보호한 원본의 새 DB 사본 생성과 전체 구조/기록 대조 |
 | [state/content.py](oneploom/state/content.py) | 스키마/행/자료형의 공통 순회 |
-| [state/handoff.py](oneploom/state/handoff.py) | 준비된 인계의 DB 내용 지문. 수신/활성화는 후속 |
+| [state/handoff.py](oneploom/state/handoff.py) | 준비된 인계의 DB 내용 지문과 파일 참조/관리 근거 조회. 수신/활성화는 후속 |
 | [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |
 | [state/setup.py](oneploom/state/setup.py) | 프로젝트 위치별 최초 보존 폴더의 확보와 기존 후보 발견 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
@@ -187,11 +187,15 @@ DB 사본은 `state.backup.backup_database`로 새 대상에만 만든다. 인�
 
 DB 내용은 `state.content.iter_database_content`가 열린 트랜잭션에서 순회한다. 사본은 이 결과를 행별로 직접 비교하고, `state.handoff.database_fingerprint`는 준비된 인계 행 하나를 제외한 결과로 지문을 계산한다. 현재 시도와 다른 이력은 제외하지 않는다. 공통 순회와 사본은 상위 계획 패키지를 불러오지 않으며 인계 조합만 계획의 식별자 검사를 사용한다. 정렬에 사용하는 Python 함수는 해당 내부 연결에만 잠시 등록하며 DB 파일에 저장하지 않는다. 순회를 도중에 끝내는 소비자는 `contextlib.closing`으로 닫아 조회와 임시 함수를 해제한다. 파일 목록, 위치/소유 검사와 쓰기 동결은 이 순회의 책임이 아니다.
 
+`state.handoff.read_handoff_references`는 같은 열린 트랜잭션에서 지문과 등록 자료, 백업, 과거 파일 관측과 정리 근거를 읽는다. 반환한 `HandoffReferences`는 연결이 닫힌 뒤에도 원래 값을 보존하며 조회한 목록/행을 수정할 수 없다. 재사용 금지 자료와 해제된 보호도 그대로 반환한다. 실제 경로 검사, 원문 읽기와 최종 파일 목록 작성은 소비자가 맡고, 기록 저장 전에는 같은 인계와 지문을 다시 확인해야 한다. 이 내부 조회는 평소 시작 명령에 추가하지 않는다.
+
 `state.setup`은 실제 사용자 데이터 위치와 Windows 폴더 보호를 조합한다. 프로젝트 업무나 DB 내용을 읽지 않으며 폴더 발견 결과를 재사용 승인으로 바꾸지 않는다. 호출자는 새 설치 허가와 DB의 대상/내용/인계를 확인하고, 보호된 새 폴더 안에서 기존 초기 준비를 조합한다. 정상 운영 DB 조회는 외부 최초 보존 공간을 의존하지 않는다.
 
 `projects.recovery`는 기존 발견, DB 읽기와 계획 검사를 조합한다. 현재 DB 위치의 확인은 `loading.find_state_database`, 연결 계획의 해석은 `store.parse_connection_change`를 재사용한다. 후자는 적용 함수와 같은 계약을 사용하며 state에 프로젝트 복구 코드를 넣지 않는다. 반환한 계획은 조회 시점의 결과이므로 실제 반영에서는 실행 소유와 현재 입력, 승인 범위를 다시 확인해야 한다.
 
 ## 검사와 문서
+
+`tests/state/test_handoff_references.py`는 실제 Windows 파일 DB에서 등록 자료와 백업/정리 이력의 누락 방지, 같은 조회 시점의 지문, 과거 관측과 실제 파일 내용의 구별을 확인한다. 정리 예약과 삭제 관측, 중복 경로, 다른 연결의 미확정 변경, 기본 조회 설정, 오류/중단과 반환값 보존도 검사한다. 참조 조회 성공을 실제 파일의 존재나 복사 허가로 해석하지 않는다.
 
 `tests/state/test_reserved_backup.py`는 새 대상 확보 후 원본에 준비 기록을 저장하고 그 기록까지 사본으로 이어지는 순서를 확인한다. 경로만 전달/보호 종료/반복 사용/다른 내용/원본 오류와 실제 자식 프로세스의 확보 직후, 준비 저장 뒤, 복사 뒤 종료를 검사한다. `tests/platforms/windows/test_database_creation.py`는 확보 대상의 수명, 사용 전과 종료 전 식별 대조, 늦은 하드 링크와 생성 시각 변경도 확인한다. 전체 인계 단계와 사용자 명령은 별도 검증 대상이다.
 
