@@ -4,11 +4,11 @@
 
 ## 현재 상태
 
-프로젝트 발견과 설정 조회, 외부 WIKI 연결의 준비/확인/저장 및 중단 재개를 제공하는 개발 작업본이다. 공식 설치기, 사용자 명령 등록, 배포 패키지와 Codex 실행 연결은 아직 제공하지 않는다.
+프로젝트 발견과 설정 조회, 외부 WIKI 연결의 준비/확인/저장 및 중단 재개, 현재 Codex로 시작하는 실행 인계를 제공하는 개발 작업본이다. 공식 설치기, 사용자 명령 등록과 배포 패키지는 아직 제공하지 않는다.
 
 `connect`는 기존 연결 변경과 명시적으로 허용한 새 작업 사본의 첫 준비를 처리한다. 변경할 경로를 확인받고, 같은 DB에 승인과 적용 기록을 남긴다. 최초 외부 보존 기록은 프로젝트의 `.oneploom/state/state.db`로 인계하며 원본을 보존한다. 이미 적용된 요청은 이후 변경을 덮지 않는다. 미리보기는 기록을 만들지 않고, 취소와 입력 종료는 기존 연결을 유지한다.
 
-연결 저장과 Codex의 실행 준비는 구분한다. 내부 WIKI는 기존 상태의 조회를 지원하며, `connect`의 경로 변경은 외부 WIKI가 대상이다. 내부/외부 전환, 내부 WIKI의 새 로컬 준비, 호스트 권한 확인과 실제 대화 실행은 후속이다. DB 오류나 유실을 새 설치로 추정해 초기화하지 않는다.
+연결 저장과 Codex의 실행 준비는 구분한다. 내부 WIKI는 기존 상태의 조회를 지원하며, `connect`의 경로 변경은 외부 WIKI가 대상이다. 내부/외부 전환, 내부 WIKI의 새 로컬 준비, 저장한 권한 선택의 재사용과 실제 대화 이후 사용 검증은 후속이다. DB 오류나 유실을 새 설치로 추정해 초기화하지 않는다.
 
 상태 저장의 기반에는 짧은 SQLite 트랜잭션, 계획과 확인 범위 대조, 백업 진단/복구, 기록된 DB와 일반 파일의 최초 인계가 있다. 일반 사용자 파일과 OnepLoom 내부 상태의 보존 책임은 구분하며, 기존 파일 교체의 모든 보안 속성이나 제품 전체 설치/복구를 완료한 것은 아니다. 세부 계약과 검증 한계는 [개발 WIKI의 저장 설계](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/workflow/storage.md)와 검사 기록을 따른다.
 
@@ -33,7 +33,17 @@ py -3 -B -m oneploom.cli connect --project "C:\Projects\sample"
 
 WIKI 경로와 변경 내용을 확인한다. 로컬 DB가 없으면 새 작업 사본인지 확인한 뒤에만 준비한다. 이전 기록이 유실된 경우에는 새로 준비하지 말고 기존 기록을 보존해 복구 상태를 확인한다. AI/자동화에서는 `--input FILE|- --prepare --json`의 `plan_ref`를 실제 사용자 응답과 함께 `--apply --input FILE|- --json`으로 전달한다. 입력 형식과 예시는 [연결 준비의 입력과 확인 전달](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/entry.md#연결-준비의-입력과-확인-전달)을 따른다.
 
-`start`와 `resume`은 승인된 미완료 연결을 확인한 뒤 내부/외부 WIKI의 위치를 조회한다. `--preview`는 재개/저장 없이 조회한다. 현재는 이후 Codex 실행이 미구현이므로 `runtime_not_implemented`와 종료 코드 5를 반환한다. 연결 저장 성공을 실제 WIKI 수정이나 Codex 실행 성공으로 표시하지 않는다. 이번 소스를 사용자 프로젝트에 복사하는 설치 방법은 아직 제공하지 않는다.
+`start`와 `resume`은 승인된 미완료 연결을 확인한 뒤 내부/외부 WIKI의 위치를 조회한다. `--preview`는 재개/저장 없이 조회한다. 현재 설치된 Codex에 프로젝트와 외부 WIKI를 전달하며, 모델과 설정의 기본값을 상속한다. `resume`의 ID/이름이 없으면 Codex의 해당 프로젝트 선택 화면을 사용하고, 명시했으면 대화 위치를 먼저 확인한다. 준비 결과를 실제 WIKI 접근 성공으로 표시하지 않는다. 이번 소스를 사용자 프로젝트에 복사하는 설치 방법은 아직 제공하지 않는다.
+
+```powershell
+py -3 -B -m oneploom.cli start --project "C:\Projects\sample" --preview --json
+py -3 -B -m oneploom.cli start --project "C:\Projects\sample"
+py -3 -B -m oneploom.cli resume --project "C:\Projects\sample"
+```
+
+Codex 옵션은 `--` 뒤에 전달한다. 예를 들어 이번 실행에서 Workspace 권한을 선택하려면 `start --project "C:\Projects\sample" -- --sandbox workspace-write`를 사용한다. Windows의 Codex 샌드박스 준비도 필요하며 OnepLoom이 계정이나 전역 설정을 자동 변경하지 않는다. 이미 준비된 권한은 상속하고, 부족한 권한을 더 넓은 모드로 자동 재시도하지 않는다. 다른 공식 설치를 선택하려면 `--codex "C:\Programs\Codex\codex.exe"`를 사용한다.
+
+서로 다른 작업 경로/권한 선택, 다른 프로젝트의 대화와 확인되지 않은 옵션은 실행 전에 안내한다. 명시한 설정 프로필을 유지한 대화 조회가 현재 Codex에서 지원되지 않으면 같은 프로필로 ID 없는 `resume`의 선택 화면을 사용할 수 있다. 저장된 과거 권한 선택의 유효성 검사는 아직 후속이며, 이번 실행의 명시적인 권한 옵션으로만 인계하고 저장 값은 바꾸지 않는다. 인증 화면이나 프로세스 종료 검증을 인증 이후 대화/파일 편집 성공으로 계산하지 않는다.
 
 구현 검사는 [CONTRIBUTING.md의 검사와 문서](CONTRIBUTING.md#검사와-문서)를 따른다.
 

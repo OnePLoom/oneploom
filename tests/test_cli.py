@@ -16,6 +16,12 @@ class Terminal(io.StringIO):
 
 
 class ParsingTests(unittest.TestCase):
+    def test_codex_selection_cannot_be_silently_overridden(self):
+        for argv in (["start", "--codex", ""], ["start", "--codex", "C:/a/codex.exe", "--codex", "C:/b/codex.exe"]):
+            with self.assertRaises(Problem):
+                parse_args(argv)
+        self.assertEqual(parse_args(["start", "--codex", "C:/a/codex.exe"]).codex, "C:/a/codex.exe")
+
     def test_default_start_and_explicit_start_agree(self):
         self.assertEqual(vars(parse_args([])), vars(parse_args(["start"])))
 
@@ -125,13 +131,19 @@ class RoutingTests(unittest.TestCase):
 
     def test_current_project_does_not_depend_on_catalog(self):
         root = Path.cwd()
-        with patch("oneploom.cli.resolve_project", return_value=root), patch("oneploom.cli.load_connection", return_value=None) as connection, patch("oneploom.cli.catalog_path") as catalog, contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(main(["start", "--preview", "--json"]), 5)
+        from types import SimpleNamespace
+        linked = SimpleNamespace(wiki_root=root / "wiki")
+        launch = SimpleNamespace(installation=SimpleNamespace(entry_path=root / "codex.exe"), session=None,
+                                 permission_status="inherited_unverified")
+        with patch("oneploom.cli.resolve_project", return_value=root), patch("oneploom.cli.load_connection", return_value=linked) as connection, patch("oneploom.cli.catalog_path") as catalog, patch("oneploom.cli.prepare_launch", return_value=launch), patch("oneploom.cli.run_launch") as run, contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["start", "--preview", "--json"]), 0)
         catalog.assert_not_called()
         connection.assert_called_once_with(root)
+        run.assert_not_called()
         result = json.loads(output.getvalue())
-        self.assertEqual(result["reason"], "runtime_not_implemented")
-        self.assertEqual(result["status"], "unsupported")
+        self.assertEqual(result["stage"], "prepare")
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["permissions"], "inherited_unverified")
 
     def test_interrupted_connection_reports_cancelled(self):
         with patch("oneploom.cli.resolve_project", return_value=Path.cwd()), patch("oneploom.cli.load_connection", side_effect=KeyboardInterrupt), contextlib.redirect_stdout(io.StringIO()) as output:

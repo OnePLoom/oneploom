@@ -1,4 +1,4 @@
-"""개발 작업본 진입: python -m oneploom.cli. 아직 설치/호스트 실행은 제공하지 않는다."""
+"""개발 작업본 진입: python -m oneploom.cli. 설치/기기 명령 등록은 별도다."""
 
 import argparse
 import json
@@ -8,6 +8,7 @@ import sys
 
 from .errors import Problem
 from .commands import connect as connect_command
+from .codex.runtime import prepare_launch, run_launch
 from .projects.connect import resume_connection
 from .projects.discovery import read_catalog, resolve_project
 from .projects.loading import load_connection
@@ -21,7 +22,7 @@ class Parser(argparse.ArgumentParser):
 
 
 def parse_args(argv):
-    parser = Parser(prog="oneploom", description="프로젝트의 OnepLoom과 WIKI 위치를 확인합니다. 현재는 실행 전 확인 기능의 개발 작업본입니다.", allow_abbrev=False)
+    parser = Parser(prog="oneploom", description="프로젝트의 WIKI를 연결하고 현재 Codex로 시작합니다.", allow_abbrev=False)
     parser.add_argument("--version", action="version", version="OnepLoom 개발 작업본 (릴리스 전)")
     commands = parser.add_subparsers(dest="command")
     for name in ("start", "resume"):
@@ -33,6 +34,7 @@ def parse_args(argv):
         target.add_argument("--select", action="store_true", help="등록 목록에서 선택")
         command.add_argument("--preview", action="store_true", help="실행 없이 확인")
         command.add_argument("--json", action="store_true", help="미리보기 결과를 JSON으로 반환")
+        command.add_argument("--codex", action="append", metavar="PATH", help="이번에 사용할 공식 Codex 실행 파일의 절대 경로")
     connection = commands.add_parser("connect", help="작업 사본의 WIKI 연결 준비와 적용", allow_abbrev=False)
     connection.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
     connection.add_argument("--input", metavar="FILE", help="UTF-8 JSON 파일 또는 표준 입력(-)")
@@ -66,6 +68,10 @@ def parse_args(argv):
             args.project = args.project[0]
         if args.command != "connect" and args.json and not args.preview:
             parser.error("json requires preview")
+        if args.command in ("start", "resume") and args.codex is not None:
+            if len(args.codex) != 1 or not args.codex[0].strip():
+                parser.error("codex")
+            args.codex = args.codex[0]
         if args.command == "connect" and args.apply and args.input is None:
             parser.error("apply requires input")
         if args.command == "resume" and args.session is not None and not args.session.strip():
@@ -137,8 +143,21 @@ def main(argv=None):
                 result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
             else:
                 connection = load_connection(root) if args.preview else resume_connection(root)
-                # 연결 저장과 호스트의 권한 확인/실제 실행 완료를 구분한다.
-                raise Problem("runtime_not_implemented", "프로젝트와 WIKI 위치를 확인했습니다. Codex의 권한 확인 및 실행은 아직 구현되지 않았습니다.", 5)
+                launch = prepare_launch(root, connection, operation=args.command,
+                                        session=getattr(args, "session", None), arguments=args.forwarded,
+                                        cwd=cwd, codex_path=args.codex)
+                if not args.preview:
+                    if not sys.stdin.isatty() or not sys.stdout.isatty():
+                        raise Problem("terminal_required", "Codex 대화를 열려면 대화형 터미널에서 실행해 주세요. 확인만 하려면 --preview를 사용하세요.", 3)
+                    print(f"프로젝트: {root}\nWIKI: {connection.wiki_root}\nCodex: {launch.installation.entry_path}", flush=True)
+                    print("현재 Codex 설정과 이번 옵션을 인계합니다. 실제 접근 권한은 Codex에서 적용됩니다.", flush=True)
+                    return run_launch(launch)
+                # 인자에는 사용자가 준 비밀값이 있을 수 있어 결과에 원문을 복제하지 않는다.
+                result = {"operation": args.command, "stage": "prepare", "status": "ready",
+                          "message": "Codex에 인계할 대상과 인자를 확인했습니다. 실제 실행과 WIKI 접근은 아직 하지 않았습니다.",
+                          "project_root": str(root), "wiki_root": str(connection.wiki_root),
+                          "codex_path": str(launch.installation.entry_path), "session": launch.session,
+                          "permissions": launch.permission_status}
         if args.command != "connect":
             code = 0
     except Problem as error:
