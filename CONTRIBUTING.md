@@ -160,7 +160,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [projects/connection.py](oneploom/projects/connection.py) | 실제 WIKI 경계/읽기 확인과 위치표의 파일 식별/본문 해시 대조 |
 | [errors.py](oneploom/errors.py) | 설명과 종료 상태로 전달할 공통 `Problem` 오류 |
 | [platforms/windows/paths.py](oneploom/platforms/windows/paths.py) | Windows 경로 형식, 로컬 드라이브와 사용자 데이터 위치 확인 |
-| [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일/폴더 보호와 생성, 파일 이름 변경과 실제 객체 식별 조회 |
+| [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일/폴더 보호와 생성, 검증한 본문의 새 후보 복사, 이름 변경과 실제 객체 식별 조회 |
 | [platforms/windows/ownership.py](oneploom/platforms/windows/ownership.py) | 실제 폴더 식별에 따른 실행 소유 획득/반환과 경합/종료 구별 |
 | [platforms/windows/constants.py](oneploom/platforms/windows/constants.py) | 경로/파일/실행 소유 API에서 사용하는 표준 라이브러리에 없는 Windows SDK 정의 |
 | [plans/models.py](oneploom/plans/models.py) | 작업, 계획, 확인 입력 자료형과 의미별 고정 값 |

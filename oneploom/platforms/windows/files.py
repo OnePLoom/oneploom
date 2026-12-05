@@ -463,31 +463,71 @@ def read_observed_file(path: Path) -> tuple[FileObservation, bytes]:
 def _observe_file(path, *, read_content):
     try:
         with protected_file(path) as stream:
-            import msvcrt
-
-            api = file_api()
-            handle = msvcrt.get_osfhandle(stream.fileno())
-            identity = _observed_identity(api, handle)
-            before = os.fstat(stream.fileno())
-            digest, size = _hash_content(stream)
-            body = None
-            if read_content:
-                stream.seek(0)
-                body = stream.read()
-                if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
-                    raise Problem("file_changed", "파일 관측과 읽은 본문이 다릅니다. 원본을 보존해 주세요.", 3)
-            # 이름 변경 보호만으로 부모의 재분석 속성 변경까지 막지는 못한다.
-            with protected_parents(api, path):
-                check_handle(api, handle, path, directory=False)
-            after = os.fstat(stream.fileno())
-            if (identity != _observed_identity(api, handle)
-                    or before.st_size != size or after.st_size != size
-                    or before.st_mtime_ns != after.st_mtime_ns):
-                raise Problem("file_changed", "파일을 읽는 동안 식별이나 내용 관측이 달라졌습니다. 기존 자료를 보존하고 다시 확인해 주세요.", 3)
-            observation = FileObservation(identity, digest, size)
+            observation, body = _observe_stream(stream, path, read_content=read_content)
         return observation, body
     except OSError as error:
         raise Problem("file_read_failed", "파일 본문을 끝까지 읽지 못했습니다. 기존 자료와 기록을 보존해 주세요.", 3) from error
+
+
+def _observe_stream(stream, path, *, read_content=False):
+    """같은 보호 핸들의 식별과 본문을 대조한다. 핸들의 수명은 호출자가 유지한다."""
+    import msvcrt
+
+    api = file_api()
+    handle = msvcrt.get_osfhandle(stream.fileno())
+    identity = _observed_identity(api, handle)
+    before = os.fstat(stream.fileno())
+    digest, size = _hash_content(stream)
+    body = None
+    if read_content:
+        stream.seek(0)
+        body = stream.read()
+        if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
+            raise Problem("file_changed", "파일 관측과 읽은 본문이 다릅니다. 원본을 보존해 주세요.", 3)
+    # 이름 변경 보호만으로 부모의 재분석 속성 변경까지 막지는 못한다.
+    with protected_parents(api, path):
+        check_handle(api, handle, path, directory=False)
+    after = os.fstat(stream.fileno())
+    if (identity != _observed_identity(api, handle)
+            or before.st_size != size or after.st_size != size
+            or before.st_mtime_ns != after.st_mtime_ns):
+        raise Problem("file_changed", "파일을 읽는 동안 식별이나 내용 관측이 달라졌습니다. 기존 자료를 보존하고 다시 확인해 주세요.", 3)
+    return FileObservation(identity, digest, size), body
+
+
+def copy_verified_file(source: Path, destination: Path, *, expected: FileObservation) -> FileObservation:
+    """확인한 일반 파일의 본문을 새 후보에 저장하고 닫힌 뒤까지 대조한다.
+
+    호출자는 작업/허가와 후보 위치를 먼저 기록한다. 기존 파일을 덮지 않으며
+    실패 뒤 후보를 보존한다. 권한/속성 복제, 최종 배치나 DB 기록 완료는 아니다.
+    현용 SQLite 파일과 보조 파일에는 전용 Backup API 경로를 사용한다.
+    """
+    if not isinstance(expected, FileObservation):
+        raise Problem("invalid_file_request", "복사에는 확인한 원본의 파일 식별, 해시와 크기가 필요합니다.", 2)
+    check_file_path(source)
+    check_file_path(destination)
+    try:
+        with protected_file(source) as original:
+            before, _ = _observe_stream(original, source)
+            if before != expected:
+                raise Problem("file_changed", "복사 원본이 확인한 내용이나 파일과 다릅니다. 새 후보를 만들지 않습니다.", 3)
+            with candidate_file(destination) as candidate:
+                original.seek(0)
+                for block in iter(lambda: original.read(READ_BUFFER_SIZE), b""):
+                    if candidate.write(block) != len(block):
+                        raise Problem("file_copy_failed", "사본에 본문 전체를 쓰지 못했습니다. 원본과 후보를 보존해 주세요.", 3)
+                candidate.flush()
+                os.fsync(candidate.fileno())
+                after, _ = _observe_stream(original, source)
+                copied, _ = _observe_stream(candidate, destination)
+                if after != before or (copied.sha256, copied.size) != (expected.sha256, expected.size):
+                    raise Problem("file_changed", "원본 또는 사본의 내용이 복사 기준과 다릅니다. 후보를 사용하지 않습니다.", 3)
+            # 닫기 실패나 닫힌 뒤 교체된 파일을 저장 완료로 반환하지 않는다.
+            if observe_file(destination) != copied:
+                raise Problem("file_changed", "저장한 사본의 식별이나 내용이 달라졌습니다. 후보를 사용하지 않습니다.", 3)
+        return copied
+    except OSError as error:
+        raise Problem("file_copy_failed", "파일 복사 또는 저장 확인에 실패했습니다. 원본과 남은 후보를 보존해 주세요.", 3) from error
 
 
 def _hash_content(stream):
