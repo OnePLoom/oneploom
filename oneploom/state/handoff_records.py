@@ -21,7 +21,7 @@ from .handoff import HandoffFileObservation, database_fingerprint, read_handoff_
 from .inventory import HandoffInventory
 from .handoff_manifest import build_file_manifest
 from .handoff_format import (HandoffPresence, confirmation_json, relative_file,
-                             validate_file_manifest, validate_receipt)
+                             validate_copy_progress, validate_file_manifest, validate_receipt)
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,7 @@ class HandoffRecord:
     receipt_json: str | None
     confirmation_json: str | None
     activated_at: str | None
+    copy_progress_json: str | None = None
 
 
 def _at_location(db, expected, observed):
@@ -113,7 +114,7 @@ def read_handoff_record(db, attempt_id):
     if not db.in_transaction:
         raise Problem("state_transaction_required", "인계 기록은 같은 DB 조회 안에서 확인해야 합니다.", 3)
     row = db.execute("SELECT state,source_json,target_json,payload_json,payload_sha256,receipt_id,receipt_json,"
-                     "source_confirmation_json,activated_at FROM handoffs WHERE attempt_id=?", (attempt_id,)).fetchone()
+                     "source_confirmation_json,activated_at,copy_progress_json FROM handoffs WHERE attempt_id=?", (attempt_id,)).fetchone()
     if row is None:
         raise Problem("handoff_not_prepared", "확정한 인계 준비가 없습니다.", 3)
     try:
@@ -146,7 +147,12 @@ def read_handoff_record(db, attempt_id):
             raise ValueError("time before activation")
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
         raise Problem("invalid_handoff_record", "인계의 위치/단계 기록을 확인하지 못했습니다.", 3) from error
-    _payload(db, record)
+    payload = _payload(db, record)
+    if record.copy_progress_json is not None:
+        try:
+            validate_copy_progress(payload, record.copy_progress_json, receipt_json=record.receipt_json)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
+            raise Problem("invalid_handoff_progress", "파일 복사 진행 기록과 확정 목록/수신이 맞지 않습니다.", 3) from error
     attempt = db.execute("SELECT kind,state,cancel_requested_at,unresolved_reason FROM attempts WHERE id=?", (attempt_id,)).fetchone()
     expected_state = "ended" if record.phase is HandoffPhase.ACTIVE else "prepared"
     if attempt != ("handoff", expected_state, None, None):
@@ -261,6 +267,11 @@ def receive_handoff(db, expected, *, location, files, receipt_id):
         raise Problem("handoff_wrong_phase", "수신을 기록할 대상의 단계가 아닙니다.", 3)
     payload = _check_frozen_content(db, current)
     receipt = _observed_receipt(payload, files, root_identity=current.target.root_identity)
+    if current.copy_progress_json is not None:
+        try:
+            validate_copy_progress(payload, current.copy_progress_json, receipt_json=receipt)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
+            raise Problem("handoff_copy_incomplete", "대상 파일의 복사 확인이 끝나지 않았거나 수신 관측과 다릅니다.", 3) from error
     if current.phase is HandoffPhase.RECEIVED and receipt != current.receipt_json:
         raise Problem("handoff_receipt_conflict", "수신 당시 확인한 파일과 현재 대상이 다릅니다. 기존 수신 기록을 덮지 않습니다.", 3)
     if current.phase is HandoffPhase.PREPARED:

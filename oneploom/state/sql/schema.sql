@@ -311,6 +311,7 @@ CREATE TABLE handoffs (
     target_json TEXT NOT NULL CHECK (length(target_json) > 0),
     payload_json TEXT NOT NULL CHECK (length(payload_json) > 0),
     payload_sha256 TEXT NOT NULL CHECK (length(payload_sha256) = 64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'),
+    copy_progress_json TEXT CHECK (copy_progress_json IS NULL OR length(copy_progress_json) > 0),
     receipt_id TEXT CHECK (receipt_id IS NULL OR length(trim(receipt_id)) > 0),
     receipt_json TEXT CHECK (receipt_json IS NULL OR length(receipt_json) > 0),
     source_confirmation_json TEXT,
@@ -805,6 +806,8 @@ CREATE TRIGGER handoffs_update BEFORE UPDATE ON handoffs BEGIN
         OR (OLD.receipt_json IS NOT NULL AND NEW.receipt_json IS NOT OLD.receipt_json)
         OR (OLD.source_confirmation_json IS NOT NULL AND NEW.source_confirmation_json IS NOT OLD.source_confirmation_json)
         OR (OLD.activated_at IS NOT NULL AND NEW.activated_at IS NOT OLD.activated_at)
+        OR (OLD.state <> 'prepared' AND NEW.copy_progress_json IS NOT OLD.copy_progress_json)
+        OR (OLD.copy_progress_json IS NOT NULL AND NEW.copy_progress_json IS NULL)
         THEN RAISE(ABORT, '인계 원본 또는 확정한 수신 사실을 바꿀 수 없습니다') END;
     SELECT CASE WHEN NOT (NEW.state = OLD.state
         OR (OLD.state = 'prepared' AND NEW.state IN ('received', 'released'))
