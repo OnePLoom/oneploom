@@ -36,6 +36,12 @@ class ReferenceKind(StrEnum):
     ACTIVE = "active"
 
 
+@unique
+class CopyPhase(StrEnum):
+    CREATED = "created"
+    VERIFIED = "verified"
+
+
 def relative_file(value):
     path = windows_path(value, relative=True)
     value.encode("utf-8")
@@ -125,6 +131,48 @@ def validate_receipt(manifest, text):
         else:
             identities.add(observed["identity"])
     return receipt
+
+
+def validate_copy_progress(payload, text, *, receipt_json=None):
+    """복사 중인 대상의 소유 근거. 완료 수신이나 파일시스템 관측을 대신하지 않는다."""
+    progress = json.loads(text)
+    if (not isinstance(progress, dict) or progress.keys() != {"directories", "files"}
+            or _json(progress) != text):
+        raise ValueError("canonical copy progress required")
+    known_files = {item["path"] for item in payload["files"] if item["presence"] == HandoffPresence.PRESENT}
+    known_directories = set(payload["directories"])
+    identities, recorded = set(), {}
+    for kind, known in (("directories", known_directories), ("files", known_files)):
+        entries = progress[kind]
+        if not isinstance(entries, list):
+            raise ValueError("copy entries required")
+        paths = set()
+        for entry in entries:
+            keys = {"path", "identity"} | ({"phase"} if kind == "files" else set())
+            if (not isinstance(entry, dict) or entry.keys() != keys or entry["path"] not in known
+                    or entry["path"] in paths or not _identifier(entry["identity"])
+                    or entry["identity"] in identities):
+                raise ValueError("copy entry conflicts with fixed inventory")
+            if kind == "files":
+                CopyPhase(entry["phase"])
+            paths.add(entry["path"])
+            identities.add(entry["identity"])
+        if entries != sorted(entries, key=lambda entry: entry["path"]):
+            raise ValueError("sorted copy progress required")
+        recorded[kind] = paths
+    for path in recorded["files"] | recorded["directories"]:
+        parts = relative_file(path).parts
+        if any("/".join(parts[:length]) not in recorded["directories"] for length in range(1, len(parts))):
+            raise ValueError("created parent is not recorded")
+    if receipt_json is not None:
+        receipt = validate_receipt(payload["files"], receipt_json)
+        received = {item["path"]: item["file"] for item in receipt["files"] if item["file"] is not None}
+        if recorded["files"] != known_files or recorded["directories"] != known_directories:
+            raise ValueError("copy progress is incomplete")
+        if any(entry["phase"] != CopyPhase.VERIFIED or entry["identity"] != received[entry["path"]]["identity"]
+               for entry in progress["files"]):
+            raise ValueError("receipt differs from verified copy")
+    return progress
 
 
 def confirmation_json(*, payload_json, payload_sha256, receipt_id, receipt_json, target):
