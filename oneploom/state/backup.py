@@ -32,16 +32,18 @@ def backup_database(source: Path, destination: Path, *, db_id: str) -> None:
 
 
 def copy_to_reserved_database(source: Path, reserved: ReservedDatabase, *, db_id: str) -> None:
-    """같은 실행이 새로 확보해 보호 중인 대상에 준비 기록을 포함한 DB 전체를 복사한다.
+    """현재 보호 문맥의 빈 대상에 준비 기록을 포함한 DB 전체를 복사한다.
 
     호출자가 reserve_database 문맥에서 대상 식별을 원본에 기록한 뒤 사용한다.
     복사 전에 원본의 준비 트랜잭션을 끝내야 한다. 기존 경로나 닫힌 대상을 받아
-    다시 열지 않으며 보호의 종료는 호출자가 맡는다. 실패한 대상도 재사용하지 않는다.
+    다시 열지 않으며 보호의 종료는 호출자가 맡는다. 중단 뒤 같은 빈 후보를 다시
+    보호할 수 있는지는 상위 handoff_copy가 실제 준비 기록과 현재 파일로 판단한다.
+    소비한 ReservedDatabase 객체 자체를 재사용하지 않는다.
     """
     _check_runtime()
     _check_request(db_id, SCHEMA_VERSION, True)
     if not isinstance(source, Path) or not isinstance(reserved, ReservedDatabase):
-        raise Problem("invalid_state_request", "원본 경로와 현재 실행이 새로 확보한 DB 대상을 전달해 주세요.", 2)
+        raise Problem("invalid_state_request", "원본 경로와 현재 문맥에서 보호한 빈 DB 대상을 전달해 주세요.", 2)
     destination = reserved.claim_empty()
     with inspect_database(source) as original:
         _check_identity(original, db_id, SCHEMA_VERSION)

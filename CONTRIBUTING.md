@@ -173,6 +173,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/content.py](oneploom/state/content.py) | 스키마/행/자료형의 공통 순회 |
 | [state/handoff.py](oneploom/state/handoff.py) | 준비된 인계의 DB 지문/참조 조회, 실제 파일 관측과 등록 내용 대조 |
 | [state/handoff_format.py](oneploom/state/handoff_format.py), [state/handoff_manifest.py](oneploom/state/handoff_manifest.py) | 인계 목록/수신 형식과 실제 등록 관측에서의 목록 생성 |
+| [state/handoff_copy.py](oneploom/state/handoff_copy.py) | 실제 준비 기록에 맞는 빈 DB 후보 재개와 완성한 사본의 읽기 전용 대조 |
 | [state/handoff_records.py](oneploom/state/handoff_records.py), [state/access.py](oneploom/state/access.py) | 인계 단계/수신 저장과 실제 운영 위치의 접근 검사 |
 | [state/inventory.py](oneploom/state/inventory.py) | 등록/백업 관측과 실제 폴더의 대조, active와 미등록 자료 확인. 최종 복사 허가는 별도 |
 | [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |
@@ -187,7 +188,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 
 DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 생성용 `state.initialization.initialize_database`를 호출한다. 경로/식별/실행 조건 검사와 저수준 연결은 `_`로 표시한 state 내부 보조 함수다. 초기화 조합은 같은 하위 기능 안에서 이를 재사용하며, 접두어를 실행 시 접근 차단으로 취급하지 않는다. 일반 명명 기준과 비교 근거는 개발 WIKI의 `development/standards.md`와 `discussions/development/package-layout.md`가 소유한다.
 
-DB 사본은 `state.backup.backup_database`로 새 대상에만 만든다. 인계 순서상 대상 식별을 먼저 기록해야 하면 `reserve_database`의 `ReservedDatabase`를 같은 보호 문맥 안에서 `copy_to_reserved_database`에 전달한다. 초기화와 사본 모두 `claim_empty`로 새 대상을 한 번 소비한다. 경로만 넘겨 기존 빈 파일을 재사용하는 API는 제공하지 않는다. SQLite Backup API가 대상 트랜잭션을 소유하므로 `_connect`는 연결 설정/종료만 공유하고 `_open_transaction`이 일반 조회/저장의 BEGIN/COMMIT/ROLLBACK을 맡는다. 사본 함수는 원본 읽기 보호와 대상 확보, 복사와 재연결 검증을 조합하며 프로젝트의 생성 허가나 인계 활성화까지 판단하지 않는다. 상위 업무 모듈을 불러오지 않는다.
+DB 사본은 `state.backup.backup_database`로 새 대상에만 만든다. 인계 순서상 대상 식별을 먼저 기록해야 하면 `reserve_database`의 `ReservedDatabase`를 같은 보호 문맥 안에서 `copy_to_reserved_database`에 전달한다. 초기화와 사본 모두 `claim_empty`로 새 대상을 한 번 소비한다. 경로만으로 기존 빈 파일을 재사용하지 않는다. 중단 뒤에는 `state.handoff_copy.resume_handoff_copy`가 실제 준비/원본 내용/폴더와 파일 식별을 확인한 뒤 같은 빈 후보만 새 보호 문맥으로 연다. 완성한 후보는 읽어 대조하며 재복사하지 않는다. `handoff_records`의 `_check_frozen_content`와 `_same_transfer`는 같은 인계 하위 기능의 공통 검사로 재사용하고 외부 사용자의 API로 약속하지 않는다. SQLite Backup API가 대상 트랜잭션을 소유하므로 `_connect`는 연결 설정/종료만 공유하고 `_open_transaction`이 일반 조회/저장의 BEGIN/COMMIT/ROLLBACK을 맡는다. 사본 함수는 원본 읽기 보호와 대상 확보, 복사와 재연결 검증을 조합하며 프로젝트의 생성 허가나 인계 활성화까지 판단하지 않는다. 상위 업무 모듈을 불러오지 않는다.
 
 DB 내용은 `state.content.iter_database_content`가 열린 트랜잭션에서 순회한다. 사본은 이 결과를 행별로 직접 비교하고, `state.handoff.database_fingerprint`는 준비된 인계 행 하나를 제외한 결과로 지문을 계산한다. 현재 시도와 다른 이력은 제외하지 않는다. 공통 순회와 사본은 상위 계획 패키지를 불러오지 않으며 인계 조합만 계획의 식별자 검사를 사용한다. 정렬에 사용하는 Python 함수는 해당 내부 연결에만 잠시 등록하며 DB 파일에 저장하지 않는다. 순회를 도중에 끝내는 소비자는 `contextlib.closing`으로 닫아 조회와 임시 함수를 해제한다. 파일 목록, 위치/소유 검사와 쓰기 동결은 이 순회의 책임이 아니다.
 
