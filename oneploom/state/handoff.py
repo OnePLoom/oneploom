@@ -10,10 +10,12 @@ from collections.abc import Mapping
 
 from ..errors import Problem
 from ..plans.validation import is_identifier
-from ..platforms.windows.files import FileObservation, directory_identity, observe_file, protected_directory
+from ..platforms.windows.files import (FileObservation, directory_identity, observe_file,
+                                       protected_directory, read_observed_file)
 from ..platforms.windows.paths import windows_path
 from .content import _check_reader, iter_database_content
 from .database import _check_runtime
+from .manifest import BackupManifest, BackupPresence, parse_backup_manifest
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,15 @@ class RegisteredHandoffFiles:
     references: HandoffReferences
     root_identity: str
     files: tuple[RegisteredHandoffFile, ...]
+
+
+@dataclass(frozen=True)
+class ObservedBackup:
+    """목록과 명시된 존재 사본의 관측. 부재 설명을 현재 파일 부재로 승인하지 않는다."""
+
+    manifest: BackupManifest
+    observation: HandoffFileObservation
+    files: tuple[HandoffFileObservation, ...]
 
 
 def _handoff_file_path(relative_path):
@@ -151,6 +162,68 @@ def observe_registered_handoff_files(state_root: Path, references: HandoffRefere
             tuple(sorted(by_identity.values(), key=lambda item: item.observations[0].path)),
         )
     return result
+
+
+def observe_handoff_backups(state_root: Path, references: HandoffReferences) -> tuple[ObservedBackup, ...]:
+    """같은 DB 조회의 등록 목록을 읽고 그 내부의 명시된 사본만 대조한다.
+
+    목록의 부모를 백업 내부 상대경로의 기준으로 삼는다. 원래 code/wiki 경로는
+    열지 않고, 목록에 들어 있는 다른 목록/DB의 내부를 재귀 탐색하지 않는다.
+    DB 사본의 복원 가능성, 목록의 명시 부재와 현재 정리 허용은 별도 판정이다.
+    전체 파일의 한 시점 snapshot은 아니므로 최종 인계 전 다시 대조해야 한다.
+    """
+    if not isinstance(state_root, Path) or not isinstance(references, HandoffReferences):
+        raise Problem("invalid_handoff_request", "상태 루트와 같은 인계에서 조회한 DB 참조가 필요합니다.", 2)
+    registrations = references.records["backups"]
+    for row in registrations:
+        _handoff_file_path(row["manifest_path"])
+        if (not all(is_identifier(row[key]) for key in ("id", "attempt_id"))
+                or not isinstance(row["manifest_sha256"], str)
+                or re.fullmatch(r"[0-9a-f]{64}", row["manifest_sha256"]) is None):
+            raise Problem("invalid_handoff_reference", "백업 등록의 식별자와 목록 해시를 확인해 주세요.", 3)
+
+    result = []
+    by_identity = {}
+    with protected_directory(state_root):
+        root_identity = directory_identity(state_root)
+        for row in registrations:
+            relative = _handoff_file_path(row["manifest_path"])
+            observation, body = read_observed_file(state_root.joinpath(*relative.parts))
+            previous = by_identity.setdefault(observation.identity, observation)
+            if previous != observation:
+                raise Problem("state_identity_changed", "같은 백업 파일의 관측 내용이 달라졌습니다.", 3)
+            if observation.sha256 != row["manifest_sha256"]:
+                raise Problem("handoff_content_mismatch", "백업 목록 원문이 DB 등록과 다릅니다. 원문을 보존해 주세요.", 3)
+            manifest = parse_backup_manifest(body)
+            if manifest.id != row["id"] or manifest.attempt_id != row["attempt_id"]:
+                raise Problem("handoff_reference_conflict", "백업 목록과 DB의 백업/시도 식별자가 다릅니다.", 3)
+            manifest_file = HandoffFileObservation(row["manifest_path"], root_identity, observation)
+            observed_paths = {}
+            files = []
+            for member in (manifest.database, *manifest.files):
+                if member.presence is not BackupPresence.PRESENT:
+                    continue
+                # 원래 위치가 아니라 백업 안의 상대경로만 사용한다. 원문 표기는 manifest에 남는다.
+                path = relative.parent.joinpath(member.path).as_posix()
+                parts = _handoff_file_path(path).parts
+                observed = observed_paths.get(parts)
+                if observed is None:
+                    observed = observe_handoff_file(state_root, path)
+                    observed_paths[parts] = observed
+                if observed.root_identity != root_identity:
+                    raise Problem("state_identity_changed", "백업 사본을 확인하는 동안 상태 폴더가 달라졌습니다.", 3)
+                if observed.file.identity == observation.identity:
+                    raise Problem("invalid_backup_manifest", "백업 목록이 자신을 사본으로 가리킵니다. 인계하지 않습니다.", 3)
+                previous = by_identity.setdefault(observed.file.identity, observed.file)
+                if previous != observed.file:
+                    raise Problem("state_identity_changed", "같은 백업 사본의 관측 내용이 달라졌습니다.", 3)
+                if (observed.file.sha256, observed.file.size) != (member.sha256, member.size):
+                    raise Problem("handoff_content_mismatch", f"백업 사본이 목록의 내용과 다릅니다: {path}", 3)
+                files.append(observed)
+            result.append(ObservedBackup(manifest, manifest_file, tuple(files)))
+        if directory_identity(state_root) != root_identity:
+            raise Problem("state_identity_changed", "백업을 확인하는 동안 상태 폴더가 달라졌습니다.", 3)
+    return tuple(result)
 
 
 def database_fingerprint(db, *, handoff_id):

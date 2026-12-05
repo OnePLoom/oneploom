@@ -447,6 +447,20 @@ def file_state(stream) -> FileState:
 
 def observe_file(path: Path) -> FileObservation:
     """일반 파일의 전체 본문을 보호하며 읽고 전후 식별/크기/변경 시각을 대조한다."""
+    observation, _ = _observe_file(path, read_content=False)
+    return observation
+
+
+def read_observed_file(path: Path) -> tuple[FileObservation, bytes]:
+    """목록처럼 본문 해석이 필요한 파일을 같은 보호 핸들로 읽고 관측과 함께 반환한다.
+
+    전체 본문을 메모리에 보관한다. 큰 사본의 해시만 필요한 호출은 observe_file을
+    사용한다. 본문을 다시 읽은 값도 해시/크기와 대조하며 경로를 다시 열지 않는다.
+    """
+    return _observe_file(path, read_content=True)
+
+
+def _observe_file(path, *, read_content):
     try:
         with protected_file(path) as stream:
             import msvcrt
@@ -456,6 +470,12 @@ def observe_file(path: Path) -> FileObservation:
             identity = _observed_identity(api, handle)
             before = os.fstat(stream.fileno())
             digest, size = _hash_content(stream)
+            body = None
+            if read_content:
+                stream.seek(0)
+                body = stream.read()
+                if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
+                    raise Problem("file_changed", "파일 관측과 읽은 본문이 다릅니다. 원본을 보존해 주세요.", 3)
             # 이름 변경 보호만으로 부모의 재분석 속성 변경까지 막지는 못한다.
             with protected_parents(api, path):
                 check_handle(api, handle, path, directory=False)
@@ -465,7 +485,7 @@ def observe_file(path: Path) -> FileObservation:
                     or before.st_mtime_ns != after.st_mtime_ns):
                 raise Problem("file_changed", "파일을 읽는 동안 식별이나 내용 관측이 달라졌습니다. 기존 자료를 보존하고 다시 확인해 주세요.", 3)
             observation = FileObservation(identity, digest, size)
-        return observation
+        return observation, body
     except OSError as error:
         raise Problem("file_read_failed", "파일 본문을 끝까지 읽지 못했습니다. 기존 자료와 기록을 보존해 주세요.", 3) from error
 
