@@ -387,9 +387,9 @@ def protected_database(path: Path):
 
 
 class ReservedDatabase:
-    """reserve_database 문맥에서 확보한 새 대상. 초기화/복사에 한 번만 전달한다.
+    """현재 문맥에서 보호한 빈 DB 대상. 초기화/복사에 한 번만 전달한다.
 
-    직접 생성하지 않고 reserve_database의 반환값을 사용한다.
+    직접 생성하지 않고 reserve_database 또는 reopen_empty_database의 반환값을 사용한다.
     경로와 식별 관측은 준비 기록에 쓸 수 있지만 사용자 허가나 영구 소유 증명은
     아니다. Python 내부 API의 오용 검사이며 악의적인 Python 호출자를 격리하지 않는다.
     """
@@ -444,22 +444,52 @@ def reserve_database(path: Path):
     정상 종료도 DB 초기화 완료가 아니다. 호출자가 실제 기록을 검증해야 한다.
     """
     check_file_path(path)
-    import msvcrt
 
     api = file_api()
     with protected_parents(api, path) as parent:
         access = win32.GENERIC_READ | win32.GENERIC_WRITE | win32.SYNCHRONIZE
         share = win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE
         handle = create_handle(parent, path.name, access=access, share=share)
-        with checked_stream(api, handle, path) as stream:
-            reserved = ReservedDatabase(path, stream)
-            try:
-                yield reserved
-                check_handle(api, msvcrt.get_osfhandle(stream.fileno()), path, directory=False)
-                if _observed_identity(api, msvcrt.get_osfhandle(stream.fileno())) != reserved.identity:
-                    raise Problem("database_reservation_changed", "새 DB 대상의 식별이 준비 이후 달라졌습니다. 인계를 완료하지 않습니다.", 3)
-            finally:
-                reserved._stream = None
+        with _database_reservation(api, handle, path) as reserved:
+            yield reserved
+
+
+@contextmanager
+def reopen_empty_database(path: Path, *, expected_identity: str):
+    """준비 기록으로 소유를 확인한 같은 빈 파일만 다시 보호한다. 기존 내용은 쓰지 않는다.
+
+    호출자는 원본의 실제 인계 기록과 대상 루트/실행 소유를 먼저 확인해야 한다.
+    빈 파일의 발견만으로 호출하지 않는다. 닫힌 ReservedDatabase 객체는 재사용하지
+    않으며 새 보호 문맥에서 한 번의 복사만 허용한다. 비어 있지 않으면 보존 후 거부한다.
+    """
+    check_file_path(path)
+    if not isinstance(expected_identity, str) or not expected_identity.strip():
+        raise Problem("invalid_database_reservation", "기존 준비 기록의 실제 대상 식별이 필요합니다.", 2)
+    api = file_api()
+    with protected_parents(api, path):
+        handle = open_existing(api, path, directory=False,
+                               share=win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE)
+        with _database_reservation(api, handle, path, expected_identity=expected_identity) as reserved:
+            yield reserved
+
+
+@contextmanager
+def _database_reservation(api, handle, path, *, expected_identity=None):
+    """새 확보와 기록으로 확인한 빈 후보 재개가 같은 보호 수명/종료 검사를 사용한다."""
+    import msvcrt
+
+    with checked_stream(api, handle, path) as stream:
+        reserved = ReservedDatabase(path, stream)
+        try:
+            if expected_identity is not None and (reserved.identity != expected_identity
+                    or os.fstat(stream.fileno()).st_size != 0):
+                raise Problem("database_reservation_changed", "기록한 후보와 식별 또는 빈 상태가 다릅니다. 기존 내용을 보존합니다.", 3)
+            yield reserved
+            check_handle(api, msvcrt.get_osfhandle(stream.fileno()), path, directory=False)
+            if _observed_identity(api, msvcrt.get_osfhandle(stream.fileno())) != reserved.identity:
+                raise Problem("database_reservation_changed", "DB 대상의 식별이 준비 이후 달라졌습니다. 인계를 완료하지 않습니다.", 3)
+        finally:
+            reserved._stream = None
 
 
 def file_state(stream) -> FileState:
