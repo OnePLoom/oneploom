@@ -1,14 +1,16 @@
 """인계 참조와 실제 상태 폴더를 대조한다. 복사나 정리 허가는 만들지 않는다."""
 
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path, PureWindowsPath
 import stat
 
 from ..errors import Problem
-from ..platforms.windows.files import directory_identity, protected_directory
+from ..platforms.windows.files import FileObservation, directory_identity, protected_directory
 from .handoff import (HandoffFileObservation, ObservedBackup, RegisteredHandoffFiles,
                       observe_handoff_file)
+from .repair_records import RepairPhase
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,37 @@ def _known_files(registered, backups):
     return tuple(by_path.values())
 
 
+def _retained_repair_files(state_root, registered):
+    """완료한 복구가 남긴 후보도 인계한다. 미완료 실행은 먼저 재개해야 한다."""
+    records = registered.references.records
+    repairs = {row["attempt_id"]: row for row in records["backup_repairs"]}
+    if any(row["repair_state"] != "ended" or row["unresolved_reason"] is not None
+           or row["cancel_requested_at"] is not None for row in repairs.values()):
+        raise Problem("handoff_pending_repair", "끝나지 않은 백업 복구가 있습니다. 실제 위치와 기록을 먼저 대조해 주세요.", 3)
+    observations = records["repair_observations"]
+    parents = {row["previous_id"] for row in observations if row["previous_id"] is not None}
+    latest = {row["candidate_id"]: row for row in observations if row["id"] not in parents}
+    result = []
+    for candidate in records["repair_candidates"]:
+        observation = latest.get(candidate["id"])
+        if candidate["attempt_id"] not in repairs or observation is None:
+            raise Problem("handoff_pending_repair", "복구 후보의 종료 관측을 확인하지 못했습니다.", 3)
+        if observation["phase"] == RepairPhase.PLACED:
+            # 배치한 사본은 백업 목록에서 현재 내용을 대조한다. 옛 후보 위치는 추가하지 않는다.
+            continue
+        if observation["phase"] != RepairPhase.RETAINED:
+            raise Problem("handoff_pending_repair", "아직 처리 중인 복구 후보가 있습니다.", 3)
+        try:
+            expected = FileObservation(**json.loads(observation["file_json"]))
+        except (ValueError, TypeError) as error:
+            raise Problem("invalid_handoff_reference", "보존 후보의 원래 관측을 읽지 못했습니다.", 3) from error
+        observed = observe_handoff_file(state_root, candidate["path"])
+        if observed.root_identity != registered.root_identity or observed.file != expected:
+            raise Problem("handoff_content_mismatch", "보존한 복구 후보가 달라졌습니다. 인계에서 임의로 빼지 않습니다.", 3)
+        result.append(observed)
+    return tuple(result)
+
+
 def observe_handoff_inventory(state_root: Path, registered: RegisteredHandoffFiles,
                               backups: tuple[ObservedBackup, ...]) -> HandoffInventory:
     """이미 대조한 등록 파일/백업과 현재 폴더를 연결하고 active를 별도 관측한다.
@@ -78,7 +111,7 @@ def observe_handoff_inventory(state_root: Path, registered: RegisteredHandoffFil
     if (not isinstance(state_root, Path) or not isinstance(registered, RegisteredHandoffFiles)
             or not isinstance(backups, tuple) or not all(isinstance(item, ObservedBackup) for item in backups)):
         raise Problem("invalid_handoff_inventory", "같은 인계의 상태 루트, 등록 파일과 백업 관측이 필요합니다.", 2)
-    known = _known_files(registered, backups)
+    known = _known_files(registered, backups) + _retained_repair_files(state_root, registered)
     # 후보를 찾는 키일 뿐 실제 파일 동일성은 아니다. 이후 보호한 파일 ID/본문을 대조한다.
     candidates = {}
     parents = set()

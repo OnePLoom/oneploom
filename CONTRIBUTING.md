@@ -201,7 +201,7 @@ DB 내용은 `state.content.iter_database_content`가 열린 트랜잭션에서 
 
 ## 검사와 문서
 
-백업 복구 기록 변경은 `tests.state.test_repair_records`와 초기화/인계 참조 검사를 함께 확인한다. 파일 생성 콜백과 배치는 `tests.test_file_copy`, `tests.test_file_placement`에서 Windows의 실제 파일로 확인한다. DB 관계 검사의 관측 값과 실제 복사/중단 재개 검증을 구분한다.
+백업 복구 기록 변경은 `tests.state.test_repair_records`와 초기화/인계 참조 검사를 함께 확인한다. 파일 생성 콜백과 배치는 `tests.test_file_copy`, `tests.test_file_placement`에서 Windows의 실제 파일로 확인한다. DB 관계 검사의 관측 값과 실제 복사/중단 재개 검증을 구분한다. `tests.state.test_repair_execution`은 실제 파일/DB 실행, 보존 후보의 인계와 별도 Windows 프로세스의 강제 종료 후 재개를 검사한다. 전원 차단 시험이나 사용자 명령의 전체 지원과 구분한다.
 
 `tests/state/test_handoff_registered_files.py`는 실제 DB 등록과 원문 대조, 같은 경로/실제 파일의 중복 참조 보존, 코드/WIKI 참조 분리, 잘못된 경로/등록 해시/자료형과 부재/변경/중단을 확인한다. 정리 선점이나 해제된 보호 때문에 보관 파일을 빼지 않고, 과거 제거 기록만으로 부재나 새 파일을 수용하지 않는 경계도 검사한다. 백업 목록의 본문 확인과 내부 사본/복구 가능성 검증을 구분한다.
 

@@ -538,6 +538,23 @@ def copy_verified_file(source: Path, destination: Path, *, expected: FileObserva
         raise Problem("file_copy_failed", "파일 복사 또는 저장 확인에 실패했습니다. 원본과 남은 후보를 보존해 주세요.", 3) from error
 
 
+@contextmanager
+def verified_file(path: Path, *, expected: FileObservation):
+    """기록 저장 동안 확인한 파일의 쓰기/교체를 막고 진입/종료의 관측을 대조한다."""
+    if not isinstance(expected, FileObservation):
+        raise Problem("invalid_file_request", "보호할 파일의 식별과 본문 관측이 필요합니다.", 2)
+    try:
+        with protected_file(path) as stream:
+            observed, _ = _observe_stream(stream, path)
+            if observed != expected:
+                raise Problem("file_changed", "기록할 파일의 식별이나 내용이 달라졌습니다.", 3)
+            yield
+            if _observe_stream(stream, path)[0] != observed:
+                raise Problem("file_changed", "기록 저장 중 파일 관측이 달라졌습니다. 실제 상태를 재확인해 주세요.", 3)
+    except OSError as error:
+        raise Problem("file_verification_failed", "기록할 파일의 보호/확인을 마치지 못했습니다. 실제 파일과 저장 기록을 다시 대조해 주세요.", 3) from error
+
+
 def place_verified_file(source: Path, destination: Path, *, expected: FileObservation) -> FileObservation:
     """기록한 후보 식별/본문을 같은 보호 수명에서 대조하고 없는 대상에만 배치한다.
 

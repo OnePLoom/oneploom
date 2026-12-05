@@ -271,7 +271,9 @@ def read_handoff_references(db, *, handoff_id) -> HandoffReferences:
     queries = {
         "artifacts": "SELECT * FROM main.artifacts ORDER BY id COLLATE BINARY",
         "backups": "SELECT * FROM main.backups ORDER BY id COLLATE BINARY",
-        "backup_repairs": "SELECT * FROM main.backup_repairs ORDER BY attempt_id COLLATE BINARY",
+        "backup_repairs": "SELECT r.*,a.state AS repair_state,a.unresolved_reason,a.cancel_requested_at "
+                          "FROM main.backup_repairs r JOIN main.attempts a ON a.id=r.attempt_id "
+                          "ORDER BY r.attempt_id COLLATE BINARY",
         "repair_candidates": "SELECT * FROM main.repair_candidates ORDER BY attempt_id COLLATE BINARY, sequence",
         "repair_observations": "SELECT * FROM main.repair_observations ORDER BY id COLLATE BINARY",
         "transitions": "SELECT * FROM main.transitions ORDER BY attempt_id COLLATE BINARY",

@@ -6,9 +6,46 @@ from pathlib import Path, PureWindowsPath
 
 from ..errors import Problem
 from ..platforms.windows.paths import windows_path
+from ..platforms.windows.files import directory_identity, read_observed_file
 from .handoff import (HandoffFileObservation, HandoffReferences, MissingBackupFile,
                       ObservedBackup, observe_handoff_backups)
-from .manifest import BackupMember, BackupPresence
+from .manifest import BackupMember, BackupPresence, parse_backup_manifest
+
+
+def validate_repair_sources(state_root, references, request):
+    """준비 뒤에도 두 목록과 원문의 의미, 현재 정리 차단이 같은지 확인한다.
+
+    사본의 현재 존재/식별은 실행 단계가 확인한다. 복사 완료 뒤 출처가 사라져도
+    검증된 후보를 사용하기 위해 목록 확인과 사본 존재 확인을 분리한다.
+    """
+    if directory_identity(state_root) != request["root_identity"]:
+        raise Problem("state_identity_changed", "복구 준비 때의 상태 폴더가 아닙니다.", 3)
+    registered = {row["id"]: row for row in references.records["backups"]}
+    claims = _claimed_items(references)
+    members = []
+    for prefix in ("target", "source"):
+        identifier = request["backup_id" if prefix == "target" else "source_backup_id"]
+        row = registered.get(identifier)
+        if row is None or row["manifest_sha256"] != request[prefix + "_manifest_sha256"]:
+            raise Problem("repair_input_changed", "복구에 사용한 백업 등록이 달라졌습니다.", 3)
+        path = windows_path(row["manifest_path"], relative=True)
+        observed, body = read_observed_file(state_root.joinpath(*path.parts))
+        if observed.sha256 != row["manifest_sha256"]:
+            raise Problem("repair_input_changed", "복구에 사용한 목록 내용이 달라졌습니다.", 3)
+        manifest = parse_backup_manifest(body)
+        if (manifest.id, manifest.attempt_id) != (row["id"], row["attempt_id"]):
+            raise Problem("repair_input_changed", "복구 목록과 등록 식별이 다릅니다.", 3)
+        selected = [member for member in (manifest.database, *manifest.files)
+                    if member.presence is BackupPresence.PRESENT
+                    and path.parent.joinpath(member.path) == PureWindowsPath(request[prefix + "_path"])]
+        if not selected or any((m.sha256, m.size) != (request["expected_sha256"], request["expected_size"])
+                               for m in selected):
+            raise Problem("repair_input_changed", "복구할 파일의 목록과 내용 기준이 다릅니다.", 3)
+        if any(_claimed(claims, identifier, request[prefix + "_path"], m) for m in selected):
+            raise Problem("repair_cleanup_claimed", "복구 자료의 정리가 확정됐습니다. 기존 파일을 보존하고 확인해 주세요.", 3)
+        members.append({_content_key(m) for m in selected})
+    if not members[0] & members[1]:
+        raise Problem("repair_input_changed", "원문이 다른 사본으로 복구하지 않습니다.", 3)
 
 
 @unique
