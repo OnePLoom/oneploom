@@ -312,14 +312,15 @@ CREATE TABLE handoffs (
     payload_json TEXT NOT NULL CHECK (length(payload_json) > 0),
     payload_sha256 TEXT NOT NULL CHECK (length(payload_sha256) = 64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'),
     receipt_id TEXT CHECK (receipt_id IS NULL OR length(trim(receipt_id)) > 0),
+    receipt_json TEXT CHECK (receipt_json IS NULL OR length(receipt_json) > 0),
     source_confirmation_json TEXT,
     activated_at TEXT,
     CHECK (source_confirmation_json IS NULL OR length(source_confirmation_json) > 0),
     CHECK (activated_at IS NULL OR length(activated_at) > 0),
-    CHECK ((state = 'prepared' AND receipt_id IS NULL AND source_confirmation_json IS NULL AND activated_at IS NULL)
-        OR (state = 'received' AND receipt_id IS NOT NULL AND source_confirmation_json IS NULL AND activated_at IS NULL)
-        OR (state = 'released' AND receipt_id IS NOT NULL AND source_confirmation_json IS NOT NULL AND activated_at IS NULL)
-        OR (state = 'active' AND receipt_id IS NOT NULL AND source_confirmation_json IS NOT NULL AND activated_at IS NOT NULL))
+    CHECK ((state = 'prepared' AND receipt_id IS NULL AND receipt_json IS NULL AND source_confirmation_json IS NULL AND activated_at IS NULL)
+        OR (state = 'received' AND receipt_id IS NOT NULL AND receipt_json IS NOT NULL AND source_confirmation_json IS NULL AND activated_at IS NULL)
+        OR (state = 'released' AND receipt_id IS NOT NULL AND receipt_json IS NOT NULL AND source_confirmation_json IS NOT NULL AND activated_at IS NULL)
+        OR (state = 'active' AND receipt_id IS NOT NULL AND receipt_json IS NOT NULL AND source_confirmation_json IS NOT NULL AND activated_at IS NOT NULL))
 );
 
 -- 유지 관리의 기록. 실제 파일 검사와 짧은 실행 소유는 호출자의 책임이다.
@@ -801,6 +802,7 @@ CREATE TRIGGER handoffs_update BEFORE UPDATE ON handoffs BEGIN
     SELECT CASE WHEN NEW.attempt_id <> OLD.attempt_id OR NEW.source_json <> OLD.source_json
         OR NEW.target_json <> OLD.target_json OR NEW.payload_json <> OLD.payload_json OR NEW.payload_sha256 <> OLD.payload_sha256
         OR (OLD.receipt_id IS NOT NULL AND NEW.receipt_id IS NOT OLD.receipt_id)
+        OR (OLD.receipt_json IS NOT NULL AND NEW.receipt_json IS NOT OLD.receipt_json)
         OR (OLD.source_confirmation_json IS NOT NULL AND NEW.source_confirmation_json IS NOT OLD.source_confirmation_json)
         OR (OLD.activated_at IS NOT NULL AND NEW.activated_at IS NOT OLD.activated_at)
         THEN RAISE(ABORT, '인계 원본 또는 확정한 수신 사실을 바꿀 수 없습니다') END;

@@ -23,6 +23,7 @@ class HandoffManifestTests(unittest.TestCase):
     prepare = fixture.HandoffRecordTests.prepare
     target_tx = fixture.HandoffRecordTests.target_tx
     record_tx = fixture.HandoffRecordTests.record_tx
+    observed = fixture.HandoffRecordTests.observed
     receive = fixture.HandoffRecordTests.receive
     release = fixture.HandoffRecordTests.release
     activate = fixture.HandoffRecordTests.activate

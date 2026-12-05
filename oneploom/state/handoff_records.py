@@ -14,11 +14,14 @@ import re
 
 from ..errors import Problem
 from ..plans.validation import is_identifier, json_object
+from ..platforms.windows.files import FileObservation
 from .database import SCHEMA_VERSION, _validated_transaction
 from .access import HandoffPhase, HandoffLocation, connection_location, same_location, validate_location
 from .handoff import HandoffFileObservation, database_fingerprint, read_handoff_references
 from .inventory import HandoffInventory
-from .handoff_manifest import HandoffPresence, build_file_manifest, relative_file, validate_file_manifest
+from .handoff_manifest import build_file_manifest
+from .handoff_format import (HandoffPresence, confirmation_json, relative_file,
+                             validate_file_manifest, validate_receipt)
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,7 @@ class HandoffRecord:
     payload_json: str
     payload_sha256: str
     receipt_id: str | None
+    receipt_json: str | None
     confirmation_json: str | None
     activated_at: str | None
 
@@ -66,8 +70,12 @@ def _matching_record(db, expected):
 
 
 def _confirmation(record):
-    return json_object({"receipt_id": record.receipt_id, "payload_sha256": record.payload_sha256,
-                        "target": asdict(record.target)})
+    try:
+        return confirmation_json(payload_json=record.payload_json, payload_sha256=record.payload_sha256,
+                                 receipt_id=record.receipt_id, receipt_json=record.receipt_json,
+                                 target=asdict(record.target))
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
+        raise Problem("invalid_handoff_record", "수신 기록과 확정한 인계 파일 목록이 일치하지 않습니다.", 3) from error
 
 
 def _payload(db, record):
@@ -104,7 +112,7 @@ def _payload(db, record):
 def read_handoff_record(db, attempt_id):
     if not db.in_transaction:
         raise Problem("state_transaction_required", "인계 기록은 같은 DB 조회 안에서 확인해야 합니다.", 3)
-    row = db.execute("SELECT state,source_json,target_json,payload_json,payload_sha256,receipt_id,"
+    row = db.execute("SELECT state,source_json,target_json,payload_json,payload_sha256,receipt_id,receipt_json,"
                      "source_confirmation_json,activated_at FROM handoffs WHERE attempt_id=?", (attempt_id,)).fetchone()
     if row is None:
         raise Problem("handoff_not_prepared", "확정한 인계 준비가 없습니다.", 3)
@@ -120,10 +128,12 @@ def read_handoff_record(db, attempt_id):
         if not is_identifier(attempt_id):
             raise ValueError("handoff identity required")
         if record.phase is HandoffPhase.PREPARED:
-            if record.receipt_id is not None:
+            if record.receipt_id is not None or record.receipt_json is not None:
                 raise ValueError("receipt before reception")
         elif not is_identifier(record.receipt_id):
             raise ValueError("receipt required")
+        else:
+            validate_receipt(json.loads(record.payload_json)["files"], record.receipt_json)
         if record.phase in (HandoffPhase.RELEASED, HandoffPhase.ACTIVE):
             if record.confirmation_json != _confirmation(record):
                 raise ValueError("source confirmation mismatch")
@@ -134,7 +144,7 @@ def read_handoff_record(db, attempt_id):
                 raise ValueError("activation time required")
         elif record.activated_at is not None:
             raise ValueError("time before activation")
-    except (ValueError, TypeError, RecursionError) as error:
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
         raise Problem("invalid_handoff_record", "인계의 위치/단계 기록을 확인하지 못했습니다.", 3) from error
     _payload(db, record)
     attempt = db.execute("SELECT kind,state,cancel_requested_at,unresolved_reason FROM attempts WHERE id=?", (attempt_id,)).fetchone()
@@ -189,7 +199,7 @@ def prepare_handoff_record(db, *, handoff_id, source, target, inventory):
             "directories": list(inventory.directories)}
     payload = json_object(data)
     existing = db.execute("SELECT 1 FROM handoffs WHERE attempt_id=?", (handoff_id,)).fetchone()
-    expected = HandoffRecord(handoff_id, HandoffPhase.PREPARED, source, target, payload, _digest(payload), None, None, None)
+    expected = HandoffRecord(handoff_id, HandoffPhase.PREPARED, source, target, payload, _digest(payload), None, None, None, None)
     _payload(db, expected)
     if db.execute("SELECT kind,state,cancel_requested_at,unresolved_reason FROM attempts WHERE id=?",
                   (handoff_id,)).fetchone() != ("handoff", "prepared", None, None):
@@ -214,6 +224,30 @@ def _check_frozen_content(db, record):
     return payload
 
 
+def _observed_receipt(payload, files, *, root_identity, source=False):
+    """최신 파일 관측을 목록과 대조한다. 원본은 준비 당시의 물리 식별도 일치해야 한다."""
+    if not isinstance(files, tuple) or not all(isinstance(item, HandoffFileObservation)
+                                             and isinstance(item.file, FileObservation) for item in files):
+        raise Problem("invalid_handoff_inventory", "실제로 확인한 전체 파일 관측이 필요합니다.", 2)
+    expected = {entry["path"]: entry for entry in payload["files"] if entry["presence"] == HandoffPresence.PRESENT}
+    actual = {item.path: item for item in files}
+    if (len(actual) != len(files) or actual.keys() != expected.keys()
+            or any(item.root_identity != root_identity for item in files)):
+        raise Problem("handoff_copy_mismatch", "파일 범위 또는 확인한 상태 폴더가 다릅니다.", 3)
+    result = []
+    for entry in payload["files"]:
+        observed = actual.get(entry["path"])
+        if source and observed is not None and observed.file.identity != entry["basis"]["identity"]:
+            raise Problem("handoff_copy_mismatch", "준비한 원본과 현재 파일의 식별이 다릅니다.", 3)
+        result.append({"path": entry["path"], "file": asdict(observed.file) if observed is not None else None})
+    try:
+        text = json_object({"files": result})
+        validate_receipt(payload["files"], text)
+        return text
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as error:
+        raise Problem("handoff_copy_mismatch", "파일의 식별/내용과 확정한 목록을 대조하지 못했습니다.", 3) from error
+
+
 def receive_handoff(db, expected, *, location, files, receipt_id):
     """대상 DB의 실제 연결과 전체 사본 관측을 대조하고 수신을 한 번 기록한다."""
     current = _matching_record(db, expected)
@@ -226,53 +260,56 @@ def receive_handoff(db, expected, *, location, files, receipt_id):
     elif current.phase is not HandoffPhase.PREPARED:
         raise Problem("handoff_wrong_phase", "수신을 기록할 대상의 단계가 아닙니다.", 3)
     payload = _check_frozen_content(db, current)
-    if not isinstance(files, tuple) or not all(isinstance(item, HandoffFileObservation) for item in files):
-        raise Problem("invalid_handoff_inventory", "실제로 확인한 전체 대상 파일 관측이 필요합니다.", 2)
-    expected_files = {item["path"]: (item["sha256"], item["size"]) for item in payload["files"]
-                      if item["presence"] == HandoffPresence.PRESENT}
-    actual_files = {item.path: (item.file.sha256, item.file.size) for item in files}
-    if (len(actual_files) != len(files) or actual_files != expected_files
-            or any(item.root_identity != current.target.root_identity for item in files)):
-        raise Problem("handoff_copy_mismatch", "사본의 파일 범위/내용 또는 대상 폴더가 다릅니다.", 3)
+    receipt = _observed_receipt(payload, files, root_identity=current.target.root_identity)
+    if current.phase is HandoffPhase.RECEIVED and receipt != current.receipt_json:
+        raise Problem("handoff_receipt_conflict", "수신 당시 확인한 파일과 현재 대상이 다릅니다. 기존 수신 기록을 덮지 않습니다.", 3)
     if current.phase is HandoffPhase.PREPARED:
-        db.execute("UPDATE handoffs SET state='received',receipt_id=? WHERE attempt_id=?", (receipt_id, current.attempt_id))
+        db.execute("UPDATE handoffs SET state='received',receipt_id=?,receipt_json=? WHERE attempt_id=?",
+                   (receipt_id, receipt, current.attempt_id))
     return read_handoff_record(db, current.attempt_id)
 
 
-def release_handoff(db, received, *, location):
+def release_handoff(db, received, *, location, source_files, target_files):
     """실제 원본에서 같은 대상의 수신을 확인해 원본을 보존 위치로 남긴다."""
     current = _matching_record(db, received)
     _at_location(db, current.source, location)
     if received.phase is not HandoffPhase.RECEIVED or not is_identifier(received.receipt_id):
         raise Problem("handoff_not_received", "대상에서 확인한 수신 기록이 필요합니다.", 3)
+    payload = _check_frozen_content(db, current)
+    _observed_receipt(payload, source_files, root_identity=current.source.root_identity, source=True)
+    target_receipt = _observed_receipt(payload, target_files, root_identity=current.target.root_identity)
+    if target_receipt != received.receipt_json:
+        raise Problem("handoff_receipt_conflict", "수신 뒤 대상 파일이 바뀌었습니다. 원본 확인을 진행하지 않습니다.", 3)
     confirmation = _confirmation(received)
     if current.phase is HandoffPhase.RELEASED:
         if current.receipt_id != received.receipt_id or current.confirmation_json != confirmation:
             raise Problem("handoff_receipt_conflict", "이전에 확인한 수신/대상과 다릅니다.", 3)
     elif current.phase is not HandoffPhase.PREPARED:
         raise Problem("handoff_wrong_phase", "원본 확인을 기록할 단계가 아닙니다.", 3)
-    _check_frozen_content(db, current)
     if current.phase is HandoffPhase.PREPARED:
-        db.execute("UPDATE handoffs SET state='released',receipt_id=?,source_confirmation_json=? WHERE attempt_id=?",
-                   (received.receipt_id, confirmation, current.attempt_id))
+        db.execute("UPDATE handoffs SET state='released',receipt_id=?,receipt_json=?,source_confirmation_json=? WHERE attempt_id=?",
+                   (received.receipt_id, received.receipt_json, confirmation, current.attempt_id))
     return read_handoff_record(db, current.attempt_id)
 
 
-def activate_handoff(db, released, *, location):
+def activate_handoff(db, released, *, location, files):
     """대상에서 원본 확인과 같은 수신/내용을 대조해 시도 종료와 활성화를 함께 저장한다."""
     current = _matching_record(db, released)
     _at_location(db, current.target, location)
+    if current.phase not in (HandoffPhase.RECEIVED, HandoffPhase.ACTIVE):
+        raise Problem("handoff_wrong_phase", "수신한 대상에서만 활성화할 수 있습니다.", 3)
     expected_confirmation = _confirmation(current)
     if (released.phase is not HandoffPhase.RELEASED or not is_identifier(current.receipt_id)
-            or released.receipt_id != current.receipt_id or released.confirmation_json != expected_confirmation):
+            or released.receipt_id != current.receipt_id or released.receipt_json != current.receipt_json
+            or released.confirmation_json != expected_confirmation):
         raise Problem("handoff_not_released", "현재 대상의 수신에 대응하는 원본 확인이 필요합니다.", 3)
     if current.phase is HandoffPhase.ACTIVE:
         if current.confirmation_json != expected_confirmation:
             raise Problem("handoff_receipt_conflict", "활성화한 대상의 원본 확인이 다릅니다.", 3)
         return current
-    if current.phase is not HandoffPhase.RECEIVED:
-        raise Problem("handoff_wrong_phase", "수신한 대상에서만 활성화할 수 있습니다.", 3)
-    _check_frozen_content(db, current)
+    payload = _check_frozen_content(db, current)
+    if _observed_receipt(payload, files, root_identity=current.target.root_identity) != current.receipt_json:
+        raise Problem("handoff_receipt_conflict", "활성화 직전 파일이 수신 당시와 다릅니다. 대상 사용을 시작하지 않습니다.", 3)
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
     db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE id=?", (now, current.attempt_id))
     db.execute("UPDATE handoffs SET state='active',source_confirmation_json=?,activated_at=? WHERE attempt_id=?",

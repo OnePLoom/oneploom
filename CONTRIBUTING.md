@@ -171,7 +171,9 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/database.py](oneploom/state/database.py) | DB 식별 확인과 연결, 트랜잭션의 시작/저장/취소/종료 |
 | [state/backup.py](oneploom/state/backup.py) | 보호한 원본의 새 DB 사본 생성과 전체 구조/기록 대조 |
 | [state/content.py](oneploom/state/content.py) | 스키마/행/자료형의 공통 순회 |
-| [state/handoff.py](oneploom/state/handoff.py) | 준비된 인계의 DB 지문/참조 조회, 실제 파일 관측과 등록 내용 대조. 수신/활성화는 후속 |
+| [state/handoff.py](oneploom/state/handoff.py) | 준비된 인계의 DB 지문/참조 조회, 실제 파일 관측과 등록 내용 대조 |
+| [state/handoff_format.py](oneploom/state/handoff_format.py), [state/handoff_manifest.py](oneploom/state/handoff_manifest.py) | 인계 목록/수신 형식과 실제 등록 관측에서의 목록 생성 |
+| [state/handoff_records.py](oneploom/state/handoff_records.py), [state/access.py](oneploom/state/access.py) | 인계 단계/수신 저장과 실제 운영 위치의 접근 검사 |
 | [state/inventory.py](oneploom/state/inventory.py) | 등록/백업 관측과 실제 폴더의 대조, active와 미등록 자료 확인. 최종 복사 허가는 별도 |
 | [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |
 | [state/setup.py](oneploom/state/setup.py) | 프로젝트 위치별 최초 보존 폴더의 확보와 기존 후보 발견 |

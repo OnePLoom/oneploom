@@ -62,13 +62,17 @@ class HandoffRecordTests(unittest.TestCase):
             return records.receive_handoff(db, self.prepared, location=self.target,
                                            files=self.copied if copied is None else copied, receipt_id=receipt)
 
+    def observed(self, root):
+        return tuple(handoff.observe_handoff_file(root, item.path) for item in self.inventory.files)
+
     def release(self, received):
         with self.record_tx() as db:
-            return records.release_handoff(db, received, location=self.source)
+            return records.release_handoff(db, received, location=self.source,
+                                           source_files=self.observed(self.state), target_files=self.observed(self.target_root))
 
     def activate(self, released):
         with self.record_tx(target=True) as db:
-            return records.activate_handoff(db, released, location=self.target)
+            return records.activate_handoff(db, released, location=self.target, files=self.observed(self.target_root))
 
     def test_full_record_sequence_preserves_source_and_activates_only_target(self):
         self.prepare(include_backup=True)
@@ -116,7 +120,8 @@ class HandoffRecordTests(unittest.TestCase):
         self.prepare()
         received = self.receive()
         with self.assertRaises(Problem) as caught, self.record_tx(target=True) as db:
-            records.release_handoff(db, received, location=self.source)
+            records.release_handoff(db, received, location=self.source,
+                                    source_files=self.observed(self.state), target_files=self.observed(self.target_root))
         self.assertEqual(caught.exception.reason, "handoff_wrong_database")
 
     def test_changed_location_identity_is_not_accepted(self):
@@ -176,7 +181,7 @@ class HandoffRecordTests(unittest.TestCase):
         self.prepare()
         released = self.release(self.receive())
         with self.assertRaises(KeyboardInterrupt), self.record_tx(target=True) as db:
-            records.activate_handoff(db, released, location=self.target)
+            records.activate_handoff(db, released, location=self.target, files=self.observed(self.target_root))
             raise KeyboardInterrupt
         with self.target_tx() as db:
             self.assertEqual(records.read_handoff_record(db, "handoff-a").phase, records.HandoffPhase.RECEIVED)
@@ -252,7 +257,7 @@ class HandoffRecordTests(unittest.TestCase):
         self.prepare()
         with closing(sqlite3.connect(self.db_path, autocommit=True)) as db:
             # SQL은 필드/순서를 검사하지만 JSON의 의미까지 검증하지 않는다.
-            db.execute("UPDATE handoffs SET state='released',receipt_id='receipt-a',source_confirmation_json='{}'")
+            db.execute("UPDATE handoffs SET state='released',receipt_id='receipt-a',receipt_json='{}',source_confirmation_json='{}'")
         with self.assertRaises(Problem) as caught, self.tx() as db:
             records.read_handoff_record(db, "handoff-a")
         self.assertEqual(caught.exception.reason, "invalid_handoff_record")
