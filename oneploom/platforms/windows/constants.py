@@ -92,3 +92,14 @@ WAIT_ABANDONED = 0x00000080
 WAIT_TIMEOUT = 0x00000102
 WAIT_FAILED = 0xFFFFFFFF
 FileIdInfo = 18  # FILE_INFO_BY_HANDLE_CLASS의 SDK 열거자 이름.
+
+# 새 내부 폴더의 소유자/DACL 조회. 전체 SACL 특권은 요청하지 않는다.
+# https://learn.microsoft.com/en-us/windows/win32/secauthz/security-information
+# https://learn.microsoft.com/en-us/windows/win32/secauthz/access-rights-for-access-token-objects
+READ_CONTROL = 0x00020000
+TOKEN_QUERY = 0x0008
+TokenUser = 1  # TOKEN_INFORMATION_CLASS.
+OWNER_SECURITY_INFORMATION = 0x00000001
+SE_FILE_OBJECT = 1  # SE_OBJECT_TYPE.
+SDDL_REVISION_1 = 1
+ERROR_NO_TOKEN = 1008
