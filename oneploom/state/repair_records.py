@@ -64,6 +64,13 @@ def _hold_ids(attempt_id):
     return (attempt_id + ":repair-target", attempt_id + ":repair-source")
 
 
+def check_repair_window(db, handoff_id):
+    """인계 내용이 고정된 뒤 복구 기록을 추가해 원본/사본을 갈라놓지 않는다."""
+    _transaction(db)
+    if db.execute("SELECT 1 FROM handoffs WHERE attempt_id=?", (handoff_id,)).fetchone() is not None:
+        raise Problem("handoff_frozen", "인계 내용이 이미 고정됐습니다. 인계 재개를 먼저 확인하고 백업 복구 쓰기는 진행하지 않습니다.", 3)
+
+
 def _request(assessment, replacement):
     if (not isinstance(assessment, BackupRecoveryAssessment) or not isinstance(replacement, BackupReplacement)
             or replacement not in assessment.replacements):
@@ -127,6 +134,7 @@ def prepare_backup_repair(db, assessment, replacement, *, task_id, plan_id, atte
     if not all(is_identifier(value) for value in (task_id, plan_id, attempt_id)):
         raise Problem("invalid_repair_request", "복구의 작업, 계획과 시도 식별자가 필요합니다.", 2)
     request = _request(assessment, replacement)
+    check_repair_window(db, request["handoff_id"])
     encoded = json_object(request)
     previous = db.execute("SELECT a.task_id,a.plan_id,a.kind,r.request_json FROM attempts a "
                           "LEFT JOIN backup_repairs r ON r.attempt_id=a.id WHERE a.id=?", (attempt_id,)).fetchone()
@@ -173,6 +181,7 @@ def prepare_repair_candidate(db, *, attempt_id, candidate_id, path):
     if not is_identifier(candidate_id):
         raise Problem("invalid_repair_request", "후보 식별자가 필요합니다.", 2)
     request = read_repair_request(db, attempt_id)
+    check_repair_window(db, request["handoff_id"])
     relative = _relative(path)
     target = _relative(request["target_path"])
     source = _relative(request["source_path"])
@@ -223,6 +232,7 @@ def record_repair_observation(db, *, observation_id, candidate_id, phase, observ
     if row is None:
         raise Problem("repair_candidate_missing", "생성 전 후보 준비가 없습니다.", 3)
     request = read_repair_request(db, row[0])
+    check_repair_window(db, request["handoff_id"])
     current = next(item for item in read_repair_candidates(db, row[0]) if item.id == candidate_id)
     if phase is RepairPhase.CREATED:
         if (value.sha256, value.size) != (hashlib.sha256(b"").hexdigest(), 0):
@@ -242,7 +252,8 @@ def record_repair_observation(db, *, observation_id, candidate_id, phase, observ
 def finish_backup_repair(db, attempt_id):
     """배치 관측 뒤 시도 완료와 두 백업의 사용 의존 해제를 함께 저장한다."""
     _transaction(db)
-    read_repair_request(db, attempt_id)
+    request = read_repair_request(db, attempt_id)
+    check_repair_window(db, request["handoff_id"])
     if not any(item.phase is RepairPhase.PLACED for item in read_repair_candidates(db, attempt_id)):
         raise Problem("repair_not_placed", "배치 결과가 확인되지 않아 복구를 완료할 수 없습니다.", 3)
     row = db.execute("SELECT state,cancel_requested_at FROM attempts WHERE id=?", (attempt_id,)).fetchone()

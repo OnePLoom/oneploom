@@ -74,6 +74,34 @@ class FilePlacementTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "invalid_file_request")
         self.assertEqual(files.observe_file(self.source), self.expected)
 
+    def test_verified_context_reports_read_error_without_entering_body(self):
+        with patch.object(files, "_observe_stream", side_effect=OSError("injected read")):
+            with self.assertRaises(Problem) as caught:
+                with files.verified_file(self.source, expected=self.expected):
+                    self.fail("failed observation must not enter")
+        self.assertEqual(caught.exception.reason, "file_verification_failed")
+        self.assertEqual(files.observe_file(self.source), self.expected)
+
+    def test_verified_context_checks_after_body_and_keeps_original(self):
+        observe = files._observe_stream
+        calls = 0
+
+        def fail_after(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("injected final check")
+            return observe(*args)
+
+        entered = False
+        with patch.object(files, "_observe_stream", side_effect=fail_after):
+            with self.assertRaises(Problem) as caught:
+                with files.verified_file(self.source, expected=self.expected):
+                    entered = True
+        self.assertTrue(entered)
+        self.assertEqual(caught.exception.reason, "file_verification_failed")
+        self.assertEqual(files.observe_file(self.source), self.expected)
+
 
 if __name__ == "__main__":
     unittest.main()
