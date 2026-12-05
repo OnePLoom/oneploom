@@ -77,6 +77,15 @@ class FileState:
     sha256: str
 
 
+@dataclass(frozen=True)
+class FileObservation:
+    """보호하며 읽은 본문의 관측. 경로 소유나 보안 속성/추가 스트림 보존의 증명은 아니다."""
+
+    identity: str
+    sha256: str
+    size: int
+
+
 def file_api():
     """64비트 핸들과 문자열이 잘리지 않도록 Windows 함수의 형식을 지정한다."""
     api = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -431,14 +440,47 @@ def reserve_database(path: Path):
 
 def file_state(stream) -> FileState:
     """보호한 스트림에서 실제 파일 식별과 전체 본문 해시를 읽고 원래 읽기 위치로 돌아온다."""
+    info = os.fstat(stream.fileno())
+    digest, _ = _hash_content(stream)
+    return FileState(info.st_dev, info.st_ino, digest)
+
+
+def observe_file(path: Path) -> FileObservation:
+    """일반 파일의 전체 본문을 보호하며 읽고 전후 식별/크기/변경 시각을 대조한다."""
+    try:
+        with protected_file(path) as stream:
+            import msvcrt
+
+            api = file_api()
+            handle = msvcrt.get_osfhandle(stream.fileno())
+            identity = _observed_identity(api, handle)
+            before = os.fstat(stream.fileno())
+            digest, size = _hash_content(stream)
+            # 이름 변경 보호만으로 부모의 재분석 속성 변경까지 막지는 못한다.
+            with protected_parents(api, path):
+                check_handle(api, handle, path, directory=False)
+            after = os.fstat(stream.fileno())
+            if (identity != _observed_identity(api, handle)
+                    or before.st_size != size or after.st_size != size
+                    or before.st_mtime_ns != after.st_mtime_ns):
+                raise Problem("file_changed", "파일을 읽는 동안 식별이나 내용 관측이 달라졌습니다. 기존 자료를 보존하고 다시 확인해 주세요.", 3)
+            observation = FileObservation(identity, digest, size)
+        return observation
+    except OSError as error:
+        raise Problem("file_read_failed", "파일 본문을 끝까지 읽지 못했습니다. 기존 자료와 기록을 보존해 주세요.", 3) from error
+
+
+def _hash_content(stream):
+    """본문만 순회해 해시와 실제 읽은 바이트 수를 반환하고 원래 읽기 위치를 복원한다."""
     position = stream.tell()
     try:
-        info = os.fstat(stream.fileno())
         stream.seek(0)
         digest = hashlib.sha256()
+        size = 0
         for block in iter(lambda: stream.read(READ_BUFFER_SIZE), b""):
             digest.update(block)
-        return FileState(info.st_dev, info.st_ino, digest.hexdigest())
+            size += len(block)
+        return digest.hexdigest(), size
     finally:
         stream.seek(position)
 

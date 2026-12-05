@@ -3,11 +3,14 @@
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
+from pathlib import Path
 from types import MappingProxyType
 from collections.abc import Mapping
 
 from ..errors import Problem
 from ..plans.validation import is_identifier
+from ..platforms.windows.files import FileObservation, directory_identity, observe_file, protected_directory
+from ..platforms.windows.paths import windows_path
 from .content import _check_reader, iter_database_content
 from .database import _check_runtime
 
@@ -19,6 +22,44 @@ class HandoffReferences:
     handoff_id: str
     database_sha256: str
     records: Mapping[str, tuple]
+
+
+@dataclass(frozen=True)
+class HandoffFileObservation:
+    """알려진 상태 루트의 명시된 파일 하나. 최종 인계 목록이나 파일의 필수 여부가 아니다."""
+
+    path: str
+    root_identity: str
+    file: FileObservation
+
+
+def observe_handoff_file(state_root: Path, relative_path: str) -> HandoffFileObservation:
+    """상태 루트 밖으로 나가지 않고 일반 파일의 본문/식별을 확인한다.
+
+    루트가 이 인계에 속하는지는 호출자가 먼저 확인해야 한다. 없는 파일을 정리된
+    부재로 인정하거나 경로를 자동 교정하지 않으며, DB/일반 파일은 쓰지 않는다.
+    실제 파일 관측은 DB 조회 트랜잭션을 닫은 뒤 수행하고 목록 저장 전 재대조한다.
+    """
+    try:
+        if not isinstance(state_root, Path):
+            raise ValueError("상태 루트의 절대 Path가 필요합니다.")
+        relative = windows_path(relative_path, relative=True)
+        if any(part in ("", ".", "..") for part in relative_path.replace("\\", "/").split("/")):
+            raise ValueError("축약하지 않은 상대 파일 경로가 필요합니다.")
+        if len(relative.parts) == 1 and relative.name.casefold() in {
+            "state.db" + suffix for suffix in ("", "-journal", "-wal", "-shm")
+        }:
+            raise ValueError("현용 DB와 보조 파일은 일반 파일 조회 대상이 아닙니다.")
+    except ValueError as error:
+        raise Problem("invalid_handoff_file", "인계할 일반 파일의 상태 루트와 상대 경로를 확인해 주세요.", 2) from error
+
+    with protected_directory(state_root):
+        root_identity = directory_identity(state_root)
+        observation = observe_file(state_root.joinpath(*relative.parts))
+        if directory_identity(state_root) != root_identity:
+            raise Problem("state_identity_changed", "파일을 확인하는 동안 상태 폴더 식별이 달라졌습니다. 기존 자료를 보존해 주세요.", 3)
+        result = HandoffFileObservation(relative_path, root_identity, observation)
+    return result
 
 
 def database_fingerprint(db, *, handoff_id):
