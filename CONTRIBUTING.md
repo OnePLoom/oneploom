@@ -189,7 +189,8 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |
 | [state/setup.py](oneploom/state/setup.py) | 프로젝트 위치별 최초 보존 폴더의 확보와 기존 후보 발견 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
-| [projects/planning.py](oneploom/projects/planning.py) | 실제 WIKI 입력의 최초 준비와 현용 연결 변경의 계획 구성 |
+| [projects/planning.py](oneploom/projects/planning.py) | 외부 WIKI 입력의 최초 준비와 현용 연결 변경의 계획 구성 |
+| [projects/local_setup.py](oneploom/projects/local_setup.py) | 공유 내부 WIKI를 유지하는 첫 로컬 준비 계획과 현재 조건 대조 |
 | [projects/changes.py](oneploom/projects/changes.py) | 승인한 연결 계획의 재대조, 현용 값과 적용 관측의 동일 DB 저장 |
 | [projects/store.py](oneploom/projects/store.py) | 확인한 DB의 현용 연결/작업 폴더 대조와 단일 연결 변경 계획의 해석 |
 | [projects/recovery.py](oneploom/projects/recovery.py) | 아직 실행/인계하지 않은 유일한 최초 기록의 읽기 전용 재조회 |

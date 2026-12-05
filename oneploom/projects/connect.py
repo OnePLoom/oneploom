@@ -26,6 +26,7 @@ from .discovery import find_module, resolve_project
 from .exclusion import protected_state_exclusion
 from .layout import LOCAL_DIRECTORY
 from .loading import find_state_database, load_connection
+from . import local_setup
 from .planning import connection_module, connection_values, prepare_connection, prepare_initial_connection
 from .store import parse_connection_change, read_settings
 
@@ -52,6 +53,13 @@ def _check_owner(db, root):
     if (row is None or row[0] != module.project_id or not isinstance(row[1], str) or Path(row[1]) != root
             or row[2] != directory_identity(root)):
         raise Problem("state_mismatch", "계획의 실제 작업 사본과 현재 프로젝트가 다릅니다.", 3)
+
+
+def _read_review(db, task_id):
+    row = db.execute("SELECT json_extract(request_json,'$.operation') FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if row is None or row[0] not in ("wiki.connect", local_setup.OPERATION):
+        raise Problem("connection_plan_mismatch", "이 작업은 연결 변경이나 첫 로컬 준비가 아닙니다.", 3)
+    return read_review(db, [task_id], operation=row[0])
 
 
 def _parse_reference(value):
@@ -98,11 +106,14 @@ def _locate(root, reference):
 def _bound_review(db, root, reference):
     incoming = _parse_reference(reference)
     _check_owner(db, root)
-    current = read_review(db, [incoming.task_id], operation="wiki.connect")
+    current = _read_review(db, incoming.task_id)
     if (current.db_id != reference["db_id"] or current.sha256 != reference["sha256"]
             or current.plans[0].plan_id != incoming.plan_id):
         raise Problem("plan_changed", "준비한 연결 계획의 내용이나 식별이 달라졌습니다.", 3)
-    plan, *_ = parse_connection_change(current.scope_json)
+    if current.operation == local_setup.OPERATION:
+        plan, = json.loads(current.scope_json)["plans"]
+    else:
+        plan, *_ = parse_connection_change(current.scope_json)
     module = find_module(root)
     if plan["target"] != {"project_id": module.project_id, "project_root": str(root),
                           "module_path": module.path.relative_to(root).as_posix()}:
@@ -116,12 +127,14 @@ def _pending_review(db, root):
     pending = []
     for task_id, plan_id in db.execute(
             "SELECT t.id,t.current_change_plan_id FROM tasks t WHERE "
-            "json_extract(t.request_json,'$.operation')='wiki.connect' AND NOT EXISTS "
+            "json_extract(t.request_json,'$.operation') IN ('wiki.connect','local.prepare') AND NOT EXISTS "
             "(SELECT 1 FROM attempts a JOIN attempt_connections c ON c.attempt_id=a.id "
-            "WHERE a.plan_id=t.current_change_plan_id AND a.state='ended')"):
+            "WHERE a.plan_id=t.current_change_plan_id AND a.state='ended') AND NOT EXISTS "
+            "(SELECT 1 FROM attempts a JOIN handoffs h ON h.attempt_id=a.id "
+            "WHERE a.plan_id=t.current_change_plan_id AND h.state='active')"):
         decision = read_current_decision(db, plan_id)
         if decision is None or decision[3] != PlanDecision.CANCELLED:
-            pending.append(read_review(db, [task_id], operation="wiki.connect"))
+            pending.append(_read_review(db, task_id))
             if len(pending) > 1:
                 raise Problem("connection_plans_ambiguous", "미완료 연결 계획이 여러 개입니다. 기존 작업을 먼저 확인해 주세요.", 3)
     return pending[0] if pending else None
@@ -138,7 +151,7 @@ def _check_setup(db, root, path):
     _check_owner(db, root)
     # 최초 폴더의 원래 작업을 보존한다. 취소 뒤 새 계획은 별도 작업으로 같은 DB에 쌓인다.
     row = db.execute("SELECT request_json FROM tasks WHERE id=?", (path.parent.name,)).fetchone()
-    if row is None or json.loads(row[0]).get("operation") != "wiki.connect":
+    if row is None or json.loads(row[0]).get("operation") not in ("wiki.connect", local_setup.OPERATION):
         raise Problem("setup_task_mismatch", "최초 폴더와 원래 연결 작업이 맞지 않습니다.", 3)
 
 
@@ -147,6 +160,10 @@ def _reuse_plan(db, root, path, module, wiki_path):
     pending = _pending_review(db, root)
     if pending is None:
         return None
+    if pending.operation == local_setup.OPERATION:
+        local_setup.local_target(root, module, wiki_path)
+        local_setup.check_local_review(db, root, pending)
+        return ConnectionPlan(path, pending)
     plan, before, after, revision, *_ = parse_connection_change(pending.scope_json)
     values, mapping = connection_values(root, module, wiki_path, saved.values)
     if after != values or saved.revision != revision or saved.values != before:
@@ -157,14 +174,21 @@ def _reuse_plan(db, root, path, module, wiki_path):
     return ConnectionPlan(path, pending)
 
 
-def prepare_request(root: Path, wiki_path: str, *, initialize_local=False):
+def prepare_request(root: Path, wiki_path: str | None = None, *, initialize_local=False):
     """계획만 보존한다. 새 로컬 준비는 명시한 경우만 허용하고 기존 자료를 초기화하지 않는다."""
-    module = connection_module(root)
-    values, _ = connection_values(root, module, wiki_path, {})
-    wiki_path = values["wiki_path"]
+    module = _project(root)
+    internal = module.wiki["path"] is not None
+    if internal:
+        local_setup.local_target(root, module, wiki_path)
+    else:
+        if not isinstance(wiki_path, str) or not wiki_path.strip():
+            raise Problem("wiki_path_required", "외부 WIKI에는 연결할 경로가 필요합니다.", 3)
+        module = connection_module(root)
+        values, _ = connection_values(root, module, wiki_path, {})
+        wiki_path = values["wiki_path"]
     if type(initialize_local) is not bool:
         raise Problem("invalid_connection_request", "새 작업 사본의 초기 준비 여부를 확인해 주세요.", 2)
-    with directory_ownership(root):
+    with directory_ownership(root) as abandoned:
         # 승인된 중단 작업을 먼저 닫는다. 옛 WIKI 부재만으로 경로 변경을 막지는 않는다.
         _resume(root, require_connection=False)
         local = find_state_database(root)
@@ -178,17 +202,24 @@ def prepare_request(root: Path, wiki_path: str, *, initialize_local=False):
                 db_id = db.execute("SELECT db_id FROM metadata").fetchone()[0]
             if pending:
                 return pending
+            if internal and local:
+                load_connection(root)
+                return None
             exclusion = protected_state_exclusion(root) if local else nullcontext()
             with exclusion, transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as db:
-                review = prepare_connection(db, root, wiki_path, task_id=str(uuid4()), plan_id=str(uuid4()),
-                                            verification_id=str(uuid4()))
+                identifiers = dict(task_id=str(uuid4()), plan_id=str(uuid4()), verification_id=str(uuid4()))
+                review = (local_setup.prepare_local(db, root, **identifiers) if internal else
+                          prepare_connection(db, root, wiki_path, **identifiers))
             return ConnectionPlan(path, review) if review else None
         if not initialize_local:
             raise Problem("local_setup_confirmation_required", "로컬 DB가 없습니다. 새 작업 사본의 첫 준비인지, 기존 기록이 유실된 것인지 먼저 확인해 주세요.", 3)
+        if abandoned:
+            raise Problem("state_recovery_required", "이전 실행의 비정상 종료가 관측됐습니다. 남은 기록을 확인한 뒤 새 준비를 진행해 주세요.", 3)
         with reserve_setup_record(root, str(uuid4())) as folder:
             path = folder / "state.db"
-            review = prepare_initial_connection(path, root, wiki_path, db_id=str(uuid4()), task_id=folder.name,
-                                                plan_id=str(uuid4()), verification_id=str(uuid4()))
+            identifiers = dict(db_id=str(uuid4()), task_id=folder.name, plan_id=str(uuid4()), verification_id=str(uuid4()))
+            review = (local_setup.prepare_initial_local(path, root, **identifiers) if internal else
+                      prepare_initial_connection(path, root, wiki_path, **identifiers))
         return ConnectionPlan(path, review)
 
 
@@ -202,8 +233,14 @@ def _apply_saved(root, path, review, decision_id):
         if decision is None or (decision[0], decision[3], decision[4]) != (decision_id, PlanDecision.APPROVED, review.sha256):
             raise Problem("connection_not_approved", "같은 범위의 최신 승인이 아닙니다. 기존 결정을 되살리지 않습니다.", 3)
         handoffs = db.execute("SELECT attempt_id FROM handoffs").fetchall()
+        internal = review.operation == local_setup.OPERATION
+        if internal and path != local:
+            local_setup.check_local_review(db, root, review)
+        if internal and path == local:
+            if handoffs != [("handoff-" + identifier,)] or read_handoff_record(db, handoffs[0][0]).phase is not HandoffPhase.ACTIVE:
+                raise Problem("local_setup_incomplete", "첫 로컬 준비의 인계가 완료되지 않았습니다. 원래 기록으로 재개해 주세요.", 3)
     with protected_state_exclusion(root, prepare=path != local):
-        if path == local or not handoffs:
+        if not internal and (path == local or not handoffs):
             with transaction(path, db_id=review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
                 apply_connection(db, root, review, decision_id=decision_id, attempt_id=identifier)
         if path != local:
@@ -273,7 +310,7 @@ def _resume_setup(root, path, *, require_connection, interrupted_target=None):
                 if require_connection:
                     raise Problem("connection_not_approved", "최초 연결 계획을 확인해야 합니다. 자동 승인하지 않습니다.", 3)
                 return None
-            pending = read_review(db, [applied[0][0]], operation="wiki.connect")
+            pending = _read_review(db, applied[0][0])
         current = read_current_decision(db, pending.plans[0].plan_id)
     if current is None or current[3] != PlanDecision.APPROVED:
         if require_connection:
