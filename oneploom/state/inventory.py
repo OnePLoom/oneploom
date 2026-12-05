@@ -47,6 +47,8 @@ def _known_files(registered, backups):
     if len(backups) != len(expected_backups) or {item.manifest.id for item in backups} != set(expected_backups):
         raise Problem("invalid_handoff_inventory", "같은 DB에서 조회한 모든 백업의 관측이 필요합니다.", 2)
     for item in backups:
+        if item.missing:
+            raise Problem("incomplete_backup", "유실된 사본이 있는 백업은 인계할 수 없습니다. 복구 상태를 먼저 확인해 주세요.", 3)
         row = expected_backups[item.manifest.id]
         if (item.manifest.attempt_id != row["attempt_id"]
                 or item.observation.path != row["manifest_path"]
