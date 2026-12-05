@@ -11,6 +11,7 @@ from ..platforms.windows.files import (check_file_path, file_api, handle_path,
                                        protected_directory)
 from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.paths import local_app_data, windows_path
+from ..platforms.windows.security import private_directory
 
 
 def _setup_location(root):
@@ -92,5 +93,5 @@ def reserve_setup_record(root: Path, task_id: str):
             if _existing_records(directory):
                 raise Problem("setup_records_pending", "이 프로젝트 위치의 최초 보존 기록이 남아 있습니다. 기존 작업을 확인한 뒤 재개해 주세요.", 3)
             path = directory / task_id
-            protection.enter_context(protected_directory(path, create=True, exclusive=True))
+            protection.enter_context(private_directory(path))
             yield path

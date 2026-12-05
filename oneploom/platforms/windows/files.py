@@ -267,7 +267,7 @@ def protected_file(path: Path, *, rename=False, read_shared=False):
             yield stream
 
 
-def create_handle(parent, name, *, access, share=0, directory=False):
+def create_handle(parent, name, *, access, share=0, directory=False, security_descriptor=None):
     """보호한 부모의 새 이름만 연다. 접근과 공유는 사용 목적을 아는 내부 호출자가 정한다."""
     api = ctypes.WinDLL("ntdll", use_last_error=True)
     api.NtCreateFile.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
@@ -288,7 +288,7 @@ def create_handle(parent, name, *, access, share=0, directory=False):
     # 뒤늦게 바뀐 폴더 연결을 따라가지 않는다.
     attributes = ObjectAttributes(ctypes.sizeof(ObjectAttributes), parent,
                                   ctypes.pointer(name_info), win32.OBJ_CASE_INSENSITIVE | win32.OBJ_DONT_REPARSE,
-                                  None, None)
+                                  security_descriptor, None)
     handle = wintypes.HANDLE()
     status = IoStatus()
     # 동기 입출력에 필요한 SYNCHRONIZE도 호출자의 접근에 포함한다. 특권 활성화는 없다.

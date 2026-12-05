@@ -164,6 +164,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/repair.py](oneploom/state/repair.py) | 등록 백업의 유실 진단, 동일 내용 출처 대조와 정리 사용 차단 확인 |
 | [platforms/windows/files.py](oneploom/platforms/windows/files.py) | Windows 핸들을 통한 파일/폴더 보호와 생성, 검증한 본문의 새 후보 복사, 이름 변경과 실제 객체 식별 조회 |
 | [platforms/windows/ownership.py](oneploom/platforms/windows/ownership.py) | 실제 폴더 식별에 따른 실행 소유 획득/반환과 경합/종료 구별 |
+| [platforms/windows/security.py](oneploom/platforms/windows/security.py) | 새 내부 폴더의 소유자/접근 규칙을 생성 시 적용하고 확인. 기존 권한 수정과 호스트 승인은 별도 |
 | [platforms/windows/constants.py](oneploom/platforms/windows/constants.py) | 경로/파일/실행 소유 API에서 사용하는 표준 라이브러리에 없는 Windows SDK 정의 |
 | [plans/models.py](oneploom/plans/models.py) | 작업, 계획, 확인 입력 자료형과 의미별 고정 값 |
 | [plans/validation.py](oneploom/plans/validation.py) | 입력 형식, 고정 값, 선행 관계와 검사 의무의 검증 |
@@ -205,6 +206,8 @@ DB 내용은 `state.content.iter_database_content`가 열린 트랜잭션에서 
 `projects.recovery`는 기존 발견, DB 읽기와 계획 검사를 조합한다. 현재 DB 위치의 확인은 `loading.find_state_database`, 연결 계획의 해석은 `store.parse_connection_change`를 재사용한다. 후자는 적용 함수와 같은 계약을 사용하며 state에 프로젝트 복구 코드를 넣지 않는다. 반환한 계획은 조회 시점의 결과이므로 실제 반영에서는 실행 소유와 현재 입력, 승인 범위를 다시 확인해야 한다.
 
 ## 검사와 문서
+
+`tests.platforms.windows.test_security`는 실제 Windows에서 넓은 부모 권한의 차단, 자식 파일/SQLite journal의 상속, 기존 파일/폴더와 연결 경로의 보존, 조회 오류와 프로세스 종료 후 상태를 확인한다. 현재 실행 계정의 검증이며 다른 로그인 계정, 조직 정책과 실제 Codex 실행 환경까지 지원한다는 증명은 아니다. 호스트 검사는 제품 단위 검사와 별도로 조건을 기록한다.
 
 `tests.codex.test_discovery`는 실제 Windows 파일과 정션을 사용한 합성 설치에서 경로 선택, npm 진입 대조, Node 선택, 입력 보존과 실패 시 다른 설치로 바꾸지 않는 동작을 검사한다. 실제 Codex를 설치하거나 실행하지 않으므로 버전/도움말, 대화 입력과 종료 검증은 별도 근거로 남긴다. 발견 함수는 프로젝트/DB를 참조하지 않으며 호스트 연결이 이 결과를 소비한다. npm 명령 형식의 출처와 ISC 고지는 [외부 자료 고지](THIRD_PARTY_NOTICES.md)에 둔다.
 
