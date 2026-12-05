@@ -139,10 +139,12 @@ def close_handle(api, handle):
         raise Problem("file_close_failed", "파일 보호 핸들을 반환하지 못했습니다. 실제 파일 상태를 확인해 주세요.")
 
 
-def open_existing(api, path, *, directory, rename=False, share=None):
+def open_existing(api, path, *, directory, rename=False, share=None, read_security=False):
     """재분석 지점을 따라가지 않고 기존 대상만 연다. 부모의 삭제 공유는 허용하지 않는다."""
     # 접근 0이나 READ_ATTRIBUTES만으로는 빈 폴더의 이름 변경이 막히지 않았다.
     access = win32.FILE_TRAVERSE if directory else win32.GENERIC_READ
+    if read_security:
+        access |= win32.READ_CONTROL
     if rename and not directory:
         access |= win32.DELETE  # 이름 변경 권한. 본문 쓰기 권한은 추가하지 않는다.
     # 자식 이름 변경에도 부모의 쓰기 공유가 필요하다. 부모 자체의 이름 변경은 DELETE 공유로 제한한다.

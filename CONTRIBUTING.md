@@ -177,6 +177,8 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/handoff_format.py](oneploom/state/handoff_format.py), [state/handoff_manifest.py](oneploom/state/handoff_manifest.py) | 인계 목록/수신 형식과 실제 등록 관측에서의 목록 생성 |
 | [state/handoff_copy.py](oneploom/state/handoff_copy.py) | 실제 준비 기록에 맞는 빈 DB 후보 재개와 완성한 사본의 읽기 전용 대조 |
 | [state/handoff_files.py](oneploom/state/handoff_files.py), [state/handoff_progress.py](oneploom/state/handoff_progress.py) | 고정 목록의 본문 복사와 생성/검증 기록, 중단 뒤 같은 완성 사본 재사용. 최종 수신/보호 검증은 별도 |
+| [state/handoff_execution.py](oneploom/state/handoff_execution.py) | 준비된 인계의 보호/복사/수신/활성화와 같은 단계의 재개. 상위 프로젝트 승인/제외는 호출자 책임 |
+| [platforms/windows/metadata.py](oneploom/platforms/windows/metadata.py) | 내부 자료의 추가 스트림, 특수 속성과 접근 조건 조회. 미지원/조회 실패 시 보존 |
 | [state/handoff_records.py](oneploom/state/handoff_records.py), [state/access.py](oneploom/state/access.py) | 인계 단계/수신 저장과 실제 운영 위치의 접근 검사 |
 | [state/inventory.py](oneploom/state/inventory.py) | 등록/백업 관측과 실제 폴더의 대조, active와 미등록 자료 확인. 최종 복사 허가는 별도 |
 | [state/header.py](oneploom/state/header.py) | SQLite를 열기 전 파일 머리말과 지원하는 journal 형식 검사 |

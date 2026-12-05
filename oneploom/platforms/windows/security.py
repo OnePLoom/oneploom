@@ -9,7 +9,7 @@ from pathlib import Path
 from ...errors import Problem
 from . import constants as win32
 from .files import (check_file_path, check_handle, close_handle, create_handle,
-                    file_api, file_identity, protected_parents)
+                    file_api, file_identity, open_existing, protected_parents)
 
 
 class SidAndAttributes(ctypes.Structure):
@@ -18,7 +18,8 @@ class SidAndAttributes(ctypes.Structure):
     _fields_ = [("sid", ctypes.c_void_p), ("attributes", wintypes.DWORD)]
 
 
-def _security_api():
+def security_api():
+    """Windows 보안 조회에서 공유하는 DLL 형식. 호출 자체로 권한을 바꾸지 않는다."""
     api = ctypes.WinDLL("advapi32", use_last_error=True)
     pointer = ctypes.POINTER(ctypes.c_void_p)
     api.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
@@ -91,7 +92,7 @@ def _access_text(api, kernel, descriptor):
         _free(kernel, text)
 
 
-def _check_access(api, kernel, handle, expected):
+def _check_access(api, kernel, handle, expected, *, inherited=False):
     descriptor = ctypes.c_void_p()
     error = api.GetSecurityInfo(handle, win32.SE_FILE_OBJECT,
                                 win32.OWNER_SECURITY_INFORMATION | win32.DACL_SECURITY_INFORMATION,
@@ -101,25 +102,66 @@ def _check_access(api, kernel, handle, expected):
                       f"새 상태 폴더의 소유자와 접근 권한을 조회하지 못했습니다. Windows 오류: {error}.", 3)
     try:
         # 직접 생성한 단순 정책의 정규화 표현을 비교한다. 임의 ACL의 의미 동등성 검사가 아니다.
-        if _access_text(api, kernel, descriptor) != expected:
+        actual = _access_text(api, kernel, descriptor)
+        if inherited:
+            # 명시/자동 상속의 표식은 허용 계정과 접근 mask를 바꾸지 않는다.
+            # 새 자식의 단순 ACE 두 표현만 허용하며 보호/거부/조건부 ACE는 완화하지 않는다.
+            actual = actual.replace("D:AI(", "D:(").replace(";OICIID;", ";OICI;").replace(";ID;", ";;")
+        if actual != expected:
             raise Problem("state_protection_changed", "상태 폴더의 접근 규칙이 준비한 내용과 다릅니다. 자료를 보존합니다.", 3)
     finally:
         _free(kernel, descriptor)
 
 
+def check_private_child(path: Path, *, directory=False):
+    """새 내부 루트에서 상속받은 자식의 소유자/허용 범위를 조회만 한다.
+
+    최초 인계 중 제품이 생성한 자식에 한정한다. 실제 호스트가 권한을 추가한
+    운영 폴더나 임의 사용자 파일에 이 단순 정책을 강제하지 않는다.
+    """
+    check_file_path(path)
+    api, kernel = security_api(), file_api()
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.GetCurrentThread.restype = wintypes.HANDLE
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.LocalFree.restype = ctypes.c_void_p
+    owner = _process_user(api, kernel)
+    inheritance = "OICI" if directory else ""
+    policy = f"O:{owner}D:(A;{inheritance};FA;;;{owner})(A;{inheritance};FA;;;SY)(A;{inheritance};FA;;;BA)"
+    descriptor = ctypes.c_void_p()
+    _require(api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        policy, win32.SDDL_REVISION_1, ctypes.byref(descriptor), None))
+    try:
+        expected = _access_text(api, kernel, descriptor)
+        with protected_parents(kernel, path):
+            handle = open_existing(kernel, path, directory=directory, read_security=True,
+                                   share=win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE)
+            try:
+                check_handle(kernel, handle, path, directory=directory)
+                _check_access(api, kernel, handle, expected, inherited=True)
+            finally:
+                close_handle(kernel, handle)
+    finally:
+        _free(kernel, descriptor)
+
+
 @contextmanager
-def private_directory(path: Path):
+def private_directory(path: Path, *, create=True):
     """현재 실행 계정, SYSTEM과 관리자만 허용한 새 폴더를 확보하고 확인한다.
 
     생성 전에 소유자와 보호 DACL을 지정하며 자식에게 같은 허용을 상속한다.
-    기존 이름은 빈 폴더여도 재사용/권한 변경하지 않는다. 실패/중단 뒤 남은 폴더도
+    기본 생성은 기존 이름을 재사용하지 않는다. create=False는 호출자가 같은 인계의
+    폴더 식별을 확인한 재개에서 정책을 조회만 하는 경로다. 기존 권한을 바꾸지 않는다.
+    실패/중단 뒤 남은 폴더도
     삭제하지 않는다. 전체 감사 정책 복제, 암호화, Codex 접근 승인과 인계 활성화는
     이 함수의 책임이 아니다. 관리자 접근이나 소유자의 의도적인 변경을 차단하지 않는다.
     """
     if os.name != "nt":
         raise Problem("unsupported_platform", "개인 상태 권한의 현재 지원 대상은 Windows입니다.", 5)
     check_file_path(path)
-    api = _security_api()
+    if type(create) is not bool:
+        raise Problem("invalid_file_request", "내부 폴더의 생성 또는 재조회 여부를 확인해 주세요.", 2)
+    api = security_api()
     kernel = file_api()
     kernel.GetCurrentProcess.restype = wintypes.HANDLE
     kernel.GetCurrentThread.restype = wintypes.HANDLE
@@ -135,10 +177,13 @@ def private_directory(path: Path):
     try:
         expected = _access_text(api, kernel, descriptor)
         with protected_parents(kernel, path) as parent:
-            handle = create_handle(parent, path.name, directory=True, security_descriptor=descriptor,
-                                   access=win32.FILE_TRAVERSE | win32.FILE_READ_ATTRIBUTES
-                                          | win32.READ_CONTROL | win32.SYNCHRONIZE,
-                                   share=win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE)
+            if create:
+                handle = create_handle(parent, path.name, directory=True, security_descriptor=descriptor,
+                                       access=win32.FILE_TRAVERSE | win32.FILE_READ_ATTRIBUTES
+                                              | win32.READ_CONTROL | win32.SYNCHRONIZE,
+                                       share=win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE)
+            else:
+                handle = open_existing(kernel, path, directory=True, read_security=True)
             try:
                 check_handle(kernel, handle, path, directory=True)
                 identity = file_identity(kernel, handle)
