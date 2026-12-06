@@ -105,10 +105,10 @@ def check_local_review(db, root, review):
     except (KeyError, TypeError, ValueError) as error:
         raise Problem("local_setup_changed", "지원하는 첫 로컬 준비의 계획 구조가 아닙니다.", 3) from error
     expected = {"root": "code", "path": task.details["state_path"]}
-    row = db.execute("SELECT revision,wiki_path,codex_path,launch_args,launch_context FROM current_connection").fetchone()
+    row = db.execute("SELECT revision,wiki_path,codex_path FROM current_connection").fetchone()
     if (review.operation != OPERATION or plan["target"] != task.target or plan["request"] != task.request
             or plan["change"]["context"] != task.context or plan["change"]["details"] != task.details
-            or row != (0, None, None, None, None)
+            or row != (0, None, None)
             or change["action"] != ChangeAction.CREATE or change["target"] != ChangeTarget.FILE
             or change["details"] != expected or change["candidate_id"] is not None
             or change["unit_id"] != unit["id"] or unit["dependencies"]

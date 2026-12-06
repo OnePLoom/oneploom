@@ -26,7 +26,6 @@ class ConnectRequestTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), before)
         saved = load_connection(self.root)
         self.assertEqual(saved.codex_path, Path("C:/Programs/codex.exe"))
-        self.assertEqual(saved.launch["args"], self.args)
 
     def test_same_pending_plan_reuses_reference_without_more_writes(self):
         prepared = connect.prepare_request(self.root, str(self.wiki))

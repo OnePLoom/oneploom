@@ -23,7 +23,7 @@ class RuntimeTests(unittest.TestCase):
         self.root = self.base / "project"; self.root.mkdir()
         self.wiki = self.base / "wiki"; self.wiki.mkdir()
         self.mapping = self.wiki / "map.json"; self.mapping.write_text("{}")
-        self.connection = Connection(self.wiki, self.mapping, None, None)
+        self.connection = Connection(self.wiki, self.mapping, None)
         self.installation = CodexInstallation(InstallationKind.NATIVE, Path(sys.executable), (sys.executable,))
         self.discovery = patch("oneploom.codex.runtime.discover_codex", return_value=self.installation)
         self.discover = self.discovery.start(); self.addCleanup(self.discovery.stop)
@@ -38,7 +38,6 @@ class RuntimeTests(unittest.TestCase):
         resolve.assert_not_called()
         self.assertNotIn("resume", launch.command)
         self.assertIn("selected", launch.command)
-        self.assertEqual(launch.permission_status, "inherited_unverified")
         self.assertIsNone(launch.session)
 
     def test_resume_picker_has_no_forced_last_or_session_query(self):
@@ -61,15 +60,16 @@ class RuntimeTests(unittest.TestCase):
                 self.prepare(operation="resume", session="other")
         start.assert_not_called()
 
-    def test_unverified_saved_permissions_are_not_automatically_reused(self):
-        self.connection.launch = {"args": ["--sandbox", "workspace-write"], "context": "a" * 64}
-        with self.assertRaises(Problem) as error:
-            self.prepare()
-        self.assertEqual(error.exception.reason, "saved_permissions_unverified")
-        launch = self.prepare(arguments=["--sandbox", "read-only"])
-        self.assertEqual(launch.permission_status, "explicit_unverified")
-        self.assertNotIn("workspace-write", launch.command)
-        self.assertEqual(self.connection.launch["args"], ["--sandbox", "workspace-write"])
+    def test_each_launch_uses_only_its_explicit_options_without_saving_policy(self):
+        first = self.prepare(arguments=["--sandbox", "workspace-write", "--model", "chosen"])
+        later = self.prepare(arguments=["--sandbox", "read-only"])
+        default = self.prepare()
+        self.assertIn("workspace-write", first.command)
+        self.assertEqual(later.command[1:3], ("--sandbox", "read-only"))
+        self.assertNotIn("workspace-write", later.command)
+        self.assertNotIn("chosen", later.command)
+        self.assertEqual(default.command, (sys.executable, "--cd", str(self.root),
+                                           "--add-dir", str(self.wiki)))
 
     def test_invalid_start_with_session_never_queries(self):
         with self.assertRaises(Problem) as error:
@@ -108,6 +108,26 @@ class RuntimeTests(unittest.TestCase):
         observed = json.loads(output.read_text())
         self.assertEqual(observed, {"args": literal, "cwd": str(self.root), "env": "retained"})
         self.assertEqual(signal.getsignal(signal.SIGINT), previous)
+
+    def test_host_reads_changed_settings_at_execution_without_product_reapproval(self):
+        from dataclasses import replace
+        home = self.base / "host-settings"; home.mkdir()
+        config = home / "config.toml"
+        config.write_text('sandbox_mode="workspace-write"\n', encoding="utf8")
+        output = self.base / "settings-observed.json"
+        script = self.base / "host.py"
+        script.write_text("import json,os,sys,tomllib\nfrom pathlib import Path\n"
+                          "config=Path(os.environ['CODEX_HOME'])/'config.toml'\n"
+                          "Path(sys.argv[1]).write_text(json.dumps(tomllib.loads(config.read_text(encoding='utf8'))))\n",
+                          encoding="utf8")
+        # 제품 실행 인계를 검사하는 실제 자식이다. 실제 Codex 권한 적용 증거는 별도다.
+        launch = replace(self.prepare(), command=(sys.executable, "-B", str(script), str(output)))
+        config.write_text('sandbox_mode="read-only"\nmodel="user-changed"\n', encoding="utf8")
+        expected = config.read_bytes()
+        with patch("oneploom.codex.runtime.load_connection", return_value=self.connection), patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            self.assertEqual(run_launch(launch), 0)
+        self.assertEqual(json.loads(output.read_text()), {"sandbox_mode": "read-only", "model": "user-changed"})
+        self.assertEqual(config.read_bytes(), expected)
 
     def test_interactive_child_does_not_get_timeout_pipes_or_retries(self):
         launch = self.prepare()

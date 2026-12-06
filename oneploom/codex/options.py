@@ -16,8 +16,6 @@ _FLAGS = {"--oss", "--search", "--no-alt-screen", "--no-daemon", "--strict-confi
           "--dangerously-bypass-hook-trust", "--include-non-interactive"}
 _SHORT = {"-m": "--model", "-p": "--profile", "-s": "--sandbox",
           "-a": "--ask-for-approval", "-c": "--config", "-C": "--cd", "-i": "--image"}
-_PERMISSION_KEYS = {"sandbox_mode", "sandbox_workspace_write", "default_permissions",
-                    "permissions", "approval_policy", "approvals_reviewer", "windows"}
 
 
 @dataclass(frozen=True)
@@ -25,7 +23,6 @@ class RuntimeOptions:
     arguments: tuple[str, ...]
     query_arguments: tuple[str, ...]
     profile: str | None
-    explicit_permissions: bool
 
 
 def local_directory(value, base):
@@ -53,18 +50,9 @@ def parse_options(arguments, *, root, wiki_root, cwd, resume=False):
             value.encode("utf-8")
     except UnicodeError as error:
         raise Problem("invalid_codex_arguments", "Codex 옵션에 UTF-8로 표현할 수 없는 문자가 있습니다.", 2) from error
-    result, queries, extras, seen = [], [], [], {}
+    result, queries, extras = [], [], []
     profile = None
-    permission = False
     index = 0
-
-    def remember(key, value):
-        if key in seen and seen[key] != value:
-            raise Problem("conflicting_codex_arguments", "같은 Codex 설정에 서로 다른 값이 있습니다. 이번 실행의 선택을 하나로 지정해 주세요.", 3)
-        if key in seen:
-            return False
-        seen[key] = value
-        return True
 
     while index < len(arguments):
         original = arguments[index]
@@ -115,49 +103,25 @@ def parse_options(arguments, *, root, wiki_root, cwd, resume=False):
             if name == "--add-dir" and path != root and path not in extras:
                 extras.append(path)
         else:
-            key, comparison = name, value
             if name == "--config":
-                key, marker, raw = value.partition("=")
-                key = key.strip()
-                if not marker or not key or any(c in key for c in "\"'[] "):
-                    raise Problem("unsupported_codex_arguments", "config는 확인할 수 있는 dotted.key=value 형식으로 지정해 주세요.", 5)
-                if key == "cwd" or key.startswith(("cwd.", "codex_home", "sqlite_home", "worktree", "remote", "cloud")):
-                    raise Problem("conflicting_codex_arguments", "저장 위치나 작업 대상을 바꾸는 config는 프로젝트 연결에서 지원하지 않습니다.", 3)
+                # 작업 대상을 바꾸는 입력만 검사한다. 권한/모델의 값과 우선순위는 Codex가 해석한다.
+                key, marker, _ = value.partition("=")
                 try:
-                    comparison = tomllib.loads("value=" + raw)["value"]
-                except (ValueError, KeyError):
-                    comparison = raw
-                permission |= key.split(".", 1)[0] in _PERMISSION_KEYS
-                key = "config:" + key
-            elif name in {"--enable", "--disable"}:
-                key, comparison = "config:features." + value, name == "--enable"
-            elif name == "--sandbox":
-                key = "config:sandbox_mode"
-                permission = True
-            elif name == "--ask-for-approval":
-                key = "config:approval_policy"
-                permission = True
-            elif name == "--model":
-                key = "config:model"
+                    keys = tomllib.loads(key + "=0") if marker else {}
+                except ValueError:
+                    keys = {}  # 잘못된 Codex 설정의 진단도 Codex에 맡긴다.
+                if set(keys) & {"cwd", "worktree", "remote", "cloud"}:
+                    raise Problem("conflicting_codex_arguments", "작업 대상을 바꾸는 config는 프로젝트 연결에서 지원하지 않습니다.", 3)
             elif name == "--profile":
                 profile = value
-            elif name in {"--approve-for-me", "--dangerously-bypass-approvals-and-sandbox"}:
-                permission = True
-                remember("permission-shortcut", name)
-            if remember(key, comparison):
-                tokens = list(arguments[index:index + consumed])
-                result.extend(tokens)
-                if name in {"--config", "--enable", "--disable", "--strict-config"}:
-                    queries.extend(tokens)
+            tokens = list(arguments[index:index + consumed])
+            result.extend(tokens)
+            if name in {"--config", "--enable", "--disable", "--strict-config"}:
+                queries.extend(tokens)
         index += consumed
-    if "permission-shortcut" in seen and any(
-            key in seen for key in ("config:sandbox_mode", "config:default_permissions", "config:approval_policy")):
-        raise Problem("conflicting_codex_arguments", "권한 단축 옵션과 개별 권한 설정을 함께 덮어쓰지 않습니다. 하나의 방식을 선택해 주세요.", 3)
-    if "config:sandbox_mode" in seen and "config:default_permissions" in seen:
-        raise Problem("conflicting_codex_arguments", "sandbox와 권한 프로필을 동시에 선택하지 마세요.", 3)
     if wiki_root != root and not wiki_root.is_relative_to(root) and wiki_root not in extras:
         extras.append(wiki_root)
     result.extend(("--cd", str(root)))
     for path in extras:
         result.extend(("--add-dir", str(path)))
-    return RuntimeOptions(tuple(result), tuple(queries), profile, permission)
+    return RuntimeOptions(tuple(result), tuple(queries), profile)

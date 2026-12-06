@@ -32,7 +32,6 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
         connection = load_connection(self.root)
         self.assertEqual(connection.wiki_root, self.wiki)
         self.assertEqual(connection.codex_path, Path("C:/Programs/codex.exe"))
-        self.assertEqual(connection.launch, {"args": self.args, "context": "a" * 64})
         self.assertEqual(self.files(), before)
         self.assertFalse(self.local.exists())
 
@@ -53,7 +52,7 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
 
     def test_operational_fields_are_rejected_even_when_equal_to_database(self):
         for settings in ({"wiki_path": str(self.wiki)}, {"codex_path": "C:/Programs/codex.exe"},
-                         {"launch": {"args": self.args, "context": "a" * 64}}):
+                         {"launch": {"args": ["--sandbox", "workspace-write"], "context": "a" * 64}}):
             self.local_settings(**settings)
             with self.subTest(settings=list(settings)):
                 self.assert_rejected("invalid_config", lambda: load_connection(self.root))

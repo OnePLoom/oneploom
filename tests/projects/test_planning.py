@@ -37,7 +37,7 @@ class ConnectionPlanningTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(context["map"]["inode"], self.mapping.stat().st_ino)
         after = plan["change"]["details"]["after"]
         self.assertEqual(after, context["before"] | {"wiki_path": str(self.wiki)})
-        self.assertEqual(after["launch"], {"args": self.args, "context": "a" * 64})
+        self.assertEqual(after["codex_path"], "C:/Programs/codex.exe")
         self.assertEqual(plan["changes"][0]["details"],
                          {"table": "current_connection", "before": context["before"], "after": after})
         self.assertEqual({c["id"] for c in plan["checks"]},
@@ -141,7 +141,7 @@ print(review.scope_json)
 
     def test_operational_fields_in_discovery_json_stop_planning(self):
         for field, value in {"wiki_path": str(self.old), "codex_path": "C:/Programs/codex.exe",
-                             "launch": {"args": self.args, "context": "a" * 64}}.items():
+                             "launch": {"args": ["--sandbox", "workspace-write"], "context": "a" * 64}}.items():
             with self.subTest(field=field):
                 self.write_json(self.root / ".oneploom/local.json",
                                 {"project_id": "project-a", "project_root": str(self.root), field: value})
@@ -178,7 +178,7 @@ print(review.scope_json)
 
     def test_saved_defaults_are_preserved_when_first_wiki_value_is_planned(self):
         with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=NULL,codex_path=NULL,launch_args=NULL,launch_context=NULL")
+            db.execute("UPDATE current_connection SET wiki_path=NULL,codex_path=NULL")
         plan = json.loads(self.prepare().scope_json)["plans"][0]
         self.assertEqual(plan["change"]["context"]["before"], {})
         self.assertEqual(plan["change"]["details"]["after"], {"wiki_path": str(self.wiki)})
