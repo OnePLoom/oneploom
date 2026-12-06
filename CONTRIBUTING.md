@@ -295,6 +295,8 @@ WIKI에서는 요구사항, 설계, 결정, 검증 결과를 구분하고 같은
 
 `tests/projects/test_connect.py`와 `tests/commands/test_connect.py`는 같은 Windows 작업 사본에서 최초 준비, 계획 표시, 승인/취소, 실제 저장/재조회와 재개를 검사한다. 입력 종료, 다른 계획/대상, 위치표 변경과 기록된 빈 인계 후보를 포함한다. CLI 자식 프로세스 검사와 가상 터미널 입력 검사를 구분하며, 실제 Codex TUI나 공식 배포물 설치를 대신하지 않는다.
 
+`tests/commands/test_connect.py`는 확인 전 중단과 이전 출력 유실 뒤 `connect --cancel`로 계획을 다시 확인하고 취소한 뒤 다른 WIKI를 연결하는 흐름도 검사한다. 원래 위치표가 없어도 취소할 수 있고 Enter/EOF/JSON 조회는 기록을 바꾸지 않는다. 이미 승인한 작업과 인계 중인 기록, 확인 도중 다른 결정과 다른 프로젝트의 기록은 보존한다. 내부 WIKI 첫 준비의 같은 취소 경계는 `tests/projects/test_local_setup.py`에서 확인한다. 취소 조회는 저장된 계획을 보여주는 기능이며 현재 WIKI의 유효성을 증명하지 않는다.
+
 ### Windows CI
 
 [windows-tests.yml](.github/workflows/windows-tests.yml)의 `Windows tests` job은 위와 같은 스크립트와 Python 실행 옵션으로 `tests` 전체를 검사한다. YAML은 실행 조건, 권한과 Windows Server 2025/Python 3.13 준비를 담당하며 테스트 발견/성공 판정은 복제하지 않는다. Python의 패치 버전과 Git, PowerShell 버전은 실행 로그에 남긴다. 이 환경은 개발 검사 기준이며 제품의 지원 버전을 고정하거나 실제 Windows 11 사용 검증을 대체하지 않는다.
@@ -330,6 +332,8 @@ CI는 검증 목적별로 분리한다. 실행 환경, 필요한 권한, 발동 
 현재 코드의 Windows 검사 연결은 위 절에, WIKI 내부 링크 검사의 적용 상태와 실행 방법은 WIKI 기여 안내에 둔다. 설치/업데이트/복구, 배포물 빌드, 다른 지원 환경과 보안 검사는 실제 기능과 위험이 생길 때 추가한다. 호스팅된 Windows 실행기의 검사는 실제 Windows 11 사용 검증을 대체하지 않는다. 이 기준은 확장 방침이며 개별 검사의 실제 성공이나 필수 등록을 증명하지 않는다.
 
 ## 배포 전 확인
+
+현재 기능의 해결된 문제, 첫 배포 전 남은 조건과 후속 개선은 [출시 준비 점검](https://github.com/OnePLoom/oneploom-wiki/blob/main/development/release-readiness.md)에서 구분한다. PR의 검사 통과와 전체 제품의 출시 준비를 같은 상태로 계산하지 않는다.
 
 첫 정식 배포 v1.0.0을 호환 기준으로 삼는다. 미배포 개발 후보는 현재 호출부/검사와 함께 정리하며 가상의 구버전 변환을 구현하지 않는다. 기존 파일 보존과 설치 중단 복구는 별개로 유지한다. 상세 제품 계약은 [첫 배포와 호환성 기준](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/module.md#첫-배포와-호환성-기준)을 따른다.
 

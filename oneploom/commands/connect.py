@@ -25,6 +25,8 @@ def read_request(args, stream):
             raise Problem("invalid_connection_input", "연결 입력을 UTF-8 JSON 객체로 전달해 주세요. 입력 원문은 출력하지 않습니다.", 2) from error
     allowed = {"project_root", "plan_ref", "decision", "evidence"} if args.apply else {
         "project_root", "wiki_root", "register_command", "initialize_local"}
+    if args.cancel:
+        allowed = {"project_root"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise Problem("invalid_connection_input", "connect에서 지원하는 입력 필드와 객체 형식을 확인해 주세요.", 2)
     for field in ("project_root", "wiki_root"):
@@ -61,8 +63,36 @@ def _result(root, stage, status, message, **details):
             "project_root": str(root), "message": message, **details}
 
 
+def _cancel_pending(root, interactive, stream, output):
+    plan = connect.read_pending_request(root)
+    if plan is None:
+        return _result(root, "plan", "ready", "취소할 미확인 연결 계획이 없습니다. 기존 연결은 유지합니다."), 0
+    details = {"plan_ref": plan.reference()}
+    if plan.review.operation != LOCAL_PREPARE:
+        _, before, after, *_ = parse_connection_change(plan.review.scope_json)
+        details.update(previous_wiki_root=before.get("wiki_path"), wiki_root=after["wiki_path"])
+    result = _result(root, "plan", "needs_input", "저장된 계획을 확인한 뒤 취소할 수 있습니다.", **details)
+    if not interactive:
+        return result | {"reason": "connection_confirmation_required",
+                         "message": "plan_ref를 실제 사용자 확인과 decision=cancelled로 connect --apply --input에 전달해 주세요."}, 3
+    print(f"프로젝트: {root}", file=output)
+    if "wiki_root" in details:
+        print(f"기존 WIKI: {details['previous_wiki_root'] or '없음'}\n계획한 WIKI: {details['wiki_root']}", file=output)
+    else:
+        print("내부 WIKI 작업 사본의 첫 로컬 준비 계획입니다.", file=output)
+    print("현재 WIKI에 접근하지 않고 저장된 계획을 표시합니다. 취소해도 기존 연결과 기록, 문서는 보존합니다.", file=output)
+    response, agreed = _confirm(stream, output, "이 미확인 연결 계획을 취소할까요?")
+    if not agreed:
+        return result | {"status": "cancelled", "message": "취소 요청을 중단했습니다. 기존 계획은 그대로 보존합니다."}, 4
+    connect.apply_request(root, plan.reference(), decision=PlanDecision.CANCELLED,
+                          evidence={"channel": "terminal", "response": response})
+    return _result(root, "apply", "cancelled", "미확인 연결 계획을 취소했습니다. connect로 새 경로를 준비할 수 있습니다."), 0
+
+
 def run(root, args, data, stream, output):
     interactive = not args.json and args.input != "-" and stream.isatty()
+    if args.cancel:
+        return _cancel_pending(root, interactive, stream, output)
     if args.apply:
         connected = connect.apply_request(root, data["plan_ref"], decision=data["decision"], evidence=data["evidence"])
         if connected is None:
