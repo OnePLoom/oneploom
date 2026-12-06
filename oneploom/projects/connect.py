@@ -155,6 +155,33 @@ def _check_setup(db, root, path):
         raise Problem("setup_task_mismatch", "최초 폴더와 원래 연결 작업이 맞지 않습니다.", 3)
 
 
+def read_pending_request(root: Path):
+    """미확인 계획을 다시 읽는다. WIKI 접근, 생성, 승인이나 중단 재개는 하지 않는다."""
+    _project(root)
+    with directory_ownership(root):
+        local = find_state_database(root)
+        path = local or _setup_path(root)
+        if path is None:
+            return None
+        with inspect_database(path) as db:
+            if not local:
+                _check_setup(db, root, path)
+            _check_owner(db, root)
+            handoffs = db.execute("SELECT attempt_id FROM handoffs").fetchall()
+            if len(handoffs) > 1:
+                raise Problem("handoff_record_conflict", "최초 인계가 여러 개입니다. 원본을 보존하고 확인해 주세요.", 3)
+            if any(read_handoff_record(db, identifier).phase is not HandoffPhase.ACTIVE
+                   for (identifier,) in handoffs):
+                raise Problem("handoff_pending", "이미 인계 중인 연결은 취소하지 않습니다. start로 승인된 작업을 재개해 주세요.", 3)
+            review = _pending_review(db, root)
+            if review is None:
+                return None
+            decision = read_current_decision(db, review.plans[0].plan_id)
+            if decision is not None and decision[3] == PlanDecision.APPROVED:
+                raise Problem("connection_already_approved", "이미 승인한 연결은 취소하지 않습니다. start로 재개한 뒤 새 연결을 준비해 주세요.", 3)
+            return ConnectionPlan(path, review)
+
+
 def _reuse_plan(db, root, path, module, wiki_path):
     saved = read_settings(db, project_id=module.project_id, root=root)
     pending = _pending_review(db, root)
@@ -167,10 +194,10 @@ def _reuse_plan(db, root, path, module, wiki_path):
     plan, before, after, revision, *_ = parse_connection_change(pending.scope_json)
     values, mapping = connection_values(root, module, wiki_path, saved.values)
     if after != values or saved.revision != revision or saved.values != before:
-        raise Problem("connection_plan_pending", "다른 미완료 계획이 있습니다. 기존 계획을 확인/취소한 뒤 새 경로를 준비해 주세요.", 3)
+        raise Problem("connection_plan_pending", "다른 미완료 계획이 있습니다. connect --cancel로 기존 계획을 확인/취소한 뒤 새 경로를 준비해 주세요.", 3)
     context = plan["change"]["context"]
     if context["wiki"] != module.wiki or context["map"] != mapping:
-        raise Problem("connection_changed", "준비 뒤 WIKI 설정 또는 위치표가 달라졌습니다. 기존 계획을 취소하고 다시 준비해 주세요.", 3)
+        raise Problem("connection_changed", "준비 뒤 WIKI 설정 또는 위치표가 달라졌습니다. connect --cancel로 기존 계획을 확인/취소하고 다시 준비해 주세요.", 3)
     return ConnectionPlan(path, pending)
 
 

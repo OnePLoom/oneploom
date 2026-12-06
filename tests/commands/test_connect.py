@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from oneploom.cli import main, parse_args
 from oneploom.errors import Problem
+from oneploom.projects import connect
 from oneploom.projects.loading import load_connection
 from tests.projects.fixtures import ConnectRequestFixture
 from tests.test_cli import Terminal
@@ -19,7 +20,8 @@ from tests.test_cli import Terminal
 
 class ConnectParsingTests(unittest.TestCase):
     def test_invalid_or_conflicting_modes(self):
-        for args in [("--preview", "--prepare"), ("--apply",), ("--project", ""), ("--", "extra"), ("--pre",)]:
+        for args in [("--preview", "--prepare"), ("--apply",), ("--project", ""), ("--", "extra"), ("--pre",),
+                     ("--cancel", "--preview"), ("--cancel", "--prepare"), ("--cancel", "--apply")]:
             with self.subTest(args=args), self.assertRaises(Problem):
                 parse_args(["connect", *args])
 
@@ -157,3 +159,131 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         code, _ = self.request(["--prepare"], {"wiki_root": str(self.wiki)})
         self.assertEqual(code, 0)
         self.assertEqual(self.path.read_bytes(), first)
+
+    def test_lost_confirmation_can_cancel_missing_target_then_choose_another_wiki(self):
+        code, _, _ = self.invoke(terminal=str(self.wiki) + "\n")
+        self.assertEqual(code, 3)
+        self.mapping.unlink()
+        code, text, _ = self.invoke(["--cancel"], terminal="y\n")
+        self.assertEqual(code, 0, text)
+        self.assertIn(str(self.wiki), text)
+        self.assertEqual(load_connection(self.root).wiki_root, self.old)
+        other = self.base / "다른 WIKI"
+        other.mkdir()
+        (other / "map.json").write_text('{}', encoding="utf8")
+        self.assertEqual(self.invoke(terminal=str(other) + "\ny\n")[0], 0)
+        self.assertEqual(load_connection(self.root).wiki_root, other)
+
+    def test_pending_cancel_enter_and_eof_do_not_change_plan(self):
+        connect.prepare_request(self.root, str(self.wiki))
+        before = self.files()
+        for response, expected in [("\n", 4), ("", 3)]:
+            with self.subTest(response=response):
+                self.assertEqual(self.invoke(["--cancel"], terminal=response)[0], expected)
+                self.assertEqual(self.files(), before)
+
+    def test_pending_cancel_json_returns_reference_without_writing(self):
+        prepared = connect.prepare_request(self.root, str(self.wiki))
+        before = self.files()
+        code, result = self.request(["--cancel"])
+        self.assertEqual(code, 3)
+        self.assertEqual(result["plan_ref"], prepared.reference())
+        self.assertEqual(self.files(), before)
+        code, _ = self.request(["--apply"], {"plan_ref": result["plan_ref"], "decision": "cancelled",
+                                             "evidence": {"channel": "agent", "response": "이 계획 취소"}})
+        self.assertEqual(code, 4)
+        self.assertIsNone(connect.read_pending_request(self.root))
+        self.assertEqual(load_connection(self.root).wiki_root, self.old)
+
+    def test_pending_cancel_without_plan_does_not_prepare_or_prompt(self):
+        for initial in (False, True):
+            with self.subTest(initial=initial):
+                if initial:
+                    self.path.unlink()
+                before = self.files()
+                self.assertEqual(self.invoke(["--cancel"], terminal="")[0], 0)
+                self.assertEqual(self.files(), before)
+
+    def test_pending_cancel_does_not_accept_a_new_path_or_initialization(self):
+        for data in ({"wiki_root": str(self.wiki)}, {"initialize_local": True}, {"decision": "cancelled"}):
+            with self.subTest(data=data):
+                before = self.files()
+                self.assertEqual(self.request(["--cancel"], data)[0], 2)
+                self.assertEqual(self.files(), before)
+
+    def test_pending_cancel_first_setup_preserves_source_without_handoff(self):
+        prepared = self.initial()
+        self.assertEqual(self.invoke(["--cancel"], terminal="y\n")[0], 0)
+        self.assertFalse(self.path.exists())
+        self.assertTrue(prepared.state_path.exists())
+        self.assertIsNone(connect.read_pending_request(self.root))
+
+    def test_pending_cancel_already_approved_does_not_discard_work(self):
+        prepared = connect.prepare_request(self.root, str(self.wiki))
+        with patch.object(connect, "_apply_saved", side_effect=RuntimeError("interrupted")), self.assertRaises(RuntimeError):
+            self.apply(prepared)
+        before = self.files()
+        code, result = self.request(["--cancel"])
+        self.assertEqual(code, 3)
+        self.assertEqual(result["reason"], "connection_already_approved")
+        self.assertEqual(self.files(), before)
+        self.assertEqual(connect.resume_connection(self.root).wiki_root, self.wiki)
+
+    def test_pending_cancel_cannot_overwrite_a_decision_made_during_confirmation(self):
+        prepared = connect.prepare_request(self.root, str(self.wiki))
+        def decide(*args):
+            self.apply(prepared)
+            return "y", True
+        with patch("oneploom.commands.connect._confirm", side_effect=decide):
+            self.assertEqual(self.invoke(["--cancel"], terminal="y\n")[0], 3)
+        self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
+
+    def test_pending_cancel_handoff_in_progress_is_not_resumed(self):
+        prepared = self.initial()
+        with patch("oneploom.state.handoff_execution.copy_to_reserved_database", side_effect=RuntimeError("interrupted")), self.assertRaises(RuntimeError):
+            self.apply(prepared)
+        before = self.files()
+        code, result = self.request(["--cancel"])
+        self.assertEqual(code, 1)  # 빈 인계 대상 DB는 읽기 오류를 유지하며 자동 재개하지 않는다.
+        self.assertEqual(result["reason"], "state_database_failed")
+        self.assertEqual(self.files(), before)
+
+    def test_pending_cancel_works_after_map_changes_without_approving_changed_scope(self):
+        connect.prepare_request(self.root, str(self.wiki))
+        self.mapping.write_text('{"changed":true}', encoding="utf8")
+        self.assertEqual(self.invoke(["--cancel"], terminal="y\n")[0], 0)
+        self.assertEqual(load_connection(self.root).wiki_root, self.old)
+        self.assertEqual(self.mapping.read_text(encoding="utf8"), '{"changed":true}')
+
+    def test_pending_cancel_received_handoff_is_preserved_until_resume(self):
+        prepared = self.initial()
+        with patch("oneploom.state.handoff_execution.release_handoff", side_effect=RuntimeError("interrupted")), self.assertRaises(RuntimeError):
+            self.apply(prepared)
+        before = self.files()
+        code, result = self.request(["--cancel"])
+        self.assertEqual(code, 3)
+        self.assertEqual(result["reason"], "handoff_pending")
+        self.assertEqual(self.files(), before)
+        self.assertEqual(connect.resume_connection(self.root).wiki_root, self.wiki)
+
+    def test_pending_cancel_subprocess_uses_saved_plan_without_previous_output(self):
+        connect.prepare_request(self.root, str(self.wiki))
+        command = [sys.executable, "-B", "-X", "utf8", "-m", "oneploom.cli", "connect", "--project", str(self.root)]
+        source = Path(__file__).resolve().parents[2]
+        found = subprocess.run([*command, "--cancel", "--json"], capture_output=True, encoding="utf8", cwd=source, timeout=60)
+        self.assertEqual(found.returncode, 3, found.stderr)
+        request = {"plan_ref": json.loads(found.stdout)["plan_ref"], "decision": "cancelled", "evidence": self.evidence}
+        saved = subprocess.run([*command, "--apply", "--input", "-", "--json"], input=json.dumps(request),
+                               capture_output=True, encoding="utf8", cwd=source, timeout=60)
+        self.assertEqual(saved.returncode, 4, saved.stderr)
+        self.assertIsNone(connect.read_pending_request(self.root))
+
+    def test_pending_cancel_does_not_touch_a_different_project_identity(self):
+        connect.prepare_request(self.root, str(self.wiki))
+        self.shared["project_id"] = "other-project"
+        self.write_json(self.config, self.shared)
+        before = self.files()
+        code, result = self.request(["--cancel"])
+        self.assertEqual(code, 3)
+        self.assertEqual(result["reason"], "state_mismatch")
+        self.assertEqual(self.files(), before)

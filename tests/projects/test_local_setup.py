@@ -113,6 +113,18 @@ class InternalSetupTests(ConnectRequestFixture, unittest.TestCase):
         self.assert_rejected("connection_not_approved", lambda: connect.resume_connection(self.root))
         self.assertFalse(self.path.exists())
 
+    def test_pending_cancel_uses_saved_internal_plan_when_map_is_missing(self):
+        first = self.prepare_local()
+        self.map.unlink()
+        code, text = self.request(("--cancel",), terminal="y\n")
+        self.assertEqual(code, 0)
+        self.assertIn("첫 로컬 준비", text)
+        self.assertFalse(self.path.exists())
+        self.assertTrue(first.state_path.exists())
+        self.assertIsNone(connect.read_pending_request(self.root))
+        self.assertEqual(self.config.read_bytes(), self.original[self.config])
+        self.assertEqual(self.note.read_bytes(), self.original[self.note])
+
     def test_changed_mapping_after_prepare_is_not_approved_for_new_content(self):
         plan = self.prepare_local()
         self.map.write_text('{"changed":true}', encoding="utf8")
