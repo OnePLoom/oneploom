@@ -130,7 +130,8 @@ def copy_handoff_file_contents(source: Path, *, db_id: str, handoff_id: str) -> 
                     if relative in observed:
                         result = observed[relative].file
                     else:
-                        baseline = files.FileObservation(entry["basis"]["identity"], entry["sha256"], entry["size"])
+                        baseline = files.FileObservation(entry["basis"]["identity"], entry["sha256"], entry["size"],
+                                                         entry["basis"]["file_id"])
                         result = files.copy_verified_file(source.parent.joinpath(*relative_file(relative).parts), destination,
                             expected=baseline, on_created=lambda created: remember(relative, created.identity, phase=CopyPhase.CREATED))
                     with files.verified_file(destination, expected=result):

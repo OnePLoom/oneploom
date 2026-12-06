@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import unittest
@@ -175,6 +176,8 @@ class BackupRecoveryExecutionTests(unittest.TestCase):
 
         def stop(*args, **kwargs):
             place(*args, **kwargs)
+            from tests.state.test_handoff_file import change_creation_time
+            change_creation_time(self.target())
             raise KeyboardInterrupt
 
         with patch.object(execution, "place_verified_file", side_effect=stop), self.assertRaises(KeyboardInterrupt):
@@ -182,6 +185,29 @@ class BackupRecoveryExecutionTests(unittest.TestCase):
         self.assertEqual(self.candidates()[0].phase, records.RepairPhase.VERIFIED)
         with patch.object(execution, "copy_verified_file", side_effect=AssertionError("no second copy")):
             self.recovery().run()
+
+    def test_pending_placement_rejects_another_file_with_the_same_content(self):
+        self.prepare()
+        with patch.object(execution.BackupRecovery, "_finish", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.recovery().run()
+        kept = self.target().with_suffix(".kept")
+        self.target().rename(kept)
+        shutil.copyfile(kept, self.target())
+        with self.assertRaises(Problem) as caught:
+            self.recovery().run()
+        self.assertEqual(caught.exception.reason, "repair_target_exists")
+        self.assertEqual(self.target().read_bytes(), b"copy")
+        self.assertEqual(kept.read_bytes(), b"copy")
+
+    def test_recorded_placement_does_not_ignore_later_creation_time_changes(self):
+        self.prepare()
+        self.recovery().run()
+        from tests.state.test_handoff_file import change_creation_time
+        change_creation_time(self.target())
+        with self.assertRaises(Problem) as caught:
+            self.recovery().run()
+        self.assertEqual(caught.exception.reason, "repair_target_exists")
+        self.assertEqual(self.target().read_bytes(), b"copy")
 
     def test_after_placement_record_before_finish_releases_holds_on_resume(self):
         self.prepare()
@@ -338,6 +364,16 @@ import os, sys
 from pathlib import Path
 from oneploom.state.repair_execution import BackupRecovery
 from oneploom.state.database import transaction, SCHEMA_VERSION
+from oneploom.state import repair_execution
+from tests.state.test_handoff_file import change_creation_time
+place = repair_execution.place_verified_file
+def after_rename(*args, **kwargs):
+    result = place(*args, **kwargs)
+    if sys.argv[2] == 'renamed':
+        change_creation_time(args[1])
+        os._exit(73)
+    return result
+repair_execution.place_verified_file = after_rename
 original = BackupRecovery._save
 def save(self, *args):
     original(self, *args)
@@ -361,6 +397,9 @@ BackupRecovery(Path(sys.argv[1]), db_id='db-a', attempt_id='repair-attempt').run
 
     def test_process_exit_after_verified_record(self):
         self.abrupt_exit("verified")
+
+    def test_process_exit_after_rename_before_record(self):
+        self.abrupt_exit("renamed")
 
     def test_process_exit_after_placed_record(self):
         self.abrupt_exit("placed")

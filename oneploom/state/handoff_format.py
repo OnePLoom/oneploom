@@ -91,8 +91,9 @@ def validate_file_manifest(value):
             references.add(reference)
         basis = item["basis"]
         if presence is HandoffPresence.PRESENT:
-            if (not isinstance(basis, dict) or basis.keys() != {"kind", "identity"}
+            if (not isinstance(basis, dict) or basis.keys() != {"kind", "identity", "file_id"}
                     or basis["kind"] != "observed" or not _identifier(basis["identity"])
+                    or not _identifier(basis["file_id"])
                     or not isinstance(item["sha256"], str) or re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) is None
                     or type(item["size"]) is not int or item["size"] < 0):
                 raise ValueError("invalid file observation")
@@ -114,7 +115,7 @@ def validate_receipt(manifest, text):
             or not isinstance(receipt["files"], list) or len(receipt["files"]) != len(manifest)
             or _json(receipt) != text):
         raise ValueError("canonical complete receipt required")
-    identities = set()
+    identities, file_ids = set(), set()
     for entry, received in zip(manifest, receipt["files"]):
         if (not isinstance(received, dict) or received.keys() != {"path", "file"}
                 or received["path"] != entry["path"]):
@@ -123,13 +124,15 @@ def validate_receipt(manifest, text):
         if entry["presence"] == HandoffPresence.ABSENT:
             if observed is not None:
                 raise ValueError("absent file unexpectedly received")
-        elif (not isinstance(observed, dict) or observed.keys() != {"identity", "sha256", "size"}
+        elif (not isinstance(observed, dict) or observed.keys() != {"identity", "sha256", "size", "file_id"}
               or not _identifier(observed["identity"]) or observed["identity"] in identities
+              or not _identifier(observed["file_id"]) or observed["file_id"] in file_ids
               or observed["sha256"] != entry["sha256"] or type(observed["size"]) is not int
               or observed["size"] != entry["size"]):
             raise ValueError("receipt observation mismatch")
         else:
             identities.add(observed["identity"])
+            file_ids.add(observed["file_id"])
     return receipt
 
 
@@ -186,7 +189,8 @@ def confirmation_json(*, payload_json, payload_sha256, receipt_id, receipt_json,
     receipt = validate_receipt(payload["files"], receipt_json)
     comparisons = []
     for entry, received in zip(payload["files"], receipt["files"]):
-        source = ({"identity": entry["basis"]["identity"], "sha256": entry["sha256"], "size": entry["size"]}
+        source = ({"identity": entry["basis"]["identity"], "file_id": entry["basis"]["file_id"],
+                   "sha256": entry["sha256"], "size": entry["size"]}
                   if entry["presence"] == HandoffPresence.PRESENT else None)
         comparisons.append({"path": entry["path"], "source": source, "target": received["file"]})
     return _json({"receipt_id": receipt_id, "payload_sha256": payload_sha256,

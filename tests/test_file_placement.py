@@ -30,13 +30,27 @@ class FilePlacementTests(unittest.TestCase):
         self.destination.unlink()
         before = self.source.stat()
         try:
-            self.place()
+            placed = self.place()
         except Problem as error:
             after = self.destination.stat() if self.destination.exists() else self.source.stat()
             self.fail(f"{error.reason}: {error}; same_file_id={before.st_ino == after.st_ino}; "
                       f"same_creation_time={before.st_birthtime_ns == after.st_birthtime_ns}")
         self.assertFalse(self.source.exists())
-        self.assertEqual(files.observe_file(self.destination), self.expected)
+        self.assertTrue(self.expected.matches_after_rename(placed))
+        self.assertEqual(files.observe_file(self.destination), placed)
+
+    def test_creation_time_changed_by_rename_keeps_the_same_file_and_body(self):
+        rename = files.rename_file
+        def moved(*args, **kwargs):
+            rename(*args, **kwargs)
+            # 로컬 파일시스템의 캐시 설정과 무관하게 시각 변화만 주입한다.
+            change_creation_time(self.destination)
+        with patch.object(files, "rename_file", side_effect=moved):
+            placed = self.place()
+        self.assertNotEqual(placed.identity, self.expected.identity)
+        self.assertEqual(placed.file_id, self.expected.file_id)
+        self.assertEqual((placed.sha256, placed.size), (self.expected.sha256, self.expected.size))
+        self.assertEqual(files.observe_file(self.destination), placed)
 
     def test_existing_target_is_not_overwritten_or_rolled_back(self):
         for content in (b"", b"user"):

@@ -84,6 +84,17 @@ class FileObservation:
     identity: str
     sha256: str
     size: int
+    file_id: str
+
+    def matches_after_rename(self, other) -> bool:
+        """기록된 이름 변경의 파일/본문 대조. 생성 시각을 포함한 일반 재조회와 구별한다.
+
+        삭제된 이름의 재사용은 같은 파일의 생성 시각을 바꿀 수 있다.
+        실행 소유, 원래/새 경로와 기록 단계의 확인은 호출자의 책임이다.
+        파일 ID는 삭제 후 영구 고유성을 보장하는 값이 아니다.
+        """
+        return (isinstance(other, FileObservation) and self.file_id == other.file_id
+                and self.sha256 == other.sha256 and self.size == other.size)
 
 
 def file_api():
@@ -532,6 +543,7 @@ def _observe_stream(stream, path, *, read_content=False):
     api = file_api()
     handle = msvcrt.get_osfhandle(stream.fileno())
     identity = _observed_identity(api, handle)
+    identifier = hashlib.sha256(file_identity(api, handle)).hexdigest()
     before = os.fstat(stream.fileno())
     digest, size = _hash_content(stream)
     body = None
@@ -548,7 +560,7 @@ def _observe_stream(stream, path, *, read_content=False):
             or before.st_size != size or after.st_size != size
             or before.st_mtime_ns != after.st_mtime_ns):
         raise Problem("file_changed", "파일을 읽는 동안 식별이나 내용 관측이 달라졌습니다. 기존 자료를 보존하고 다시 확인해 주세요.", 3)
-    return FileObservation(identity, digest, size), body
+    return FileObservation(identity, digest, size, identifier), body
 
 
 def copy_verified_file(source: Path, destination: Path, *, expected: FileObservation,
@@ -628,16 +640,16 @@ def place_verified_file(source: Path, destination: Path, *, expected: FileObserv
                 raise Problem("file_changed", "배치할 후보가 확인한 식별이나 내용과 다릅니다.", 3)
             rename_file(candidate, destination, expected=file_state(candidate))
             placed, _ = _observe_stream(candidate, destination)
-            if placed != expected:
+            if not expected.matches_after_rename(placed):
                 changed = []
-                if placed.identity != expected.identity:
+                if placed.file_id != expected.file_id:
                     changed.append("파일 식별")
                 if placed.sha256 != expected.sha256:
                     changed.append("본문")
                 if placed.size != expected.size:
                     changed.append("크기")
                 raise Problem("file_changed",
-                              f"배치 후 {'과 '.join(changed)}가 확인한 후보와 다릅니다. 실제 위치를 대조해 주세요.", 3)
+                              f"배치 후 {', '.join(changed)} 항목이 확인한 후보와 다릅니다. 실제 위치를 대조해 주세요.", 3)
         if observe_file(destination) != placed:
             raise Problem("file_changed", "배치 뒤 파일 관측이 달라졌습니다. 기존 기록과 파일을 보존해 주세요.", 3)
         return placed
