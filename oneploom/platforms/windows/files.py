@@ -629,7 +629,15 @@ def place_verified_file(source: Path, destination: Path, *, expected: FileObserv
             rename_file(candidate, destination, expected=file_state(candidate))
             placed, _ = _observe_stream(candidate, destination)
             if placed != expected:
-                raise Problem("file_changed", "배치한 파일이 확인한 후보와 다릅니다. 실제 위치를 대조해 주세요.", 3)
+                changed = []
+                if placed.identity != expected.identity:
+                    changed.append("파일 식별")
+                if placed.sha256 != expected.sha256:
+                    changed.append("본문")
+                if placed.size != expected.size:
+                    changed.append("크기")
+                raise Problem("file_changed",
+                              f"배치 후 {'과 '.join(changed)}가 확인한 후보와 다릅니다. 실제 위치를 대조해 주세요.", 3)
         if observe_file(destination) != placed:
             raise Problem("file_changed", "배치 뒤 파일 관측이 달라졌습니다. 기존 기록과 파일을 보존해 주세요.", 3)
         return placed

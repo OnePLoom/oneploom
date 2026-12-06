@@ -24,6 +24,20 @@ class FilePlacementTests(unittest.TestCase):
         self.assertFalse(self.source.exists())
         self.assertEqual(files.observe_file(self.destination), self.expected)
 
+    def test_deleted_destination_name_can_receive_the_verified_replacement(self):
+        self.destination.write_bytes(b"old backup")
+        change_creation_time(self.destination)
+        self.destination.unlink()
+        before = self.source.stat()
+        try:
+            self.place()
+        except Problem as error:
+            after = self.destination.stat() if self.destination.exists() else self.source.stat()
+            self.fail(f"{error.reason}: {error}; same_file_id={before.st_ino == after.st_ino}; "
+                      f"same_creation_time={before.st_birthtime_ns == after.st_birthtime_ns}")
+        self.assertFalse(self.source.exists())
+        self.assertEqual(files.observe_file(self.destination), self.expected)
+
     def test_existing_target_is_not_overwritten_or_rolled_back(self):
         for content in (b"", b"user"):
             with self.subTest(content=content):
