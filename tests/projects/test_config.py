@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from oneploom.errors import Problem
-from oneploom.projects.config import _execution_settings, parse_settings, read_json
+from oneploom.projects.config import parse_settings, read_json
 
 
 class JsonTests(unittest.TestCase):
@@ -23,47 +23,39 @@ class JsonTests(unittest.TestCase):
             self.assertEqual(self.path.read_bytes(), content)
 
 
-class ExecutionSettingsTests(unittest.TestCase):
+class SettingsTests(unittest.TestCase):
     def test_default_does_not_create_saved_choices(self):
         local = {}
-        self.assertEqual(_execution_settings(local), (None, None))
+        self.assertEqual(parse_settings(local), (None, None))
         self.assertEqual(local, {})
 
     def test_explicit_choices_preserve_values_without_running_them(self):
-        launch = {"args": ["--sandbox", "workspace-write"], "context": "a" * 64}
-        local = {"codex_path": "C:/도구 폴더/codex.exe", "launch": launch}
+        local = {"wiki_path": "C:/자료/WIKI", "codex_path": "C:/도구 폴더/codex.exe"}
         before = json.dumps(local)
-        codex, selected = _execution_settings(local)
+        wiki, codex = parse_settings(local)
+        self.assertEqual(wiki, Path(local["wiki_path"]))
         self.assertEqual(codex, Path(local["codex_path"]))
-        self.assertEqual(selected, launch)
         self.assertEqual(json.dumps(local), before)
 
     def test_invalid_codex_path_does_not_echo_its_value(self):
         for value in [None, 1, "", "codex", "C:relative", "\\\\host\\share\\codex.exe", "https://SECRET_VALUE"]:
             with self.subTest(value=value), self.assertRaises(Problem) as caught:
-                _execution_settings({"codex_path": value})
+                parse_settings({"codex_path": value})
             self.assertEqual(caught.exception.reason, "invalid_config")
             self.assertNotIn("SECRET_VALUE", str(caught.exception))
 
-    def test_launch_requires_both_known_fields(self):
-        for value in [None, [], {}, {"args": ["--sandbox", "workspace-write"]},
-                      {"context": "a" * 64}, {"args": [], "context": "a" * 64, "extra": True}]:
+    def test_codex_owned_settings_are_not_saved_in_project_connection(self):
+        samples = [{"launch": {"args": ["--sandbox", "workspace-write"], "context": "a" * 64}},
+                   {"sandbox_mode": "workspace-write"}, {"approval_policy": "never"},
+                   {"model": "chosen"}, {"default_permissions": ":workspace"},
+                   {"permissions": {}}, {"profile": "user"}]
+        for value in samples:
+            before = json.dumps(value)
             with self.subTest(value=value), self.assertRaises(Problem) as caught:
-                _execution_settings({"launch": value})
+                parse_settings(value)
             self.assertEqual(caught.exception.reason, "invalid_config")
+            self.assertEqual(json.dumps(value), before)
 
-    def test_launch_arguments_must_be_nonempty_strings(self):
-        for args in [[], None, "--sandbox workspace-write", [1], [None], [""], [" "], ["a\x00b"], ["a\nb"]]:
-            with self.subTest(args=args), self.assertRaises(Problem):
-                _execution_settings({"launch": {"args": args, "context": "a" * 64}})
-
-    def test_context_requires_exact_lowercase_sha256_format(self):
-        for context in [None, 1, "", "a" * 63, "a" * 65, "A" * 64, "g" * 64, "a" * 64 + "\n"]:
-            with self.subTest(context=context), self.assertRaises(Problem):
-                _execution_settings({"launch": {"args": ["--sandbox", "workspace-write"], "context": context}})
-
-
-class SettingsTests(unittest.TestCase):
     def test_only_operational_fields_are_allowed(self):
         for value in (None, [], {"module_path": "other"}, {"project_id": "a"}, {"future": True}):
             with self.subTest(value=value), self.assertRaises(Problem) as caught:
@@ -71,14 +63,13 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(caught.exception.reason, "invalid_config")
 
     def test_missing_and_explicit_null_are_different(self):
-        self.assertEqual(parse_settings({}), (None, None, None))
-        for key in ("wiki_path", "codex_path", "launch"):
+        self.assertEqual(parse_settings({}), (None, None))
+        for key in ("wiki_path", "codex_path"):
             with self.subTest(key=key), self.assertRaises(Problem):
                 parse_settings({key: None})
 
-    def test_unpaired_unicode_is_rejected_in_paths_and_arguments(self):
-        samples = [{"wiki_path": "C:/bad\ud800"}, {"codex_path": "C:/bad\udfff"},
-                   {"launch": {"args": ["bad\ud800"], "context": "a" * 64}}]
+    def test_unpaired_unicode_is_rejected_in_paths(self):
+        samples = [{"wiki_path": "C:/bad\ud800"}, {"codex_path": "C:/bad\udfff"}]
         for value in samples:
             with self.subTest(value=value), self.assertRaises(Problem) as caught:
                 parse_settings(value)

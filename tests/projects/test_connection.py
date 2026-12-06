@@ -45,7 +45,6 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(result.wiki_root, self.wiki)
         self.assertEqual(result.map_path, self.mapping)
         self.assertIsNone(result.codex_path)
-        self.assertIsNone(result.launch)
         self.assertFalse((self.root / ".oneploom").exists())
         self.assertEqual(before, self.snapshot())
 

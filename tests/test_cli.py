@@ -133,8 +133,7 @@ class RoutingTests(unittest.TestCase):
         root = Path.cwd()
         from types import SimpleNamespace
         linked = SimpleNamespace(wiki_root=root / "wiki")
-        launch = SimpleNamespace(installation=SimpleNamespace(entry_path=root / "codex.exe"), session=None,
-                                 permission_status="inherited_unverified")
+        launch = SimpleNamespace(installation=SimpleNamespace(entry_path=root / "codex.exe"), session=None)
         with patch("oneploom.cli.resolve_project", return_value=root), patch("oneploom.cli.load_connection", return_value=linked) as connection, patch("oneploom.cli.catalog_path") as catalog, patch("oneploom.cli.prepare_launch", return_value=launch), patch("oneploom.cli.run_launch") as run, contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(["start", "--preview", "--json"]), 0)
         catalog.assert_not_called()
@@ -143,7 +142,7 @@ class RoutingTests(unittest.TestCase):
         result = json.loads(output.getvalue())
         self.assertEqual(result["stage"], "prepare")
         self.assertEqual(result["status"], "ready")
-        self.assertEqual(result["permissions"], "inherited_unverified")
+        self.assertEqual(result["permissions"], "codex")
 
     def test_interrupted_connection_reports_cancelled(self):
         with patch("oneploom.cli.resolve_project", return_value=Path.cwd()), patch("oneploom.cli.load_connection", side_effect=KeyboardInterrupt), contextlib.redirect_stdout(io.StringIO()) as output:

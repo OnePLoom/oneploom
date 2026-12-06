@@ -30,13 +30,13 @@ def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
     check_operating_state(db)
     rows = db.execute(
         "SELECT singleton, project_id, project_root, revision, wiki_path, codex_path, "
-        "launch_args, launch_context, project_identity FROM current_connection"
+        "project_identity FROM current_connection"
     ).fetchmany(2)
     if not rows:
         raise Problem("connection_state_missing", "상태 DB에 현재 연결 기록이 없습니다. 최초 연결 준비 또는 복구 상태를 확인해 주세요.", 3)
     if len(rows) != 1:
         raise Problem("invalid_connection_state", "상태 DB의 현재 연결이 하나로 정해져 있지 않습니다. 기존 기록을 보존해 주세요.")
-    singleton, stored_id, stored_root, revision, wiki, codex, args, context, identity = rows[0]
+    singleton, stored_id, stored_root, revision, wiki, codex, identity = rows[0]
     if (type(singleton) is not int or singleton != 1 or type(revision) is not int
             or not 0 <= revision < 2**63 or not isinstance(stored_id, str) or not stored_id.strip()
             or any(ord(c) < 32 for c in stored_id)
@@ -60,13 +60,6 @@ def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
         values["wiki_path"] = wiki
     if codex is not None:
         values["codex_path"] = codex
-    if args is not None or context is not None:
-        try:
-            if not isinstance(args, str):
-                raise ValueError("launch_args must be JSON text")
-            values["launch"] = {"args": json.loads(args), "context": context}
-        except (ValueError, RecursionError) as error:
-            raise Problem("invalid_connection_state", "저장된 실행 옵션의 JSON 형식이 올바르지 않습니다.") from error
     try:
         parse_settings(values)
     except Problem as error:

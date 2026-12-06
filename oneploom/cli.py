@@ -157,7 +157,7 @@ def main(argv=None):
                           "message": "Codex에 인계할 대상과 인자를 확인했습니다. 실제 실행과 WIKI 접근은 아직 하지 않았습니다.",
                           "project_root": str(root), "wiki_root": str(connection.wiki_root),
                           "codex_path": str(launch.installation.entry_path), "session": launch.session,
-                          "permissions": launch.permission_status}
+                          "permissions": "codex"}
         if args.command != "connect":
             code = 0
     except Problem as error:

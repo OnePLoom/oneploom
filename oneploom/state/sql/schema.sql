@@ -617,9 +617,7 @@ CREATE TRIGGER attempt_connections_owner BEFORE INSERT ON attempt_connections BE
         WHERE c.singleton = 1 AND c.project_id = json_extract(t.target_json, '$.project_id')
         AND c.revision = NEW.after_revision
         AND c.wiki_path IS json_extract(NEW.after_json, '$.wiki_path')
-        AND c.codex_path IS json_extract(NEW.after_json, '$.codex_path')
-        AND json(c.launch_args) IS json_extract(NEW.after_json, '$.launch.args')
-        AND c.launch_context IS json_extract(NEW.after_json, '$.launch.context'))
+        AND c.codex_path IS json_extract(NEW.after_json, '$.codex_path'))
         THEN RAISE(ABORT, '연결 관측과 DB의 현용 값이 다릅니다') END;
 
 END;

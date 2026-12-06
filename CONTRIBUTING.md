@@ -154,7 +154,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [commands/connect.py](oneploom/commands/connect.py) | 대화형/JSON 연결 입력, 계획 표시와 확인 전달 |
 | [projects/connect.py](oneploom/projects/connect.py) | 연결 계획/결정/적용과 최초 인계, 승인된 중단 작업의 재개 조합 |
 | [codex/discovery.py](oneploom/codex/discovery.py), [codex/npm.py](oneploom/codex/npm.py) | 설치된 Codex의 선택과 npm 표준 진입 해석 |
-| [codex/options.py](oneploom/codex/options.py) | 실행 옵션, 중복/충돌과 대상 경로 검사 |
+| [codex/options.py](oneploom/codex/options.py) | 대상 경로 검사와 사용자 실행 옵션의 원문/순서 전달 |
 | [codex/metadata.py](oneploom/codex/metadata.py) | 필요한 대화의 메타데이터 조회와 조회 프로세스 수명 |
 | [codex/runtime.py](oneploom/codex/runtime.py) | 시작/재개 조합, 실행 직전 대조와 실제 자식 실행/종료 |
 | [projects/layout.py](oneploom/projects/layout.py) | 공유/로컬 이름과 로컬 대상의 종류 및 충돌 검사 |
@@ -337,8 +337,8 @@ CI는 검증 목적별로 분리한다. 실행 환경, 필요한 권한, 발동 
 
 운영 흐름은 [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow)를 참고하고, 유형 단어는 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)와 일관되게 쓴다. 후자는 커밋 규약이며 브랜치 이름의 보편 표준을 규정하지 않는다.
 
-`tests/projects/test_planning.py`는 실제 Windows Git 작업 사본/제품 DB/위치표를 사용해 외부 WIKI 변경 계획을 준비한다. 다른 CWD의 상대 입력, 현재값/실행 선택 보존, 동일 요청 재전달과 취소, 원문/식별/변경 번호 변경, 허용하지 않은 발견 필드/내부 WIKI/다른 사본 거부를 확인한다. 본문 읽기 오류와 준비 후 중단은 주입 검사로 구분하며, 실제 CLI 확인/적용과 최초 연결/인계의 완료를 뜻하지 않는다.
+`tests/projects/test_planning.py`는 실제 Windows Git 작업 사본/제품 DB/위치표를 사용해 외부 WIKI 변경 계획을 준비한다. 다른 CWD의 상대 입력, 현재값/Codex 진입 경로 보존, 동일 요청 재전달과 취소, 원문/식별/변경 번호 변경, 허용하지 않은 발견 필드/내부 WIKI/다른 사본 거부를 확인한다. 본문 읽기 오류와 준비 후 중단은 주입 검사로 구분하며, 실제 CLI 확인/적용과 최초 연결/인계의 완료를 뜻하지 않는다.
 
 `tests/projects/test_initial_connection.py`는 허용된 새 DB의 기준 행과 첫 계획 동시 준비, 기존 자료/입력 오류 보존, 준비 중 원본 변경/예외와 실제 자식 프로세스의 COMMIT 전후 종료를 확인한다. 승인과 적용은 기존 함수를 이어서 검사하며, 최초 준비의 입력 재대조부터 DB 재조회까지 실행 소유가 유지되는지, 내부/외부 DB 위치의 경합과 이전 소유자의 비정상 종료를 확인한다. 생성 함수의 성공을 최초 준비의 사용자 허가/전체 진행 기록 판별/CLI 자동 재개로 계산하지 않는다.
 
-Codex 실행 검사는 `tests/codex/test_options.py`, `test_metadata.py`, `test_runtime.py`와 기존 CLI/프로세스 검사에 있다. 새 시작의 세션 조회 생략, 다른 프로젝트/모호한 이름/조회 오류 차단, 특수문자 인자, 환경/작업 위치/종료 코드 보존을 확인한다. 실제 설치본의 메타데이터 조회와 Windows 콘솔 시작/취소는 별도 관측 근거로 기록한다. 합성 서버나 인증 화면까지의 성공을 실제 대화와 WIKI 편집 성공으로 확대하지 않는다.
+Codex 실행 검사는 `tests/codex/test_options.py`, `test_metadata.py`, `test_runtime.py`와 기존 CLI/프로세스 검사에 있다. 새 시작의 세션 조회 생략, 다른 프로젝트/모호한 이름/조회 오류 차단, 특수문자 인자, 환경/작업 위치/종료 코드 보존을 확인한다. 권한 값은 연결 DB에 저장하지 않고 호스트 옵션의 반복/우선순위도 Codex가 해석한다. 합성 자식의 현재 설정 읽기와 실제 Codex 설정 변경/Windows 콘솔 시작/취소는 구분해 기록한다. 실제 설치본의 메타데이터 조회는 별도 관측 근거로 기록한다. 합성 서버나 인증 화면까지의 성공을 실제 대화와 WIKI 편집 성공으로 확대하지 않는다.

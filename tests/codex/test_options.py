@@ -28,7 +28,6 @@ class OptionTests(unittest.TestCase):
     def test_default_only_adds_project_and_external_wiki(self):
         value = self.parse([])
         self.assertEqual(value.arguments, ("--cd", str(self.root), "--add-dir", str(self.wiki)))
-        self.assertFalse(value.explicit_permissions)
         self.assertEqual(value.query_arguments, ())
 
     def test_internal_wiki_is_not_added_as_external_root(self):
@@ -45,18 +44,18 @@ class OptionTests(unittest.TestCase):
         value = self.parse(["--add-dir", "extra", "--cd", str(self.root)])
         self.assertEqual(value.arguments, ("--cd", str(self.root), "--add-dir", str(self.extra), "--add-dir", str(self.wiki)))
 
-    def test_same_paths_and_values_are_deduplicated(self):
+    def test_same_paths_are_deduplicated_but_host_options_keep_their_order(self):
         value = self.parse(["--add-dir", "wiki", "--add-dir=" + str(self.wiki), "-C" + str(self.root),
                             "--model=a", "-ma"])
         self.assertEqual(value.arguments.count("--add-dir"), 1)
         self.assertEqual(value.arguments.count("--cd"), 1)
         self.assertIn("--model=a", value.arguments)
-        self.assertNotIn("-ma", value.arguments)
+        self.assertEqual(value.arguments[:2], ("--model=a", "-ma"))
 
     def test_other_project_is_never_overridden_by_last_cd(self):
         self.fails("project_mismatch", ["--cd", str(self.extra), "--cd", str(self.root)])
 
-    def test_permission_and_config_conflicts(self):
+    def test_codex_owns_permission_and_config_precedence_and_conflicts(self):
         for args in (["-s", "workspace-write", "-c", 'sandbox_mode="read-only"'],
                      ["-m", "a", "-c", 'model="b"'],
                      ["--model", "a", "--model", "b"], ["--enable", "x", "--disable", "x"],
@@ -64,13 +63,12 @@ class OptionTests(unittest.TestCase):
                      ["--sandbox", "workspace-write", "-c", 'default_permissions="minimal"'],
                      ["--dangerously-bypass-approvals-and-sandbox", "--approve-for-me"]):
             with self.subTest(args=args):
-                self.fails("conflicting_codex_arguments", args)
+                self.assertEqual(self.parse(args).arguments[:len(args)], tuple(args))
 
-    def test_equal_sandbox_in_config_is_not_added_twice(self):
-        value = self.parse(["-s", "workspace-write", "-c", 'sandbox_mode="workspace-write"'])
-        self.assertEqual(value.arguments[:2], ("-s", "workspace-write"))
-        self.assertTrue(value.explicit_permissions)
-        self.assertNotIn("-c", value.arguments)
+    def test_host_values_are_not_limited_to_one_codex_version(self):
+        args = ["--sandbox", "future-value", "--ask-for-approval", "future-policy",
+                "--config", 'default_permissions="custom-user-profile"']
+        self.assertEqual(self.parse(args).arguments[:len(args)], tuple(args))
 
     def test_query_arguments_never_include_model_or_automatic_permission_flags(self):
         value = self.parse(["-m", "chosen", "-s", "workspace-write", "--profile", "user", "--enable", "x"])
@@ -90,13 +88,14 @@ class OptionTests(unittest.TestCase):
         for args in (["--model"], ["--model="], ["--model", "--search"], ["--search=yes"], ["\x00secret"], [None], ["\ud800"]):
             self.fails("invalid_codex_arguments", args)
 
-    def test_config_cannot_redirect_store_or_project(self):
-        for key in ("cwd", "sqlite_home", "codex_home", "remote.address", "worktree.path"):
+    def test_config_cannot_redirect_the_connected_project(self):
+        for key in ("cwd", '"cwd"', "remote.address", "worktree.path", "cloud"):
             self.fails("conflicting_codex_arguments", ["-c", key + '="C:/other"'])
 
-    def test_unrecognized_config_key_syntax_is_not_partially_parsed(self):
-        for value in ('"cwd"="C:/other"', "foo", "[x]=1"):
-            self.fails("unsupported_codex_arguments", ["-c", value])
+    def test_host_store_and_config_syntax_are_left_to_codex(self):
+        for value in ('codex_home="C:/user-choice"', 'sqlite_home="C:/user-state"', "foo", "[x]=1"):
+            with self.subTest(value=value):
+                self.assertEqual(self.parse(["-c", value]).arguments[:2], ("-c", value))
 
     def test_missing_file_and_drive_relative_add_dir_fail(self):
         for path in ("missing", "C:wiki", "\\wiki", "\\\\host\\wiki"):

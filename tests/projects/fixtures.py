@@ -41,11 +41,10 @@ class ConnectionFixture:
         self.wiki.mkdir()
         self.mapping = self.wiki / "map.json"
         self.mapping.write_text('{"note":"원문 위치표"}\n', encoding="utf8")
-        self.args = ["--sandbox", "workspace-write"]
         with self.tx(write=True) as db:
-            db.execute("INSERT INTO current_connection VALUES(1,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO current_connection VALUES(1,?,?,?,?,?,?)",
                        ("project-a", str(self.root), 3, str(self.old), "C:/Programs/codex.exe",
-                        json.dumps(self.args), "a" * 64, directory_identity(self.root)))
+                        directory_identity(self.root)))
 
     def write_json(self, path, value):
         path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf8")

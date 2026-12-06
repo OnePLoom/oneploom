@@ -54,7 +54,6 @@ class ConnectionChangesTests(ConnectionFixture, unittest.TestCase):
             current = read_settings(db, project_id="project-a", root=self.root)
             self.assertEqual(current.revision, 4)
             self.assertEqual(current.values["wiki_path"], str(self.wiki))
-            self.assertEqual(current.values["launch"], {"args": self.args, "context": "a" * 64})
             self.assertEqual(current.values["codex_path"], "C:/Programs/codex.exe")
             record = db.execute("SELECT before_revision,after_revision,before_json,after_json FROM attempt_connections").fetchone()
             self.assertEqual(record[:2], (3, 4))

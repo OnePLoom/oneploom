@@ -58,7 +58,7 @@ class MetadataTests(unittest.TestCase):
         self.save(thread=self.thread)
         self.installation = CodexInstallation(InstallationKind.NATIVE, Path(sys.executable),
                                              (sys.executable, "-B", "-u", str(self.script), str(self.scenario), str(self.log)))
-        self.options = RuntimeOptions((), (), None, False)
+        self.options = RuntimeOptions((), (), None)
 
     def save(self, **values):
         self.scenario.write_text(json.dumps(values), encoding="utf-8")
@@ -139,7 +139,7 @@ class MetadataTests(unittest.TestCase):
         self.assertIsNotNone(host.child.poll())
 
     def test_profile_is_not_removed_to_make_query_succeed(self):
-        options = RuntimeOptions((), ("--enable", "fixture"), "private", False)
+        options = RuntimeOptions((), ("--enable", "fixture"), "private")
         with patch("oneploom.codex.metadata.MetadataSession", side_effect=Problem("test", "stop")) as create:
             with self.assertRaises(Problem):
                 resolve_session(self.installation, self.root, self.id, options)

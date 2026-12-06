@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
-import re
 
 from ..errors import Problem
 from ..platforms.windows.paths import windows_path
@@ -46,46 +45,19 @@ def read_json(path, reason="invalid_config"):
         raise Problem(reason, f"{path.name}: {detail}. 원본을 보존하고 확인해 주세요.") from error
 
 
-def _execution_settings(local):
-    """저장된 실행 선택의 형식만 검사한다. 옵션의 적용 가능성은 호스트가 확인한다."""
-    codex = None
-    if "codex_path" in local:
-        try:
-            windows_path(local["codex_path"], absolute=True)
-            local["codex_path"].encode("utf-8")
-        except ValueError as error:
-            raise Problem("invalid_config", "codex_path에는 선택한 실행 파일의 Windows 절대 경로가 필요합니다.") from error
-        codex = Path(local["codex_path"])
-
-    launch = local.get("launch")
-    if "launch" in local:
-        if not isinstance(launch, dict) or set(launch) != {"args", "context"}:
-            raise Problem("invalid_config", "launch에는 args와 context가 모두 필요합니다. 기본값을 상속하려면 launch를 생략해 주세요.")
-        args = launch["args"]
-        if (not isinstance(args, list) or not args
-                or any(not isinstance(arg, str) or not arg.strip() or any(ord(c) < 32 for c in arg) for arg in args)):
-            raise Problem("invalid_config", "launch.args에는 비어 있지 않은 실행 옵션 문자열 배열이 필요합니다.")
-        try:
-            for arg in args:
-                arg.encode("utf-8")
-        except UnicodeError as error:
-            raise Problem("invalid_config", "실행 옵션에 UTF-8로 표현할 수 없는 문자가 있습니다.") from error
-        if not isinstance(launch["context"], str) or re.fullmatch(r"[0-9a-f]{64}", launch["context"]) is None:
-            raise Problem("invalid_config", "launch.context의 비교 값 형식을 확인해 주세요.")
-    return codex, launch
-
-
 def parse_settings(values):
-    """운영 연결의 허용 필드와 형식을 검사한다. 저장 위치나 실제 접근 가능 여부와 무관하다."""
-    if not isinstance(values, dict) or set(values) - {"wiki_path", "codex_path", "launch"}:
+    """프로젝트 연결의 경로만 읽는다. 권한과 실행 설정은 현재 Codex가 소유한다."""
+    if not isinstance(values, dict) or set(values) - {"wiki_path", "codex_path"}:
         raise Problem("invalid_config", "운영 연결의 객체 형식 또는 필드를 확인해 주세요. 알 수 없는 값을 버리지 않습니다.")
-    wiki = None
-    if "wiki_path" in values:
+    paths = []
+    for field in ("wiki_path", "codex_path"):
+        if field not in values:
+            paths.append(None)
+            continue
         try:
-            windows_path(values["wiki_path"], absolute=True)
-            values["wiki_path"].encode("utf-8")
+            windows_path(values[field], absolute=True)
+            values[field].encode("utf-8")
         except ValueError as error:
-            raise Problem("invalid_config", "wiki_path에는 WIKI의 Windows 절대 경로가 필요합니다.") from error
-        wiki = Path(values["wiki_path"])
-    codex, launch = _execution_settings(values)
-    return wiki, codex, launch
+            raise Problem("invalid_config", f"{field}에는 유효한 Windows 절대 경로가 필요합니다.") from error
+        paths.append(Path(values[field]))
+    return tuple(paths)

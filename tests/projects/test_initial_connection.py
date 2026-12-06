@@ -47,8 +47,8 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
         review = self.initial()
         with self.tx() as db:
             self.assertEqual(read_settings(db, project_id="project-a", root=self.root).values, {})
-            self.assertEqual(db.execute("SELECT revision,wiki_path,codex_path,launch_args,launch_context "
-                                        "FROM current_connection").fetchone(), (0, None, None, None, None))
+            self.assertEqual(db.execute("SELECT revision,wiki_path,codex_path "
+                                        "FROM current_connection").fetchone(), (0, None, None))
             self.assertEqual(read_review(db, ["connect-task"], operation="wiki.connect"), review)
             for table in ("plan_decisions", "attempts", "attempt_connections", "unit_outcomes"):
                 self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))

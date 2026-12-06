@@ -24,7 +24,6 @@ class Launch:
     installation: CodexInstallation
     files: tuple
     session: str | None
-    permission_status: str
 
 
 def _installation_files(installation):
@@ -46,8 +45,6 @@ def prepare_launch(root, connection, *, operation, session=None, arguments=(), c
         raise Problem("invalid_runtime_request", "Codex 시작 또는 재개의 입력을 확인해 주세요.", 2)
     options = parse_options(arguments, root=root, wiki_root=connection.wiki_root,
                             cwd=Path.cwd() if cwd is None else cwd, resume=operation == "resume")
-    if connection.launch is not None and not options.explicit_permissions:
-        raise Problem("saved_permissions_unverified", "저장한 권한 선택의 현재 유효성을 아직 확인하지 못했습니다. 이번 실행의 권한을 명시하면 저장 값을 바꾸지 않고 인계합니다.", 3)
     installation = discover_codex(explicit_path=codex_path, saved_path=connection.codex_path)
     project_identity, wiki_identity = directory_identity(root), directory_identity(connection.wiki_root)
     files = _installation_files(installation)
@@ -64,8 +61,7 @@ def prepare_launch(root, connection, *, operation, session=None, arguments=(), c
             command.append(selected)
     command.extend(options.arguments)
     return Launch(tuple(command), root, connection, project_identity, wiki_identity,
-                  installation, files, selected,
-                  "explicit_unverified" if options.explicit_permissions else "inherited_unverified")
+                  installation, files, selected)
 
 
 def run_launch(launch):

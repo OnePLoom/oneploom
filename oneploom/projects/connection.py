@@ -16,7 +16,6 @@ class Connection:
     wiki_root: Path
     map_path: Path
     codex_path: Path | None
-    launch: dict | None
 
 
 def read_map_state(path: Path):
@@ -30,7 +29,7 @@ def read_map_state(path: Path):
 
 def resolve_connection(root: Path, module: Module, settings: dict) -> Connection:
     """받은 운영 선택으로 실제 WIKI를 확인한다. DB 조회와 대상 대조는 호출자가 담당한다."""
-    external, codex, launch = parse_settings(settings)
+    external, codex = parse_settings(settings)
     internal = module.wiki["path"] is not None
     if internal:
         if external is not None:
@@ -70,4 +69,4 @@ def resolve_connection(root: Path, module: Module, settings: dict) -> Connection
     except OSError as error:
         raise Problem("wiki_map_access_failed", "등록한 위치표를 읽을 수 없습니다. 파일과 접근 권한을 확인해 주세요.") from error
 
-    return Connection(wiki, mapping, codex, launch)
+    return Connection(wiki, mapping, codex)
