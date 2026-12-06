@@ -208,6 +208,67 @@ with private_directory(Path(sys.argv[1])) as path:
         api.OpenProcessToken.assert_not_called()
         self.assertFalse(self.path.exists())
 
+    def test_unknown_default_owner_stops_before_creating_state(self):
+        api = Mock(wraps=security.security_api())
+        original = security.security_api().GetTokenInformation
+        def denied(token, kind, *args):
+            if kind == win32.TokenOwner:
+                ctypes.set_last_error(win32.ERROR_ACCESS_DENIED)
+                return False
+            return original(token, kind, *args)
+        api.GetTokenInformation.side_effect = denied
+        with patch.object(security, "security_api", return_value=api):
+            with self.assertRaises(Problem) as error, private_directory(self.path):
+                self.fail("unverified default owner created state")
+        self.assertEqual(error.exception.reason, "state_protection_failed")
+        self.assertFalse(self.path.exists())
+
+    def test_default_owner_outside_the_policy_stops_before_creating_state(self):
+        native = security.security_api()
+        native.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+        native.ConvertStringSidToSidW.restype = wintypes.BOOL
+        sid = ctypes.c_void_p()
+        self.assertTrue(native.ConvertStringSidToSidW("WD", ctypes.byref(sid)))
+        kernel = security.file_api()
+        kernel.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel.LocalFree.restype = ctypes.c_void_p
+        self.addCleanup(kernel.LocalFree, sid)
+        api = Mock(wraps=native)
+        def supplied_owner(token, kind, buffer, length, size):
+            if kind != win32.TokenOwner:
+                return native.GetTokenInformation(token, kind, buffer, length, size)
+            ctypes.cast(size, ctypes.POINTER(wintypes.DWORD))[0] = ctypes.sizeof(ctypes.c_void_p)
+            if buffer is None:
+                ctypes.set_last_error(win32.ERROR_INSUFFICIENT_BUFFER)
+                return False
+            ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0] = sid.value
+            return True
+        api.GetTokenInformation.side_effect = supplied_owner
+        with patch.object(security, "security_api", return_value=api):
+            with self.assertRaises(Problem) as error, private_directory(self.path):
+                self.fail("untrusted owner created state")
+        self.assertEqual(error.exception.reason, "unsupported_state_identity")
+        self.assertFalse(self.path.exists())
+
+    def test_trusted_child_owner_does_not_relax_its_access_list(self):
+        with private_directory(self.path):
+            child = self.path / "note.txt"
+            child.write_bytes(b"keep")
+            policy = access_text(child).replace("D:AI(", "D:(").replace(";ID;", ";;")
+            _, _, dacl = policy.partition("D:")
+            for owner, extra, accepted in (("BA", "", True), ("SY", "", True),
+                                            ("WD", "", False), ("BA", "(A;;FA;;;WD)", False)):
+                with self.subTest(owner=owner, extra=bool(extra)):
+                    # 실제 파일은 보존하고 관측한 보안 설명자의 차이만 주입한다.
+                    with patch.object(security, "_access_text", side_effect=[policy, f"O:{owner}D:{dacl}{extra}"]):
+                        if accepted:
+                            security.check_private_child(child)
+                        else:
+                            with self.assertRaises(Problem) as error:
+                                security.check_private_child(child)
+                            self.assertEqual(error.exception.reason, "state_protection_changed")
+            self.assertEqual(child.read_bytes(), b"keep")
+
     def test_descriptor_failure_does_not_create_target(self):
         api = Mock(wraps=security.security_api())
         def denied(*args):
