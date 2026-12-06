@@ -99,6 +99,11 @@ FileIdInfo = 18  # FILE_INFO_BY_HANDLE_CLASS의 SDK 열거자 이름.
 READ_CONTROL = 0x00020000
 TOKEN_QUERY = 0x0008
 TokenUser = 1  # TOKEN_INFORMATION_CLASS.
+TokenOwner = 4
+# WELL_KNOWN_SID_TYPE. SID 문자열이나 번역된 계정명을 직접 비교하지 않는다.
+# https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-well_known_sid_type
+WinLocalSystemSid = 22
+WinBuiltinAdministratorsSid = 26
 OWNER_SECURITY_INFORMATION = 0x00000001
 SE_FILE_OBJECT = 1  # SE_OBJECT_TYPE.
 SDDL_REVISION_1 = 1

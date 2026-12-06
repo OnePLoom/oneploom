@@ -32,6 +32,8 @@ def security_api():
     api.GetTokenInformation.restype = wintypes.BOOL
     api.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, pointer]
     api.ConvertSidToStringSidW.restype = wintypes.BOOL
+    api.IsWellKnownSid.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    api.IsWellKnownSid.restype = wintypes.BOOL
     api.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
         wintypes.LPCWSTR, wintypes.DWORD, pointer, ctypes.POINTER(wintypes.DWORD)]
     api.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
@@ -56,6 +58,7 @@ def _free(kernel, pointer):
 
 
 def _process_user(api, kernel):
+    """실행 계정과 새 객체의 기본 소유자가 내부 상태의 허용 범위인지 확인한다."""
     token = wintypes.HANDLE()
     # 대리 실행 중에는 로그인 사용자와 다른 소유자를 추정해 새 상태를 만들지 않는다.
     if api.OpenThreadToken(kernel.GetCurrentThread(), win32.TOKEN_QUERY, True, ctypes.byref(token)):
@@ -65,18 +68,29 @@ def _process_user(api, kernel):
         _require(False)
     _require(api.OpenProcessToken(kernel.GetCurrentProcess(), win32.TOKEN_QUERY, ctypes.byref(token)))
     try:
-        size = wintypes.DWORD()
-        success = api.GetTokenInformation(token, win32.TokenUser, None, 0, ctypes.byref(size))
-        if success or ctypes.get_last_error() != win32.ERROR_INSUFFICIENT_BUFFER or not size.value:
-            raise Problem("state_protection_failed", "현재 실행 계정의 식별 정보 크기를 확인하지 못했습니다.", 3)
-        buffer = ctypes.create_string_buffer(size.value)
-        _require(api.GetTokenInformation(token, win32.TokenUser, buffer, len(buffer), ctypes.byref(size)))
-        text = ctypes.c_void_p()
-        _require(api.ConvertSidToStringSidW(SidAndAttributes.from_buffer(buffer).sid, ctypes.byref(text)))
-        try:
-            return ctypes.wstring_at(text)
-        finally:
-            _free(kernel, text)
+        user = None
+        for kind in (win32.TokenUser, win32.TokenOwner):
+            size = wintypes.DWORD()
+            success = api.GetTokenInformation(token, kind, None, 0, ctypes.byref(size))
+            if success or ctypes.get_last_error() != win32.ERROR_INSUFFICIENT_BUFFER or not size.value:
+                raise Problem("state_protection_failed", "현재 실행 계정의 식별 정보 크기를 확인하지 못했습니다.", 3)
+            buffer = ctypes.create_string_buffer(size.value)
+            _require(api.GetTokenInformation(token, kind, buffer, len(buffer), ctypes.byref(size)))
+            # TOKEN_USER는 SID_AND_ATTRIBUTES, TOKEN_OWNER는 PSID 하나를 담는다.
+            sid = (SidAndAttributes.from_buffer(buffer).sid if kind == win32.TokenUser
+                   else ctypes.c_void_p.from_buffer(buffer).value)
+            text = ctypes.c_void_p()
+            _require(api.ConvertSidToStringSidW(sid, ctypes.byref(text)))
+            try:
+                value = ctypes.wstring_at(text)
+            finally:
+                _free(kernel, text)
+            if kind == win32.TokenUser:
+                user = value
+            elif (value != user and not api.IsWellKnownSid(sid, win32.WinLocalSystemSid)
+                  and not api.IsWellKnownSid(sid, win32.WinBuiltinAdministratorsSid)):
+                raise Problem("unsupported_state_identity", "새 파일의 기본 소유자가 내부 상태의 허용 범위를 벗어납니다.", 5)
+        return user
     finally:
         close_handle(kernel, token)
 
@@ -107,11 +121,15 @@ def _check_access(api, kernel, handle, expected, *, inherited=False):
             # 명시/자동 상속의 표식은 허용 계정과 접근 mask를 바꾸지 않는다.
             # 새 자식의 단순 ACE 두 표현만 허용하며 보호/거부/조건부 ACE는 완화하지 않는다.
             actual = actual.replace("D:AI(", "D:(").replace(";OICIID;", ";OICI;").replace(";ID;", ";;")
-        if actual != expected:
-            actual_owner, _, actual_dacl = actual.partition("D:")
-            expected_owner, _, expected_dacl = expected.partition("D:")
+        actual_owner, _, actual_dacl = actual.partition("D:")
+        expected_owner, _, expected_dacl = expected.partition("D:")
+        # 자식의 기본 소유자는 관리자 실행 등에서 부모와 다를 수 있다.
+        # 기존 정책의 SYSTEM/Administrators만 인정하며 DACL은 그대로 비교한다.
+        owner_matches = (actual_owner == expected_owner
+                         or (inherited and actual_owner in ("O:SY", "O:BA")))
+        if not owner_matches or actual_dacl != expected_dacl:
             changed = []
-            if actual_owner != expected_owner:
+            if not owner_matches:
                 changed.append("소유자")
             if actual_dacl != expected_dacl:
                 changed.append("접근 규칙")
