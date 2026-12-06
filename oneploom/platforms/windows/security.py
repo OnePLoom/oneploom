@@ -108,7 +108,15 @@ def _check_access(api, kernel, handle, expected, *, inherited=False):
             # 새 자식의 단순 ACE 두 표현만 허용하며 보호/거부/조건부 ACE는 완화하지 않는다.
             actual = actual.replace("D:AI(", "D:(").replace(";OICIID;", ";OICI;").replace(";ID;", ";;")
         if actual != expected:
-            raise Problem("state_protection_changed", "상태 폴더의 접근 규칙이 준비한 내용과 다릅니다. 자료를 보존합니다.", 3)
+            actual_owner, _, actual_dacl = actual.partition("D:")
+            expected_owner, _, expected_dacl = expected.partition("D:")
+            changed = []
+            if actual_owner != expected_owner:
+                changed.append("소유자")
+            if actual_dacl != expected_dacl:
+                changed.append("접근 규칙")
+            raise Problem("state_protection_changed",
+                          f"상태 파일 또는 폴더의 {'와 '.join(changed)}가 준비한 내용과 다릅니다. 자료를 보존합니다.", 3)
     finally:
         _free(kernel, descriptor)
 

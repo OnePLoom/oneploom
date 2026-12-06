@@ -97,6 +97,19 @@ class PrivateDirectoryTests(unittest.TestCase):
             with closing(sqlite3.connect(state / "state.db")) as db:
                 self.assertEqual(db.execute("SELECT body FROM notes").fetchall(), [("kept",)])
 
+    def test_new_child_can_be_verified_under_the_current_process_owner(self):
+        with private_directory(self.path):
+            child = self.path / "note.txt"
+            child.write_bytes(b"private content")
+            owner = access_text(child).partition("D:")[0]
+            try:
+                security.check_private_child(child)
+            except Problem as error:
+                self.fail(f"{error.reason}: {error}; "
+                          f"child_owner_is_administrators={owner == 'O:BA'}; "
+                          f"same_owner_as_parent={owner == access_text(self.path).partition('D:')[0]}")
+            self.assertEqual(child.read_bytes(), b"private content")
+
     def test_existing_empty_or_populated_directory_is_preserved(self):
         self.path.mkdir()
         for populated in (False, True):
