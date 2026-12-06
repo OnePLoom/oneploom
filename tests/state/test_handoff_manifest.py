@@ -50,7 +50,16 @@ class HandoffManifestTests(unittest.TestCase):
         item, = build_file_manifest(observed)
         self.assertEqual((item["presence"], item["sha256"], item["size"]),
                          ("present", hashlib.sha256(b"current progress").hexdigest(), 16))
-        self.assertEqual(item["basis"], {"kind": "observed", "identity": observed.active.file.identity})
+        self.assertEqual(item["basis"], {"kind": "observed", "identity": observed.active.file.identity,
+                                        "file_id": observed.active.file.file_id})
+
+    def test_reference_cannot_change_physical_file_id(self):
+        (self.state / "active.md").write_bytes(b"current progress")
+        inventory = self.inputs()
+        changed = replace(inventory.active, file=replace(inventory.active.file, file_id="different-file"))
+        with self.assertRaises(Problem) as caught:
+            build_file_manifest(replace(inventory, active=changed))
+        self.assertEqual(caught.exception.reason, "invalid_handoff_payload")
 
     def test_two_artifacts_share_one_body_and_keep_both_references(self):
         self.register("candidate-a", "copies/note")

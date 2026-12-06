@@ -224,7 +224,7 @@ class HandoffFilesTests(unittest.TestCase):
         self.remember("active.md", "new-file", phase=CopyPhase.CREATED)
         with self.assertRaises(Problem):
             self.remember("active.md", "new-file", phase=CopyPhase.VERIFIED,
-                          file=files.FileObservation("new-file", "0" * 64, 0))
+                          file=files.FileObservation("new-file", "0" * 64, 0, "new-file-id"))
 
     def test_creation_identity_and_verified_phase_cannot_be_rewritten(self):
         self.prepare()

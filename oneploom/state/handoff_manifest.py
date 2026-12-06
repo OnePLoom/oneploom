@@ -25,12 +25,14 @@ def build_file_manifest(inventory):
             if observed.file.identity in entries:
                 raise ValueError("physical file listed more than once")
             entries[observed.file.identity] = {"refs": [], "root": "state", "path": observed.path,
-                "presence": HandoffPresence.PRESENT.value, "basis": {"kind": "observed", "identity": observed.file.identity},
+                "presence": HandoffPresence.PRESENT.value,
+                "basis": {"kind": "observed", "identity": observed.file.identity, "file_id": observed.file.file_id},
                 "sha256": observed.file.sha256, "size": observed.file.size}
 
         def attach(observed, ref):
             entry = entries.get(observed.file.identity)
             if (entry is None or observed.root_identity != root
+                    or entry["basis"]["file_id"] != observed.file.file_id
                     or (entry["sha256"], entry["size"]) != (observed.file.sha256, observed.file.size)
                     or PureWindowsPath(entry["path"]) != PureWindowsPath(observed.path)):
                 raise ValueError("reference observation differs from file inventory")

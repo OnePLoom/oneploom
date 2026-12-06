@@ -79,7 +79,11 @@ class BackupRecovery:
                     raise Problem("repair_candidate_changed", "보존한 이전 후보가 달라졌습니다. 임의로 제외하지 않습니다.", 3)
             current = candidates[-1] if candidates else None
             target = self._observe(request["target_path"])
-            if current and current.phase in (RepairPhase.VERIFIED, RepairPhase.PLACED) and target == current.observation:
+            placed = (current is not None
+                      and ((current.phase is RepairPhase.VERIFIED
+                            and current.observation.matches_after_rename(target))
+                           or (current.phase is RepairPhase.PLACED and target == current.observation)))
+            if placed:
                 if self._observe(current.path) is not None:
                     raise Problem("repair_candidate_conflict", "배치 대상과 후보가 함께 남아 있어 자동 완료하지 않습니다.", 3)
                 return self._finish(current, target)
@@ -90,7 +94,8 @@ class BackupRecovery:
 
             if current and current.phase is RepairPhase.CREATED:
                 observed = self._observe(current.path)
-                if observed is None or observed.identity != current.observation.identity:
+                if (observed is None or observed.identity != current.observation.identity
+                        or observed.file_id != current.observation.file_id):
                     raise Problem("repair_candidate_changed", "생성한 복구 후보의 식별을 확인하지 못했습니다.", 3)
                 if (observed.sha256, observed.size) == (request["expected_sha256"], request["expected_size"]):
                     self._record(current, RepairPhase.VERIFIED, observed)

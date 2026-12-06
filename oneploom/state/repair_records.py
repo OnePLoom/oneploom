@@ -53,7 +53,7 @@ def _relative(value):
 
 
 def _observation(value):
-    if (not isinstance(value, FileObservation) or not is_identifier(value.identity)
+    if (not isinstance(value, FileObservation) or not is_identifier(value.identity) or not is_identifier(value.file_id)
             or not isinstance(value.sha256, str) or re.fullmatch(r"[0-9a-f]{64}", value.sha256) is None
             or type(value.size) is not int or value.size < 0):
         raise Problem("invalid_repair_observation", "실제로 확인한 파일 식별, SHA-256과 크기가 필요합니다.", 2)
@@ -238,7 +238,8 @@ def record_repair_observation(db, *, observation_id, candidate_id, phase, observ
         if (value.sha256, value.size) != (hashlib.sha256(b"").hexdigest(), 0):
             raise Problem("invalid_repair_observation", "새 후보는 본문 저장 전의 빈 파일로 관측해야 합니다.", 3)
     else:
-        if current.observation is None or value.identity != current.observation.identity:
+        if (current.observation is None or value.file_id != current.observation.file_id
+                or (phase is not RepairPhase.PLACED and value.identity != current.observation.identity)):
             raise Problem("repair_candidate_changed", "생성한 후보와 현재 파일 식별이 다릅니다.", 3)
         if phase in (RepairPhase.VERIFIED, RepairPhase.PLACED):
             if (value.sha256, value.size) != (request["expected_sha256"], request["expected_size"]):

@@ -32,10 +32,10 @@ class BackupRepairRecordTests(unittest.TestCase):
     def candidate(self, db, *, ident="candidate-a", path="backups/backup-a/files/recovery.candidate"):
         records.prepare_repair_candidate(db, attempt_id="repair-attempt", candidate_id=ident, path=path)
 
-    def observe(self, db, phase, *, identifier=None, candidate="candidate-a", body=None, identity="file-a"):
+    def observe(self, db, phase, *, identifier=None, candidate="candidate-a", body=None, identity="file-a", file_id=None):
         if body is None:
             body = b"" if phase == "created" else b"copy"
-        observed = FileObservation(identity, hashlib.sha256(body).hexdigest(), len(body))
+        observed = FileObservation(identity, hashlib.sha256(body).hexdigest(), len(body), file_id or identity)
         records.record_repair_observation(db, observation_id=identifier or phase, candidate_id=candidate,
                                           phase=phase, observed=observed)
         return observed
@@ -162,6 +162,16 @@ class BackupRepairRecordTests(unittest.TestCase):
             with self.assertRaises(Problem):
                 self.observe(db, "placed", identity="other")
 
+    def test_placement_records_changed_creation_observation_for_the_same_file(self):
+        self.prepare()
+        with self.tx(write=True) as db:
+            self.candidate(db)
+            self.observe(db, "created")
+            self.observe(db, "verified")
+            placed = self.observe(db, "placed", identity="new-created-time", file_id="file-a")
+            self.assertEqual(records.read_repair_candidates(db, "repair-attempt")[0].observation, placed)
+            records.finish_backup_repair(db, "repair-attempt")
+
     def test_duplicate_observation_is_idempotent_and_conflict_is_reported(self):
         self.prepare()
         with self.tx(write=True) as db:
@@ -213,10 +223,11 @@ class BackupRepairRecordTests(unittest.TestCase):
         self.prepare()
         with self.tx(write=True) as db:
             self.candidate(db)
-            for phase, value in (("invented", FileObservation("id", "a" * 64, 1)),
-                                 ("created", FileObservation("", "a" * 64, 0)),
-                                 ("created", FileObservation("id", "bad", 0)),
-                                 ("created", FileObservation("id", "a" * 64, True))):
+            for phase, value in (("invented", FileObservation("id", "a" * 64, 1, "file-a")),
+                                 ("created", FileObservation("", "a" * 64, 0, "file-a")),
+                                 ("created", FileObservation("id", "bad", 0, "file-a")),
+                                 ("created", FileObservation("id", "a" * 64, True, "file-a")),
+                                 ("created", FileObservation("id", "a" * 64, 0, ""))):
                 with self.subTest(phase=phase, value=value), self.assertRaises(Problem):
                     records.record_repair_observation(db, observation_id="bad", candidate_id="candidate-a", phase=phase, observed=value)
             self.assertEqual(db.execute("SELECT count(*) FROM repair_observations").fetchone()[0], 0)
