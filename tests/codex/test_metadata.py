@@ -22,7 +22,11 @@ for line in sys.stdin:
     with Path(sys.argv[2]).open('a') as log:log.write(json.dumps(request)+'\\n')
     if 'id' not in request:continue
     method=request['method']
-    if method=='initialize':result={}
+    if method=='initialize':
+        if scenario.get('stable_only') and request['params'].get('capabilities',{}).get('experimentalApi'):
+            print(json.dumps({'id':request['id'],'error':{'code':-32600,'message':'experimental API not accepted'}}),flush=True)
+            continue
+        result={}
     elif method=='thread/read':result={'thread':scenario['thread']}
     elif method=='thread/list':
         pages=scenario['pages'];index=int(request['params'].get('cursor') or 0)
@@ -77,6 +81,19 @@ class MetadataTests(unittest.TestCase):
         requests = self.requests()
         self.assertEqual([r['method'] for r in requests], ["initialize", "initialized", "thread/read"])
         self.assertEqual(requests[-1]['params'], {"threadId": self.id, "includeTurns": False})
+
+    def test_stable_server_supports_id_and_name_without_experimental_opt_in(self):
+        self.save(stable_only=True, thread=self.thread,
+                  pages=[{"data": [self.thread], "nextCursor": None}])
+        for selected in (self.id, "chosen"):
+            with self.subTest(selected=selected):
+                self.assertEqual(resolve_session(self.installation, self.root, selected, self.options), self.id)
+
+    def test_additive_metadata_fields_do_not_change_selected_thread(self):
+        self.save(thread={**self.thread, "additionalMetadata": {"version": 2}},
+                  pages=[{"data": [{**self.thread, "extra": True}], "nextCursor": None,
+                          "additionalResult": "retained by host"}])
+        self.assertEqual(resolve_session(self.installation, self.root, "chosen", self.options), self.id)
 
     def test_nested_same_project_is_accepted(self):
         nested = self.root / "nested"; nested.mkdir()
