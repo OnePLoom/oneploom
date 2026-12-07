@@ -35,8 +35,8 @@ class MetadataSession:
                                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
             self.reader = threading.Thread(target=self._receive, daemon=True)
             self.reader.start()
-            self.request("initialize", {"clientInfo": {"name": "oneploom", "version": "0.0.0"},
-                                        "capabilities": {"experimentalApi": True}})
+            # 대화 목록/식별 조회에는 안정 API만 필요하다. 실험 기능을 함께 켜지 않는다.
+            self.request("initialize", {"clientInfo": {"name": "oneploom", "version": "0.0.0"}})
             self._send({"method": "initialized"})
             return self
         except OSError as error:
