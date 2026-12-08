@@ -161,3 +161,10 @@ class MetadataTests(unittest.TestCase):
             with self.assertRaises(Problem):
                 resolve_session(self.installation, self.root, self.id, options)
         self.assertEqual(create.call_args.kwargs["arguments"], ("--enable", "fixture", "--profile", "private"))
+
+    def test_empty_profile_is_preserved_for_the_hosts_diagnostic(self):
+        options = RuntimeOptions((), (), "")
+        with patch("oneploom.codex.metadata.MetadataSession", side_effect=Problem("test", "stop")) as create:
+            with self.assertRaises(Problem):
+                resolve_session(self.installation, self.root, self.id, options)
+        self.assertEqual(create.call_args.kwargs["arguments"], ("--profile", ""))

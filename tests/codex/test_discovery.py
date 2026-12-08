@@ -209,15 +209,31 @@ class DiscoveryTests(unittest.TestCase):
         script.write_text("#!/usr/bin/env other\n", encoding="utf-8")
         self.fails("unsupported_codex_installation", explicit_path=entry)
 
-    def test_custom_wrapper_with_matching_target_is_rejected(self):
-        entry, _ = self.npm()
-        entry.write_text(entry.read_text(encoding="utf-8") + "echo custom side effect\n", encoding="utf-8")
-        self.fails("unsupported_codex_installation", explicit_path=entry)
+    def test_cmd_body_is_neither_read_nor_executed(self):
+        entry, script = self.npm()
+        # 본문/문자 인코딩과 무관하게 설치 위치만 사용하고 추가 명령을 실행하지 않는다.
+        entry.write_bytes(b"@echo custom command & node --require other\n\xff")
+        original = Path.read_text
+        def read(path, *args, **kwargs):
+            self.assertNotEqual(path, entry)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "read_text", read), patch("subprocess.Popen", side_effect=AssertionError("must not execute")):
+            result = discover_codex(explicit_path=entry, environment=self.env)
+        self.assertEqual(result.command, (str(entry.parent / "node.exe"), str(script)))
 
-    def test_additional_node_arguments_are_not_dropped(self):
-        entry, _ = self.npm()
-        entry.write_text(entry.read_text(encoding="utf-8").replace('"%_prog%"  ', '"%_prog%" --require other '), encoding="utf-8")
-        self.fails("unsupported_codex_installation", explicit_path=entry)
+    def test_registered_bin_changes_are_followed_without_fixed_filename_or_version(self):
+        entry, script = self.npm()
+        package = script.parent.parent
+        for relative in ("dist/start.cjs", "dist/start.mjs", "dist/launch"):
+            with self.subTest(relative=relative):
+                target = package / relative
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(script.read_bytes())
+                for bins in ({"codex": relative}, relative):
+                    (package / "package.json").write_text(json.dumps({
+                        "name": "@openai/codex", "version": "future-fixture", "bin": bins,
+                    }), encoding="utf8")
+                    self.assertEqual(discover_codex(explicit_path=entry, environment=self.env).command[1], str(target))
 
     def test_newer_standard_shim_form(self):
         entry, _ = self.npm()

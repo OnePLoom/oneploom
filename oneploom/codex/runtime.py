@@ -44,7 +44,7 @@ def prepare_launch(root, connection, *, operation, session=None, arguments=(), c
     if operation not in ("start", "resume") or (operation == "start" and session is not None):
         raise Problem("invalid_runtime_request", "Codex 시작 또는 재개의 입력을 확인해 주세요.", 2)
     options = parse_options(arguments, root=root, wiki_root=connection.wiki_root,
-                            cwd=Path.cwd() if cwd is None else cwd, resume=operation == "resume")
+                            cwd=Path.cwd() if cwd is None else cwd)
     installation = discover_codex(explicit_path=codex_path, saved_path=connection.codex_path)
     project_identity, wiki_identity = directory_identity(root), directory_identity(connection.wiki_root)
     files = _installation_files(installation)

@@ -26,7 +26,11 @@ def parse_args(argv):
     parser.add_argument("--version", action="version", version="OnepLoom 개발 작업본 (릴리스 전)")
     commands = parser.add_subparsers(dest="command")
     for name in ("start", "resume"):
-        command = commands.add_parser(name, help="프로젝트 대상 확인" if name == "start" else "재개 대상의 프로젝트 확인", allow_abbrev=False)
+        command = commands.add_parser(
+            name, help="프로젝트 대상 확인" if name == "start" else "재개 대상의 프로젝트 확인",
+            allow_abbrev=False,
+            epilog="Codex 옵션은 -- 뒤에 긴 이름으로 전달합니다. 값은 --model=NAME처럼 붙입니다. "
+                   "예: oneploom start -- --sandbox=workspace-write. 옵션 오류는 Codex가 안내합니다.")
         if name == "resume":
             command.add_argument("session", nargs="?", help="재개할 대화 식별자")
         target = command.add_mutually_exclusive_group()
@@ -34,7 +38,7 @@ def parse_args(argv):
         target.add_argument("--select", action="store_true", help="등록 목록에서 선택")
         command.add_argument("--preview", action="store_true", help="실행 없이 확인")
         command.add_argument("--json", action="store_true", help="미리보기 결과를 JSON으로 반환")
-        command.add_argument("--codex", action="append", metavar="PATH", help="이번에 사용할 공식 Codex 실행 파일의 절대 경로")
+        command.add_argument("--codex", action="append", metavar="PATH", help="공식 codex.exe 또는 npm codex.cmd의 절대 경로. cmd 본문의 추가 명령은 실행하지 않음")
     connection = commands.add_parser("connect", help="작업 사본의 WIKI 연결 준비와 적용", allow_abbrev=False)
     connection.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
     connection.add_argument("--input", metavar="FILE", help="UTF-8 JSON 파일 또는 표준 입력(-)")
@@ -155,7 +159,7 @@ def main(argv=None):
                     return run_launch(launch)
                 # 인자에는 사용자가 준 비밀값이 있을 수 있어 결과에 원문을 복제하지 않는다.
                 result = {"operation": args.command, "stage": "prepare", "status": "ready",
-                          "message": "Codex에 인계할 대상과 인자를 확인했습니다. 실제 실행과 WIKI 접근은 아직 하지 않았습니다.",
+                          "message": "Codex에 인계할 대상과 옵션을 준비했습니다. Codex 옵션의 유효성과 실제 WIKI 접근은 아직 확인하지 않았습니다.",
                           "project_root": str(root), "wiki_root": str(connection.wiki_root),
                           "codex_path": str(launch.installation.entry_path), "session": launch.session,
                           "permissions": "codex"}

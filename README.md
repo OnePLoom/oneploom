@@ -12,7 +12,7 @@
 
 상태 저장의 기반에는 짧은 SQLite 트랜잭션, 계획과 확인 범위 대조, 백업 진단/복구, 기록된 DB와 일반 파일의 최초 인계가 있다. 일반 사용자 파일과 OnepLoom 내부 상태의 보존 책임은 구분하며, 기존 파일 교체의 모든 보안 속성이나 제품 전체 설치/복구를 완료한 것은 아니다. 세부 계약과 검증 한계는 [개발 WIKI의 저장 설계](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/workflow/storage.md)와 검사 기록을 따른다.
 
-현재 설치된 Codex의 공식 npm 진입과 Windows 실행 파일을 발견하는 내부 함수도 제공한다. 사용자 모델과 Codex 전역 설정을 변경하지 않으며, 발견 결과를 실제 실행 성공으로 표시하지 않는다.
+현재 설치된 Codex의 공식 npm 진입과 Windows 실행 파일을 발견하는 내부 함수도 제공한다. npm은 선택한 `codex.cmd` 위치의 패키지 `bin`에 등록된 Node 진입 파일을 실행하며, cmd 본문이나 그곳에 사용자가 추가한 명령은 실행하지 않는다. 사용자 모델과 Codex 전역 설정을 변경하지 않으며, 발견 결과를 실제 실행 성공으로 표시하지 않는다.
 
 ## 개발 작업본 실행
 
@@ -41,9 +41,9 @@ py -3 -B -m oneploom.cli start --project "C:\Projects\sample"
 py -3 -B -m oneploom.cli resume --project "C:\Projects\sample"
 ```
 
-Codex 옵션은 `--` 뒤에 전달한다. 예를 들어 이번 실행에서 Workspace 권한을 선택하려면 `start --project "C:\Projects\sample" -- --sandbox workspace-write`를 사용한다. Windows의 Codex 샌드박스 준비도 필요하며 OnepLoom이 계정이나 전역 설정을 자동 변경하지 않는다. 이미 준비된 권한은 상속하고, 부족한 권한을 더 넓은 모드로 자동 재시도하지 않는다. 다른 공식 설치를 선택하려면 `--codex "C:\Programs\Codex\codex.exe"`를 사용한다.
+Codex 옵션은 `--` 뒤에 긴 이름으로 전달하며, 값은 `--model=NAME`처럼 같은 인자에 붙인다. 별도 단어인 값, 짧은 옵션과 초기 요청문은 이 전달 경로에서 받지 않는다. OnepLoom 자체의 `--project PATH` 같은 문법은 그대로다. 예를 들어 이번 실행에서 Workspace 권한을 선택하려면 `start --project "C:\Projects\sample" -- --sandbox=workspace-write`를 사용한다. Windows의 Codex 샌드박스 준비도 필요하며 OnepLoom이 계정이나 전역 설정을 자동 변경하지 않는다. 이미 준비된 권한은 상속하고, 부족한 권한을 더 넓은 모드로 자동 재시도하지 않는다. 다른 공식 설치를 선택하려면 `--codex "C:\Programs\Codex\codex.exe"`를 사용한다.
 
-서로 다른 작업 경로, 다른 프로젝트의 대화와 확인되지 않은 옵션은 실행 전에 안내한다. 권한/승인/모델/config 옵션의 값과 우선순위는 Codex가 해석한다. 명시한 설정 프로필을 유지한 대화 조회가 현재 Codex에서 지원되지 않으면 같은 프로필로 ID 없는 `resume`의 선택 화면을 사용할 수 있다. 권한 선택을 OnepLoom DB에 저장하거나 다음 실행에 덧붙이지 않는다. 사용자가 Codex에서 바꾼 설정을 그대로 따르며 지속 여부는 Codex의 설정 방식에 따른다. 인증 화면이나 프로세스 종료 검증을 인증 이후 대화/파일 편집 성공으로 계산하지 않는다.
+서로 다른 작업 경로와 다른 프로젝트의 대화, 전달 문법 위반은 OnepLoom이 실행 전에 안내한다. 일반 Codex 옵션의 이름이나 값이 잘못되면 현재 Codex가 원래 오류와 종료 코드를 반환한다. 미리보기 성공은 Codex 옵션의 유효성이나 실제 실행 성공을 뜻하지 않는다. 권한/승인/모델/config 옵션의 값과 우선순위는 Codex가 해석한다. 명시한 설정 프로필을 유지한 대화 조회가 현재 Codex에서 지원되지 않으면 같은 프로필로 ID 없는 `resume`의 선택 화면을 사용할 수 있다. 권한 선택을 OnepLoom DB에 저장하거나 다음 실행에 덧붙이지 않는다. 사용자가 Codex에서 바꾼 설정을 그대로 따르며 지속 여부는 Codex의 설정 방식에 따른다. 인증 화면이나 프로세스 종료 검증을 인증 이후 대화/파일 편집 성공으로 계산하지 않는다.
 
 구현 검사는 [CONTRIBUTING.md의 검사와 문서](CONTRIBUTING.md#검사와-문서)를 따른다.
 
