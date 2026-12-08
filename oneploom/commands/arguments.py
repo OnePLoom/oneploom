@@ -1,0 +1,75 @@
+"""프로젝트 명령의 입력 문법. 실행 환경과 운영 DB를 불러오지 않는다."""
+
+import argparse
+
+from ..errors import Problem
+from .._version import __version__
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse의 오류 인자 원문을 출력하지 않아 전달받은 비밀값을 노출하지 않는다.
+        raise Problem("invalid_input", "명령이나 옵션을 확인해 주세요. --help에서 사용법을 볼 수 있습니다.", 2)
+
+
+def parse_args(argv):
+    parser = Parser(prog="oneploom", description="프로젝트의 WIKI를 연결하고 현재 Codex로 시작합니다.", allow_abbrev=False)
+    parser.add_argument("--version", action="version", version=f"OnepLoom {__version__}")
+    commands = parser.add_subparsers(dest="command")
+    for name in ("start", "resume"):
+        command = commands.add_parser(
+            name, help="프로젝트 대상 확인" if name == "start" else "재개 대상의 프로젝트 확인",
+            allow_abbrev=False,
+            epilog="Codex 옵션은 -- 뒤에 긴 이름으로 전달합니다. 값은 --model=NAME처럼 붙입니다. "
+                   "예: oneploom start -- --sandbox=workspace-write. 옵션 오류는 Codex가 안내합니다.")
+        if name == "resume":
+            command.add_argument("session", nargs="?", help="재개할 대화 식별자")
+        target = command.add_mutually_exclusive_group()
+        target.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
+        target.add_argument("--select", action="store_true", help="등록 목록에서 선택")
+        command.add_argument("--preview", action="store_true", help="실행 없이 확인")
+        command.add_argument("--json", action="store_true", help="미리보기 결과를 JSON으로 반환")
+        command.add_argument("--codex", action="append", metavar="PATH", help="공식 codex.exe 또는 npm codex.cmd의 절대 경로. cmd 본문의 추가 명령은 실행하지 않음")
+    connection = commands.add_parser("connect", help="작업 사본의 WIKI 연결 준비와 적용", allow_abbrev=False)
+    connection.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
+    connection.add_argument("--input", metavar="FILE", help="UTF-8 JSON 파일 또는 표준 입력(-)")
+    mode = connection.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true", help="기록을 만들지 않고 위치 확인")
+    mode.add_argument("--prepare", action="store_true", help="확인할 연결 계획만 저장")
+    mode.add_argument("--apply", action="store_true", help="준비한 계획과 사용자 확인 적용")
+    mode.add_argument("--cancel", action="store_true", help="저장된 미확인 연결 계획을 확인하고 취소")
+    connection.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
+    connection.set_defaults(select=False)
+    projects = commands.add_parser("projects", help="등록된 프로젝트 조회", allow_abbrev=False)
+    actions = projects.add_subparsers(dest="action")
+    listing = actions.add_parser("list", help="등록 목록 조회", allow_abbrev=False)
+    listing.add_argument("--json", action="store_true", help="JSON으로 반환")
+    tokens = list(argv) if argv else ["start"]
+    forwarded = []
+    if "--" in tokens:
+        index = tokens.index("--")
+        forwarded = tokens[index + 1:]
+        tokens = tokens[:index]
+        if not tokens or tokens[0] not in ("start", "resume"):
+            parser.error("separator")
+    args = parser.parse_args(tokens)
+    args.forwarded = forwarded
+    if args.command == "projects" and args.action is None:
+        projects.print_help()
+        return None
+    if args.command in ("start", "resume", "connect"):
+        if args.project is not None:
+            if len(args.project) != 1 or not args.project[0].strip():
+                parser.error("project")
+            args.project = args.project[0]
+        if args.command != "connect" and args.json and not args.preview:
+            parser.error("json requires preview")
+        if args.command in ("start", "resume") and args.codex is not None:
+            if len(args.codex) != 1 or not args.codex[0].strip():
+                parser.error("codex")
+            args.codex = args.codex[0]
+        if args.command == "connect" and args.apply and args.input is None:
+            parser.error("apply requires input")
+        if args.command == "resume" and args.session is not None and not args.session.strip():
+            parser.error("session")
+    return args

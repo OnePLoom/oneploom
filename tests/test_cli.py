@@ -6,7 +6,9 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from oneploom.cli import _choose_project, main, parse_args
+from oneploom.cli import main
+from oneploom.commands.arguments import parse_args
+from oneploom.projects.selection import choose_project
 from oneploom.errors import Problem
 
 
@@ -86,38 +88,38 @@ class SelectionTests(unittest.TestCase):
     def test_selection_is_exact_and_invalid_number_reprompts(self):
         paths = ["C:/A/project", "D:/B/project"]
         output = io.StringIO()
-        self.assertEqual(_choose_project(paths, Terminal("3\n-1\nx\n2\n"), output), paths[1])
+        self.assertEqual(choose_project(paths, Terminal("3\n-1\nx\n2\n"), output), paths[1])
         self.assertIn("C:/A/project", output.getvalue())
         self.assertIn("D:/B/project", output.getvalue())
 
     def test_explicit_cancel_even_one_item(self):
         for text in ["n\n", "N\n", "no\n", "q\n", "Q\n"]:
             with self.subTest(text=text), self.assertRaises(Problem) as caught:
-                _choose_project(["C:/A"], Terminal(text), io.StringIO())
+                choose_project(["C:/A"], Terminal(text), io.StringIO())
             self.assertEqual(caught.exception.code, 4)
 
     def test_blank_requires_a_number_without_choosing_first_item(self):
         output = io.StringIO()
-        self.assertEqual(_choose_project(["C:/A", "C:/B"], Terminal("\n  \n2\n"), output), "C:/B")
+        self.assertEqual(choose_project(["C:/A", "C:/B"], Terminal("\n  \n2\n"), output), "C:/B")
         self.assertIn("기본값 없음", output.getvalue())
         self.assertEqual(output.getvalue().count("목록의 번호가 필요합니다."), 2)
 
     def test_eof_and_noninteractive_require_input(self):
         for stream in [Terminal(""), io.StringIO("1\n")]:
             with self.subTest(stream=stream), self.assertRaises(Problem) as caught:
-                _choose_project(["C:/A"], stream, io.StringIO())
+                choose_project(["C:/A"], stream, io.StringIO())
             self.assertEqual(caught.exception.code, 3)
 
     def test_interrupt_is_cancelled(self):
         stream = Terminal()
         with patch.object(stream, "readline", side_effect=KeyboardInterrupt), self.assertRaises(Problem) as caught:
-            _choose_project(["C:/A"], stream, io.StringIO())
+            choose_project(["C:/A"], stream, io.StringIO())
         self.assertEqual(caught.exception.code, 4)
 
     def test_displayed_paths_are_not_reloaded(self):
         paths = ["C:/A", "C:/B"]
         stream = Terminal("2\n")
-        self.assertEqual(_choose_project(paths, stream, io.StringIO()), "C:/B")
+        self.assertEqual(choose_project(paths, stream, io.StringIO()), "C:/B")
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows 경로 검증")
@@ -129,7 +131,7 @@ class RoutingTests(unittest.TestCase):
         self.assertNotIn("project_root", json.loads(output.getvalue()))
 
     def test_selection_in_json_never_prompts_or_reads_catalog(self):
-        with patch("oneploom.cli.catalog_path") as catalog, patch("oneploom.cli._choose_project") as choose, contextlib.redirect_stdout(io.StringIO()) as output:
+        with patch("oneploom.cli.catalog_path") as catalog, patch("oneploom.cli.choose_project") as choose, contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(["start", "--select", "--preview", "--json"]), 3)
         self.assertEqual(json.loads(output.getvalue())["reason"], "project_selection_required")
         catalog.assert_not_called()
