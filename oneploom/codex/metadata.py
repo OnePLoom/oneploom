@@ -147,7 +147,7 @@ def resolve_session(installation, root, selected, options):
         identifier = None
     by_name = identifier is None
     # 프로필을 빼서 조회 성공을 만들지 않는다. 현재 설치본이 지원하는 경우에만 사용한다.
-    query_arguments = (*options.query_arguments, "--profile", options.profile) if options.profile else options.query_arguments
+    query_arguments = (*options.query_arguments, "--profile", options.profile) if options.profile is not None else options.query_arguments
     with MetadataSession(installation.command, root, arguments=query_arguments) as host:
         if identifier is None:
             matches, cursors = {}, set()

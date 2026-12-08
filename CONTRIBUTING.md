@@ -217,7 +217,7 @@ DB 내용은 `state.content.iter_database_content`가 열린 트랜잭션에서 
 
 `tests.platforms.windows.test_security`는 실제 Windows에서 넓은 부모 권한의 차단, 자식 파일/SQLite journal의 상속, 기존 파일/폴더와 연결 경로의 보존, 조회 오류와 프로세스 종료 후 상태를 확인한다. 현재 실행 계정의 검증이며 다른 로그인 계정, 조직 정책과 실제 Codex 실행 환경까지 지원한다는 증명은 아니다. 호스트 검사는 제품 단위 검사와 별도로 조건을 기록한다.
 
-`tests.codex.test_discovery`는 실제 Windows 파일과 정션을 사용한 합성 설치에서 경로 선택, npm 진입 대조, Node 선택, 입력 보존과 실패 시 다른 설치로 바꾸지 않는 동작을 검사한다. 실제 Codex를 설치하거나 실행하지 않으므로 버전/도움말, 대화 입력과 종료 검증은 별도 근거로 남긴다. 발견 함수는 프로젝트/DB를 참조하지 않으며 호스트 연결이 이 결과를 소비한다. npm 명령 형식의 출처와 ISC 고지는 [외부 자료 고지](THIRD_PARTY_NOTICES.md)에 둔다.
+`tests.codex.test_discovery`는 실제 Windows 파일과 정션을 사용한 합성 설치에서 경로 선택, npm 진입 대조, Node 선택, 입력 보존과 실패 시 다른 설치로 바꾸지 않는 동작을 검사한다. 실제 Codex를 설치하거나 실행하지 않으므로 버전/도움말, 대화 입력과 종료 검증은 별도 근거로 남긴다. 발견 함수는 프로젝트/DB를 참조하지 않으며 호스트 연결이 이 결과를 소비한다. npm 명령 파일의 본문은 실행하지 않고 공개 package.bin/Node 규약으로 진입한다. 관련 검사에 사용하는 npm 형식의 출처와 ISC 고지는 [외부 자료 고지](THIRD_PARTY_NOTICES.md)에 둔다.
 
 백업 복구 기록 변경은 `tests.state.test_repair_records`와 초기화/인계 참조 검사를 함께 확인한다. 파일 생성 콜백과 배치는 `tests.test_file_copy`, `tests.test_file_placement`에서 Windows의 실제 파일로 확인한다. DB 관계 검사의 관측 값과 실제 복사/중단 재개 검증을 구분한다. `tests.state.test_repair_execution`은 실제 파일/DB 실행, 보존 후보의 인계와 별도 Windows 프로세스의 강제 종료 후 재개를 검사한다. 전원 차단 시험이나 사용자 명령의 전체 지원과 구분한다.
 
@@ -298,6 +298,8 @@ WIKI에서는 요구사항, 설계, 결정, 검증 결과를 구분하고 같은
 `tests/commands/test_connect.py`는 확인 전 중단과 이전 출력 유실 뒤 `connect --cancel`로 계획을 다시 확인하고 취소한 뒤 다른 WIKI를 연결하는 흐름도 검사한다. 원래 위치표가 없어도 취소할 수 있고 Enter/EOF/JSON 조회는 기록을 바꾸지 않는다. 이미 승인한 작업과 인계 중인 기록, 확인 도중 다른 결정과 다른 프로젝트의 기록은 보존한다. 내부 WIKI 첫 준비의 같은 취소 경계는 `tests/projects/test_local_setup.py`에서 확인한다. 취소 조회는 저장된 계획을 보여주는 기능이며 현재 WIKI의 유효성을 증명하지 않는다.
 
 일반 연결 확인의 Enter는 표시한 Yes 기본값을 적용하고, 같은 승인 대상과 실제 응답을 DB에서 대조한다. 최초 준비 여부와 미확인 계획 취소의 No 기본값은 유지한다. 필수 경로/프로젝트 번호의 재입력, 명시적 취소, EOF와 Ctrl+C 뒤 계획 보존/재시도, 잘못된 경로/위치표의 해결 안내도 검사한다. `tests/test_cli.py`는 예기치 않은 내부 오류의 원문을 출력하지 않고 미확인 상태로 안내하는 경계를 포함한다. 가상 입력 검사와 실제 Windows 콘솔의 입력/닫기 관측은 구분해 기록한다.
+
+Codex 전달 옵션은 긴 옵션과 `--name=value` 문법으로 검사하고 일반 옵션의 존재/값/충돌은 현재 Codex가 진단한다. `tests/codex/test_options.py`는 모르는 옵션과 잘못된 호스트 값의 전달, 별도 명령/프롬프트 차단, 연결 대상 충돌과 경로 해석을 구분한다. `tests/codex/test_discovery.py`는 cmd 본문을 읽거나 실행하지 않는 것과 공개 bin 변경의 재발견을 검사한다. 실제 두 공식 설치의 오류 본문/종료 코드 및 Node 인계는 별도 Windows 관측으로 확인한다.
 
 ### Windows CI
 

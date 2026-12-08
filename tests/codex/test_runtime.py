@@ -34,10 +34,10 @@ class RuntimeTests(unittest.TestCase):
 
     def test_new_start_never_queries_or_resumes_a_session(self):
         with patch("oneploom.codex.runtime.resolve_session") as resolve:
-            launch = self.prepare(arguments=["--model", "selected"])
+            launch = self.prepare(arguments=["--model=selected"])
         resolve.assert_not_called()
         self.assertNotIn("resume", launch.command)
-        self.assertIn("selected", launch.command)
+        self.assertIn("--model=selected", launch.command)
         self.assertIsNone(launch.session)
 
     def test_resume_picker_has_no_forced_last_or_session_query(self):
@@ -61,13 +61,13 @@ class RuntimeTests(unittest.TestCase):
         start.assert_not_called()
 
     def test_each_launch_uses_only_its_explicit_options_without_saving_policy(self):
-        first = self.prepare(arguments=["--sandbox", "workspace-write", "--model", "chosen"])
-        later = self.prepare(arguments=["--sandbox", "read-only"])
+        first = self.prepare(arguments=["--sandbox=workspace-write", "--model=chosen"])
+        later = self.prepare(arguments=["--sandbox=read-only"])
         default = self.prepare()
-        self.assertIn("workspace-write", first.command)
-        self.assertEqual(later.command[1:3], ("--sandbox", "read-only"))
-        self.assertNotIn("workspace-write", later.command)
-        self.assertNotIn("chosen", later.command)
+        self.assertIn("--sandbox=workspace-write", first.command)
+        self.assertEqual(later.command[1], "--sandbox=read-only")
+        self.assertNotIn("--sandbox=workspace-write", later.command)
+        self.assertNotIn("--model=chosen", later.command)
         self.assertEqual(default.command, (sys.executable, "--cd", str(self.root),
                                            "--add-dir", str(self.wiki)))
 
