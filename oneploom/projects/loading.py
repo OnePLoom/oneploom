@@ -18,7 +18,7 @@ def load_connection(root: Path):
     module = find_module(root)
     path = find_state_database(root)
     if path is None:
-        raise Problem("connection_setup_required", "이 작업 사본의 상태 DB가 없습니다. 최초 연결 준비인지 기존 기록 복구인지 확인해야 합니다. 빈 DB를 만들지 않습니다.", 3)
+        raise Problem("connection_setup_required", "이 작업 사본의 상태 DB가 없습니다. 새 작업 사본이면 connect로 첫 연결을 준비하세요. 기존 기록이 유실됐다면 남은 파일을 보존하고 백업과 복구 가능 여부부터 확인하세요. 빈 DB를 자동 생성하지 않습니다.", 3)
 
     with inspect_database(path) as db:
         saved = read_settings(db, project_id=module.project_id, root=root)

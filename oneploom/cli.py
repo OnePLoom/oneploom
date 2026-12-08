@@ -89,21 +89,21 @@ def _choose_project(paths, stream, output):
     for number, path in enumerate(paths, 1):
         print(f"{number}. {PureWindowsPath(path).name} — {path}", file=output)
     while True:
-        print("프로젝트 번호 (Enter 또는 q: 취소): ", end="", file=output, flush=True)
+        print("프로젝트 번호 (필수 입력, 기본값 없음; n/q: 취소): ", end="", file=output, flush=True)
         try:
             raw = stream.readline()
         except KeyboardInterrupt as error:
             raise Problem("user_cancelled", "프로젝트 선택을 취소했습니다.", 4) from error
         if raw == "":
-            raise Problem("project_selection_required", "입력이 종료되어 프로젝트를 선택하지 못했습니다.", 3)
+            raise Problem("project_selection_required", "입력이 종료되어 프로젝트를 선택하지 못했습니다. 같은 명령을 다시 실행하거나 --project PATH로 대상을 지정해 주세요.", 3)
         choice = raw.strip()
-        if choice in ("", "q"):
+        if choice.lower() in ("n", "no", "q"):
             raise Problem("user_cancelled", "프로젝트 선택을 취소했습니다.", 4)
         if choice.isascii() and choice.isdigit() and len(choice) <= len(str(len(paths))):
             number = int(choice)
             if 1 <= number <= len(paths):
                 return paths[number - 1]
-        print("목록의 번호를 입력하거나 취소해 주세요.", file=output)
+        print("목록의 번호가 필요합니다. n 또는 q로 취소할 수 있습니다.", file=output)
 
 
 def main(argv=None):
@@ -180,7 +180,14 @@ def main(argv=None):
     except KeyboardInterrupt:
         code = 4
         result = {"operation": args.command if args is not None else None, "stage": "prepare",
-                  "status": "cancelled", "reason": "user_cancelled", "message": "프로젝트 확인을 취소했습니다."}
+                  "status": "cancelled", "reason": "user_cancelled",
+                  "message": "요청을 중단했습니다. 이미 저장된 변경은 되돌리지 않습니다. 같은 명령으로 상태를 다시 확인해 주세요."}
+    except Exception:
+        # 예기치 않은 예외의 원문에는 개인 경로나 입력 값이 포함될 수 있다.
+        code = 1
+        result = {"operation": args.command if args is not None else None, "stage": "unknown",
+                  "status": "error", "reason": "internal_error",
+                  "message": "예기치 않은 내부 오류로 중단했습니다. 저장 완료 여부는 확인하지 못했습니다. 로컬 기록과 문서를 삭제하거나 반복 실행하지 말고, 사용한 명령 종류와 오류 코드 internal_error를 OnepLoom 이슈에 알려 주세요. 개인 경로, 입력 원문과 비밀값은 제외하세요."}
     # '--' 뒤의 --json은 OnepLoom 옵션이 아니다. 파싱 실패도 해석 가능한 요청만 JSON 처리한다.
     own = list(argv)[:list(argv).index("--")] if "--" in argv else list(argv)
     json_output = args.json if args is not None else ("--json" in own and result["operation"] is not None)

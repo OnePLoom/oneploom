@@ -297,6 +297,8 @@ WIKI에서는 요구사항, 설계, 결정, 검증 결과를 구분하고 같은
 
 `tests/commands/test_connect.py`는 확인 전 중단과 이전 출력 유실 뒤 `connect --cancel`로 계획을 다시 확인하고 취소한 뒤 다른 WIKI를 연결하는 흐름도 검사한다. 원래 위치표가 없어도 취소할 수 있고 Enter/EOF/JSON 조회는 기록을 바꾸지 않는다. 이미 승인한 작업과 인계 중인 기록, 확인 도중 다른 결정과 다른 프로젝트의 기록은 보존한다. 내부 WIKI 첫 준비의 같은 취소 경계는 `tests/projects/test_local_setup.py`에서 확인한다. 취소 조회는 저장된 계획을 보여주는 기능이며 현재 WIKI의 유효성을 증명하지 않는다.
 
+일반 연결 확인의 Enter는 표시한 Yes 기본값을 적용하고, 같은 승인 대상과 실제 응답을 DB에서 대조한다. 최초 준비 여부와 미확인 계획 취소의 No 기본값은 유지한다. 필수 경로/프로젝트 번호의 재입력, 명시적 취소, EOF와 Ctrl+C 뒤 계획 보존/재시도, 잘못된 경로/위치표의 해결 안내도 검사한다. `tests/test_cli.py`는 예기치 않은 내부 오류의 원문을 출력하지 않고 미확인 상태로 안내하는 경계를 포함한다. 가상 입력 검사와 실제 Windows 콘솔의 입력/닫기 관측은 구분해 기록한다.
+
 ### Windows CI
 
 [windows-tests.yml](.github/workflows/windows-tests.yml)의 `Windows tests` job은 위와 같은 스크립트와 Python 실행 옵션으로 `tests` 전체를 검사한다. YAML은 실행 조건, 권한과 Windows Server 2025/Python 3.13 준비를 담당하며 테스트 발견/성공 판정은 복제하지 않는다. Python의 패치 버전과 Git, PowerShell 버전은 실행 로그에 남긴다. 이 환경은 개발 검사 기준이며 제품의 지원 버전을 고정하거나 실제 Windows 11 사용 검증을 대체하지 않는다.

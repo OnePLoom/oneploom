@@ -90,11 +90,17 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("C:/A/project", output.getvalue())
         self.assertIn("D:/B/project", output.getvalue())
 
-    def test_empty_and_q_cancel_even_one_item(self):
-        for text in ["\n", "q\n", "  \n"]:
+    def test_explicit_cancel_even_one_item(self):
+        for text in ["n\n", "N\n", "no\n", "q\n", "Q\n"]:
             with self.subTest(text=text), self.assertRaises(Problem) as caught:
                 _choose_project(["C:/A"], Terminal(text), io.StringIO())
             self.assertEqual(caught.exception.code, 4)
+
+    def test_blank_requires_a_number_without_choosing_first_item(self):
+        output = io.StringIO()
+        self.assertEqual(_choose_project(["C:/A", "C:/B"], Terminal("\n  \n2\n"), output), "C:/B")
+        self.assertIn("기본값 없음", output.getvalue())
+        self.assertEqual(output.getvalue().count("목록의 번호가 필요합니다."), 2)
 
     def test_eof_and_noninteractive_require_input(self):
         for stream in [Terminal(""), io.StringIO("1\n")]:
@@ -151,6 +157,16 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(result["status"], "cancelled")
         self.assertEqual(result["reason"], "user_cancelled")
         self.assertNotIn("wiki_root", result)
+
+    def test_unexpected_failure_does_not_print_private_exception_or_retry(self):
+        with patch("oneploom.cli.resolve_project", side_effect=RuntimeError("PRIVATE_PATH_AND_SECRET")) as resolve, contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["start", "--preview", "--json"]), 1)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["reason"], "internal_error")
+        self.assertEqual(result["stage"], "unknown")
+        self.assertIn("확인하지 못했습니다", result["message"])
+        self.assertNotIn("PRIVATE_PATH_AND_SECRET", output.getvalue())
+        resolve.assert_called_once()
 
 
 if __name__ == "__main__":

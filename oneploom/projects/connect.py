@@ -335,13 +335,13 @@ def _resume_setup(root, path, *, require_connection, interrupted_target=None):
                                  "JOIN current_connection s ON s.revision=c.after_revision WHERE a.state='ended'").fetchall()
             if len(applied) != 1:
                 if require_connection:
-                    raise Problem("connection_not_approved", "최초 연결 계획을 확인해야 합니다. 자동 승인하지 않습니다.", 3)
+                    raise Problem("connection_not_approved", "최초 연결 계획을 확인해야 합니다. connect를 다시 실행해 같은 경로의 계획을 확인해 주세요. 자동 승인하지 않습니다.", 3)
                 return None
             pending = _read_review(db, applied[0][0])
         current = read_current_decision(db, pending.plans[0].plan_id)
     if current is None or current[3] != PlanDecision.APPROVED:
         if require_connection:
-            raise Problem("connection_not_approved", "최초 연결 계획의 확인이 필요합니다. 자동 승인하지 않습니다.", 3)
+            raise Problem("connection_not_approved", "최초 연결 계획의 확인이 필요합니다. connect를 다시 실행해 같은 경로의 계획을 확인해 주세요. 자동 승인하지 않습니다.", 3)
         return None
     return _apply_saved(root, path, pending, current[0])
 
