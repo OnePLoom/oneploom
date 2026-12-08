@@ -52,7 +52,7 @@ def _ask(stream, output, message):
 
 def _confirm(stream, output, message, *, default):
     """표시한 기본값과 실제 결정, 저장할 확인 증거를 같은 입력에서 만든다."""
-    label = "[Y/n, Enter=진행]" if default else "[y/N, Enter=취소]"
+    label = "[y/n, Enter=진행]" if default else "[y/n, Enter=취소]"
     while True:
         response = _ask(stream, output, f"{message} {label}: ")
         if not response:

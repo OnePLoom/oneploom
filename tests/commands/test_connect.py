@@ -25,6 +25,17 @@ class ConnectParsingTests(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(Problem):
                 parse_args(["connect", *args])
 
+    def test_confirmation_display_is_lowercase_and_responses_ignore_case(self):
+        from oneploom.commands.connect import _confirm
+        for default, label in ((True, "진행"), (False, "취소")):
+            for answer, expected in (("y", True), ("Y", True), ("yes", True), ("YES", True),
+                                     ("n", False), ("N", False), ("No", False), ("", default)):
+                with self.subTest(default=default, answer=answer):
+                    output = io.StringIO()
+                    _, approved = _confirm(Terminal(answer + "\n"), output, "확인", default=default)
+                    self.assertEqual(approved, expected)
+                    self.assertIn("[y/n, Enter=" + label + "]", output.getvalue())
+
     def test_prepare_and_apply_accept_json_without_preview(self):
         self.assertTrue(parse_args(["connect", "--prepare", "--json"]).prepare)
         self.assertTrue(parse_args(["connect", "--apply", "--input", "-", "--json"]).apply)
@@ -83,7 +94,7 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
     def test_interactive_enter_applies_displayed_default_and_records_evidence(self):
         code, text, _ = self.invoke(terminal=str(self.wiki) + "\n\n")
         self.assertEqual(code, 0)
-        self.assertIn("[Y/n, Enter=진행]", text)
+        self.assertIn("[y/n, Enter=진행]", text)
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
         with self.tx() as db:
             decision, evidence = db.execute("SELECT decision,evidence_json FROM plan_decisions").fetchone()
@@ -122,7 +133,7 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         code, text, _ = self.invoke(terminal="\n" + str(self.wiki) + "\n\n")
         self.assertEqual(code, 4)
         self.assertIn("필수 입력, 기본값 없음", text)
-        self.assertIn("[y/N, Enter=취소]", text)
+        self.assertIn("[y/n, Enter=취소]", text)
         self.assertEqual(self.files(), before)
 
     def test_cancel_word_in_explicit_path_is_not_interpreted_as_cancellation(self):
