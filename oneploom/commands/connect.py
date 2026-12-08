@@ -10,7 +10,9 @@ from ..projects.config import parse_json
 from ..projects.loading import load_connection
 from ..projects.discovery import find_module
 from ..projects.local_setup import OPERATION as LOCAL_PREPARE, local_target
+from ..projects.layout import SHARED_DIRECTORY
 from ..projects.planning import connection_module, connection_values
+from ..projects.registration import register_module
 from ..projects.store import parse_connection_change
 
 
@@ -93,7 +95,7 @@ def _cancel_pending(root, interactive, stream, output):
     return _result(root, "apply", "cancelled", "미확인 연결 계획을 취소했습니다. connect로 새 경로를 준비할 수 있습니다."), 0
 
 
-def run(root, args, data, stream, output):
+def run(root, args, data, stream, output, *, entry_path=None):
     interactive = not args.json and args.input != "-" and stream.isatty()
     if args.cancel:
         return _cancel_pending(root, interactive, stream, output)
@@ -104,7 +106,7 @@ def run(root, args, data, stream, output):
         return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. Codex 실행 권한은 시작 단계에서 확인합니다.",
                        wiki_root=str(connected.wiki_root)), 0
 
-    module = find_module(root)
+    module = find_module(root, entry_path=entry_path)
     wiki = data.get("wiki_root")
     internal = module.wiki["path"] is not None
     if internal:
@@ -112,7 +114,7 @@ def run(root, args, data, stream, output):
         wiki_root = str(target.wiki_root)
     elif wiki is None:
         try:
-            current = load_connection(root)
+            current = load_connection(root, entry_path=entry_path)
         except Problem as error:
             if error.reason not in ("connection_setup_required", "wiki_not_connected", "wiki_not_found", "wiki_map_not_found"):
                 raise
@@ -132,13 +134,22 @@ def run(root, args, data, stream, output):
         if not wiki:
             raise Problem("wiki_path_required", "연결할 WIKI 경로를 wiki_root로 전달해 주세요.", 3)
     if not internal:
-        module = connection_module(root)
+        module = connection_module(root, entry_path=entry_path)
         values, _ = connection_values(root, module, wiki, {})
         wiki_root = values["wiki_path"]
     if args.preview:
         return _result(root, "plan", "ready", "연결할 위치를 확인했습니다. 계획 저장과 실제 반영은 하지 않았습니다.",
                        wiki_root=wiki_root), 0
     initial = data.get("initialize_local", False)
+    if module.local is None and module.path != root / SHARED_DIRECTORY:
+        if not initial:
+            if not interactive:
+                raise Problem("local_setup_confirmation_required", "새 작업 사본의 첫 연결인지 확인한 뒤 initialize_local=true로 준비해 주세요. 기존 기록 유실이면 먼저 복구해야 합니다.", 3)
+            print(f"프로젝트: {root}\n실행한 설치 위치: {module.path}", file=output)
+            _, initial = _confirm(stream, output, "이 위치를 등록하고 새 작업 사본의 첫 연결을 준비할까요? 기존 기록의 유실이면 취소해 주세요.", default=False)
+            if not initial:
+                return _result(root, "plan", "cancelled", "최초 준비를 취소했습니다. 설치 위치와 연결은 저장하지 않았습니다."), 4
+        register_module(root, module.path)
     try:
         plan = connect.prepare_request(root, wiki, initialize_local=initial)
     except Problem as error:

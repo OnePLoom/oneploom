@@ -50,10 +50,12 @@ def main(argv=None, *, module_path=None):
                 if args.json:
                     raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
                 root = resolve_project(choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout), cwd)
-            if module_path is not None and find_module(root).path != Path(module_path).resolve(strict=True):
-                raise Problem("project_mismatch", "실행한 OnepLoom 코드와 지정한 프로젝트의 설치 위치가 다릅니다. 해당 프로젝트의 명령으로 다시 실행해 주세요.", 3)
+            if module_path is not None:
+                module = find_module(root, entry_path=module_path)
+                if args.command != "connect" and find_module(root).path != module.path:
+                    raise Problem("project_mismatch", "실행한 OnepLoom 코드와 지정한 프로젝트의 설치 위치가 다릅니다. 해당 프로젝트의 명령으로 다시 실행해 주세요.", 3)
             if args.command == "connect":
-                result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
+                result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout, entry_path=module_path)
             else:
                 connection = load_connection(root) if args.preview else resume_connection(root)
                 launch = prepare_launch(root, connection, operation=args.command,

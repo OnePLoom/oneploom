@@ -129,6 +129,47 @@ class ProjectEntryTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertEqual(json.loads(result.stdout)["wiki_root"], str(self.wiki))
 
+    def test_new_custom_clone_connects_from_its_entry_then_uses_normal_command(self):
+        self.path.unlink()
+        self.path.parent.rmdir()
+        self.path.parent.parent.rmdir()
+        (self.root / ".gitignore").unlink()
+        custom = self.root / "tools/내 설치본"
+        custom.parent.mkdir()
+        self.module.rename(custom)
+        self.module = custom
+        # 실제 배포 cli.py를 실행하되 이 시험의 최초 보존 폴더만 격리한다.
+        script = '''
+import runpy,sys
+from pathlib import Path
+from unittest.mock import patch
+entry, data = sys.argv[1:3]
+sys.path.insert(0, str(Path(entry).parent / "lib"))
+sys.argv = [entry, *sys.argv[3:]]
+with patch("oneploom.state.setup.local_app_data", return_value=Path(data)):
+    runpy.run_path(entry, run_name="__main__")
+'''
+        command = [sys.executable, "-I", "-B", "-X", "utf8", "-c", script,
+                   str(custom / "cli.py"), str(self.local_data), "connect", "--input", "-", "--json"]
+        before = self.files()
+        prepared = subprocess.run([*command, "--prepare"], cwd=self.nested, capture_output=True,
+                                  input=json.dumps({"wiki_root": str(self.wiki), "initialize_local": True}),
+                                  text=True, encoding="utf8", timeout=30)
+        self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+        plan = json.loads(prepared.stdout)
+        applied = subprocess.run([*command, "--apply"], cwd=self.nested, capture_output=True,
+                                 input=json.dumps({"plan_ref": plan["plan_ref"], "decision": "approved", "evidence": self.evidence}),
+                                 text=True, encoding="utf8", timeout=30)
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        normal = self.invoke("connect", "--input", "-", "--json")
+        self.assertEqual(normal.returncode, 0, normal.stdout + normal.stderr)
+        self.assertEqual(json.loads(normal.stdout)["wiki_root"], str(self.wiki))
+        self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
+        visible = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=all"], cwd=self.root)
+        self.assertNotIn(b".oneploom", visible)
+        for name, digest in before.items():
+            self.assertEqual(self.files()[name], digest)
+
     def test_missing_or_changed_entry_never_runs(self):
         original = (self.module / "cli.py").read_bytes()
         for body in (b"raise RuntimeError('PRIVATE_VALUE')", b""):
