@@ -1,0 +1,125 @@
+"""외부 묶음과 같은 명령 입력으로 확인/적용/재사용/제거를 실행한다."""
+
+from contextlib import redirect_stdout, redirect_stderr
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from oneploom.commands import management
+from oneploom.errors import Problem
+from oneploom.installation.release import load_release
+from tests.installation.fixtures import RegistrationFixture
+from tools.build_release import build_release
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+class ManagementTests(RegistrationFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        source = Path(__file__).resolve().parents[2]
+        archive = build_release(source, self.wheel, self.area / "output")
+        self.release = self.area / "release"
+        with zipfile.ZipFile(archive) as bundle:
+            names = bundle.namelist()
+            self.assertFalse(any(name.startswith(("tests/", ".harness/", ".agents/", ".codex/")) for name in names))
+            self.assertFalse(any(name.endswith((".pyc", ".db", ".log")) for name in names))
+            bundle.extractall(self.release)
+
+    def call(self, tokens, value=None):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        incoming = io.StringIO(json.dumps(value)) if value is not None else io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr), patch("sys.stdin", incoming), patch.object(management, "notify_environment", return_value=True):
+            code = management.main(tokens, release_root=self.release)
+        return code, json.loads(stdout.getvalue())
+
+    def test_json_prepare_apply_reuse_remove_and_repeated_remove(self):
+        code, preview = self.call(["command", "install", "--preview", "--json"])
+        self.assertEqual(code, 0, preview)
+        self.assertFalse(self.root.exists())
+        self.assertFalse((self.data / "OnepLoom").exists())
+        code, prepared = self.call(["command", "install", "--prepare", "--json"])
+        self.assertEqual(code, 3, prepared)
+        self.assertEqual(prepared["changes"]["path_action"], "add")
+        self.assertEqual(prepared["changes"]["environments_to_remove"], [])
+        value = {"plan_ref": prepared["plan_ref"], "decision": "approved", "evidence": {"channel": "terminal", "response": "y"}}
+        code, applied = self.call(["command", "install", "--apply", "--input", "-", "--json"], value)
+        self.assertEqual(code, 0, applied)
+        self.assertEqual(applied["operation"], "command.install")
+        self.assertTrue(Path(applied["command"]).is_file())
+        code, unchanged = self.call(["command", "install", "--json"])
+        self.assertEqual((code, unchanged["reason"]), (0, "command_ready"))
+        _, prepared = self.call(["command", "remove", "--prepare", "--json"])
+        self.assertEqual(prepared["changes"]["path_action"], "remove")
+        self.assertEqual(len(prepared["changes"]["environments_to_remove"]), 1)
+        value["plan_ref"] = prepared["plan_ref"]
+        code, removed = self.call(["command", "remove", "--apply", "--input", "-", "--json"], value)
+        self.assertEqual(code, 0, removed)
+        self.assertEqual(removed["operation"], "command.remove")
+        self.assertEqual(removed["retained_environments"], [])
+        code, removed_again = self.call(["command", "remove", "--json"])
+        self.assertEqual((code, removed_again["reason"]), (0, "command_not_installed"))
+
+    def test_release_change_and_invalid_confirmation_never_start_install(self):
+        code, result = self.call(["command", "install", "--apply", "--input", "-", "--json"], {"decision": "approved"})
+        self.assertEqual(code, 2, result)
+        (self.release / "lib/oneploom/_version.py").write_text("changed", encoding="utf-8")
+        with self.assertRaises(Problem):
+            load_release(self.release)
+        self.assertFalse(self.root.exists())
+
+    def test_invalid_asset_names_return_release_error_without_installing(self):
+        manifest = self.release / "release.json"
+        original = json.loads(manifest.read_text(encoding="utf-8"))
+        for field, value in (("wheel", None), ("project", []), ("wheel", "../outside.whl")):
+            with self.subTest(field=field, value=value):
+                manifest.write_text(json.dumps(original | {field: value}), encoding="utf-8")
+                code, result = self.call(["command", "install", "--json"])
+                self.assertEqual((code, result["reason"]), (3, "invalid_release"), result)
+        self.assertFalse(self.root.exists())
+
+    def test_external_script_help_and_unknown_option_do_not_install(self):
+        for args, code in (([], 0), (["--help"], 0), (["command", "--help"], 0), (["--unknown-secret=value"], 2)):
+            result = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(self.release / "oneploom.py"), *args],
+                                    capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertNotIn("unknown-secret", result.stdout + result.stderr)
+        self.assertFalse(self.root.exists())
+
+    def test_remove_confirmation_default_no_case_insensitive_and_eof(self):
+        for operation in ("install", "repair", "remove"):
+            default = operation == "install"
+            for answer, agreed in (("\n", default), ("Y\n", True), ("N\n", False), ("YES\n", True), ("no\n", False), ("q\n", False)):
+                with self.subTest(operation=operation, answer=answer):
+                    output = Terminal()
+                    self.assertEqual(management._confirm(Terminal(answer), output, operation)[1], agreed)
+                    self.assertIn("[y/n, Enter=진행]" if default else "[y/n, Enter=취소]", output.getvalue())
+            with self.assertRaises(Problem) as caught:
+                management._confirm(Terminal(), Terminal(), operation)
+            self.assertEqual(caught.exception.reason, "input_ended")
+
+    def test_terminal_enter_installs_but_cannot_remove(self):
+        stdout = Terminal()
+        with patch("sys.stdin", Terminal("\n")), redirect_stdout(stdout), patch.object(management, "notify_environment", return_value=True):
+            self.assertEqual(management.main(["command", "install"], release_root=self.release), 0)
+        command = self.root / "bin" / "oneploom.exe"
+        self.assertTrue(command.is_file())
+        with patch("sys.stdin", Terminal("\n\n\n")), redirect_stdout(Terminal()):
+            self.assertEqual(management.main(["command", "remove"], release_root=self.release), 4)
+        self.assertTrue(command.is_file())
+        environment, = (self.root / "envs").iterdir()
+        note = environment / "my-note.txt"
+        note.write_text("keep", encoding="utf-8")
+        output = Terminal()
+        with patch("sys.stdin", Terminal("Y\n")), redirect_stdout(output), patch.object(management, "notify_environment", return_value=True):
+            self.assertEqual(management.main(["command", "remove"], release_root=self.release), 0)
+        self.assertIn(f"보존한 실행 환경: {environment}", output.getvalue())
+        self.assertEqual(note.read_text(encoding="utf-8"), "keep")

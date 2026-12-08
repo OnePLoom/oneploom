@@ -1,0 +1,125 @@
+"""지원 Python의 최종 위치에 로컬 wheel을 설치하고 실행 및 표준 설치 목록을 확인한다."""
+
+import base64
+import csv
+from email.parser import BytesParser
+import io
+import os
+from pathlib import Path, PurePosixPath
+import stat
+import subprocess
+import sys
+import venv
+import zipfile
+
+from ..errors import Problem
+from ..platforms.windows.files import observe_file, protected_directory, protected_file
+
+
+def inspect_wheel(path: Path, *, sha256: str, version: str):
+    """배포 명세와 실제 wheel의 해시/패키지를 비교한다. 해시는 배포자 서명이 아니다."""
+    observation = observe_file(path)
+    if observation.sha256 != sha256:
+        raise Problem("release_changed", "배포 파일이 명세와 다릅니다. 실행하지 말고 공식 릴리스에서 다시 받아 주세요.", 3)
+    try:
+        with protected_file(path) as stream, zipfile.ZipFile(stream) as archive:
+            names = archive.namelist()
+            folded = set()
+            for entry in archive.infolist():
+                relative = PurePosixPath(entry.filename)
+                if (relative.is_absolute() or not relative.parts or ".." in relative.parts
+                        or "\\" in entry.filename or ":" in entry.filename
+                        or entry.filename.casefold() in folded
+                        or stat.S_ISLNK(entry.external_attr >> 16)):
+                    raise ValueError("unsupported archive entry")
+                folded.add(entry.filename.casefold())
+            metadata = [name for name in names if name.endswith(".dist-info/METADATA")]
+            if len(metadata) != 1:
+                raise ValueError("metadata count")
+            info = BytesParser().parsebytes(archive.read(metadata[0]))
+            if (info["Name"] != "oneploom-launcher" or info["Version"] != version
+                    or info.get_all("Requires-Dist")):
+                raise ValueError("package identity or dependencies")
+            if "oneploom/launcher/cli.py" not in names:
+                raise ValueError("missing entry")
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
+        raise Problem("invalid_release", "명령 패키지의 형식이나 버전을 확인하지 못했습니다. 공식 배포 자료를 다시 확인해 주세요.", 3) from error
+    if observe_file(path) != observation:
+        raise Problem("release_changed", "검사 도중 배포 파일이 바뀌었습니다. 설치를 시작하지 않습니다.", 3)
+    return observation
+
+
+def prepare_environment(path: Path, wheel: Path, *, expected, version: str):
+    """호출자가 소유/의도를 기록한 비어 있는 최종 환경에 설치한다. 실패 자료는 보존한다."""
+    if sys.version_info < (3, 13) or os.name != "nt":
+        raise Problem("unsupported_python", "Windows의 sqlite3를 포함한 Python 3.13 이상으로 관리 도구를 실행해 주세요.", 5)
+    with protected_directory(path):
+        if any(path.iterdir()):
+            raise Problem("environment_not_empty", "새 실행 환경 위치에 자료가 있습니다. 덮어쓰지 않고 보존합니다.", 3)
+        if observe_file(wheel) != expected:
+            raise Problem("release_changed", "준비한 배포 파일이 바뀌었습니다. 설치를 시작하지 않습니다.", 3)
+        try:
+            # venv는 이동하지 않는다. ensurepip가 준비한 로컬 pip만 사용한다.
+            venv.EnvBuilder(with_pip=True, symlinks=False).create(path)
+            python = path / "Scripts" / "python.exe"
+            with protected_file(wheel, read_shared=True):
+                result = subprocess.run(
+                    [str(python), "-I", "-B", "-X", "utf8", "-m", "pip", "--isolated",
+                     "--disable-pip-version-check", "install", "--no-index", "--no-deps", "--no-compile", str(wheel)],
+                    cwd=path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
+                )
+            if result.returncode:
+                raise Problem("environment_install_failed", "로컬 명령 패키지 설치가 끝나지 않았습니다. 남은 환경을 보존하고 같은 관리 명령으로 재개해 주세요.", 3)
+        except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            raise Problem("environment_install_failed", "Python 실행 환경을 준비하지 못했습니다. 디스크 공간과 지원 Python을 확인한 뒤 재시도해 주세요.", 3) from error
+    return inspect_environment(path, version=version, prepare_cache=True)
+
+
+def inspect_environment(path: Path, *, version: str, prepare_cache=False):
+    """설치된 패키지/파일과 해당 exe의 실제 버전/인자 처리를 함께 확인한다."""
+    with protected_directory(path):
+        site = path / "Lib" / "site-packages"
+        with protected_directory(site):
+            metadata = list(site.glob("oneploom_launcher-*.dist-info"))
+            if len(metadata) != 1:
+                raise Problem("environment_damaged", "실행 환경의 명령 패키지를 확인하지 못했습니다. 공식 설치기의 command repair로 복구해 주세요.", 3)
+            info = metadata[0]
+            with protected_directory(info), protected_file(info / "METADATA") as stream:
+                fields = BytesParser().parsebytes(stream.read())
+            if fields["Name"] != "oneploom-launcher" or fields["Version"] != version:
+                raise Problem("environment_version_changed", "설치된 명령의 버전이 확인할 배포와 다릅니다. 자동으로 바꾸지 않습니다.", 3)
+            with protected_file(info / "RECORD") as stream:
+                rows = list(csv.reader(io.StringIO(stream.read().decode("utf-8"))))
+            known = set()
+            for row in rows:
+                if len(row) != 3:
+                    raise Problem("environment_damaged", "설치 파일 목록이 올바르지 않습니다. 공식 관리 도구로 복구해 주세요.", 3)
+                name, encoded, size = row
+                target = Path(os.path.abspath(site / name))
+                if not target.is_relative_to(path) or target in known:
+                    raise Problem("environment_damaged", "설치 파일 목록에 중복되거나 환경 밖인 위치가 있습니다. 기존 파일을 보존해 주세요.", 3)
+                known.add(target)
+                observed = observe_file(target)
+                if encoded:
+                    expected = "sha256=" + base64.urlsafe_b64encode(bytes.fromhex(observed.sha256)).rstrip(b"=").decode("ascii")
+                    if encoded != expected or size != str(observed.size):
+                        raise Problem("environment_damaged", "설치된 명령 파일이 원래 목록과 다릅니다. command repair로 새 환경을 준비해 주세요.", 3)
+                elif target != info / "RECORD" and target.suffix != ".pyc":
+                    raise Problem("environment_damaged", "내용을 대조할 수 없는 설치 항목이 있습니다. 기존 환경을 보존해 주세요.", 3)
+        command = path / "Scripts" / "oneploom.exe"
+        observed = observe_file(command)
+        environment = dict(os.environ)
+        # 미리보기/재조회에서 Python 캐시를 만들지 않는다. 최초 환경 준비만 캐시 생성도 포함한다.
+        if not prepare_cache:
+            environment["PYTHONDONTWRITEBYTECODE"] = "1"
+        try:
+            for arguments, expected_code, expected_text in ((["--version"], 0, version), (["--help"], 0, "usage:"),
+                                                           (["--oneploom-invalid-option"], 2, None)):
+                result = subprocess.run([str(command), *arguments], cwd=path, env=environment, capture_output=True, encoding="utf-8", errors="strict", timeout=30)
+                if result.returncode != expected_code or (expected_text and expected_text not in result.stdout):
+                    raise Problem("command_verification_failed", "준비한 명령의 실행 결과가 예상과 다릅니다. 기존 명령을 유지하고 배포/Python을 확인해 주세요.", 3)
+        except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
+            raise Problem("command_verification_failed", "준비한 명령을 실행하지 못했습니다. Python 경로와 보안 프로그램의 차단 여부를 확인해 주세요.", 3) from error
+        if observe_file(command) != observed:
+            raise Problem("environment_changed", "검사 도중 명령 파일이 바뀌었습니다. 현재 환경을 사용하지 않습니다.", 3)
+        return observed

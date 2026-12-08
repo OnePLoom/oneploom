@@ -65,10 +65,19 @@ def catalog_path():
 
 def local_app_data():
     """현재 사용자의 실제 LocalAppData를 조회한다. 폴더와 환경 설정을 만들지 않는다."""
+    return _known_folder(win32.FOLDERID_LocalAppData)
+
+
+def user_program_files():
+    """아직 없는 사용자 Programs 위치도 생성 없이 조회한다. 실제 접근은 설치 때 확인한다."""
+    return _known_folder(win32.FOLDERID_UserProgramFiles, flags=win32.KF_FLAG_DONT_VERIFY)
+
+
+def _known_folder(identifier, *, flags=0):
     if os.name != "nt":
         raise Problem("unsupported_platform", "현재 제품 구현의 지원 대상은 Windows입니다.", 5)
     folder_id = (ctypes.c_byte * 16).from_buffer_copy(
-        uuid.UUID("f1b32785-6fba-4fcf-9d55-7b8e7f157091").bytes_le
+        uuid.UUID(identifier).bytes_le
     )
     shell = ctypes.WinDLL("shell32", use_last_error=True)
     ole = ctypes.WinDLL("ole32", use_last_error=True)
@@ -80,8 +89,8 @@ def local_app_data():
     free.restype = None
     pointer = ctypes.c_void_p()
     try:
-        # flags=0: 현재 폴더 조회만 하며 KF_FLAG_CREATE를 사용하지 않는다.
-        result = query(ctypes.byref(folder_id), 0, None, ctypes.byref(pointer))
+        # KF_FLAG_CREATE는 사용하지 않는다. 없거나 링크인 폴더의 준비는 호출자가 판단한다.
+        result = query(ctypes.byref(folder_id), flags, None, ctypes.byref(pointer))
         if result < 0 or not pointer.value:
             raise Problem("user_data_unavailable", "Windows 사용자 앱 데이터 위치를 조회하지 못했습니다.")
         return Path(ctypes.wstring_at(pointer.value))

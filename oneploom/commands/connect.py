@@ -36,7 +36,7 @@ def read_request(args, stream):
         if field in data and type(data[field]) is not bool:
             raise Problem("invalid_connection_input", "등록과 최초 준비 여부에는 true 또는 false가 필요합니다.", 2)
     if data.get("register_command"):
-        raise Problem("command_registration_not_implemented", "기기 명령 등록은 아직 제공하지 않습니다. 이번 연결 입력에서는 register_command를 생략해 주세요.", 5)
+        raise Problem("external_management_required", "명령 등록은 내려받은 배포 폴더에서 py -3 oneploom.py command install로 준비해 주세요. connect는 PATH를 변경하지 않으므로 register_command를 생략하고 다시 연결해 주세요.", 3)
     if args.apply and not {"plan_ref", "decision", "evidence"} <= set(data):
         raise Problem("connection_confirmation_required", "적용에는 준비한 plan_ref와 decision, 실제 응답의 evidence가 필요합니다.", 3)
     return data

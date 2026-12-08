@@ -87,15 +87,16 @@ CREATE TABLE changes (
     action TEXT NOT NULL CHECK (action IN ('create', 'modify', 'delete', 'rename')),
     details_json TEXT NOT NULL CHECK (typeof(details_json) = 'text' AND length(details_json) > 0),
     candidate_id TEXT,
-    target TEXT NOT NULL DEFAULT 'file' CHECK (target IN ('file', 'connection')),
+    target TEXT NOT NULL DEFAULT 'file' CHECK (target IN ('file', 'connection', 'registration')),
     PRIMARY KEY (plan_id, change_id),
     UNIQUE (plan_id, unit_id, change_id),
     UNIQUE (plan_id, unit_id, position),
     FOREIGN KEY (plan_id, unit_id) REFERENCES units(plan_id, unit_id),
     FOREIGN KEY (plan_id, candidate_id) REFERENCES artifacts(plan_id, id),
-    CHECK (target <> 'connection' OR (action = 'modify' AND candidate_id IS NULL))
+    CHECK (target NOT IN ('connection', 'registration') OR (action = 'modify' AND candidate_id IS NULL))
 );
 CREATE UNIQUE INDEX changes_connection ON changes(plan_id, unit_id) WHERE target = 'connection';
+CREATE UNIQUE INDEX changes_registration ON changes(plan_id, unit_id) WHERE target = 'registration';
 
 -- 시도와 관측. sequence는 시계 대신 요청 안의 준비 순서를 식별한다.
 CREATE TABLE attempts (

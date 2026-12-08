@@ -350,11 +350,14 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install build
 .\.venv\Scripts\python.exe -m build --wheel
 .\.venv\Scripts\python.exe -B tools/build_project.py dist
+.\.venv\Scripts\python.exe -B tools/build_release.py dist\oneploom_launcher-1.0.0.dev0-py3-none-any.whl dist\release
 ```
 
 이미 사용하는 `.venv`가 있으면 재생성하지 않고 빌드용 환경을 따로 준비한다. 빌드 시 Hatchling을 사용하며 제품 실행 의존성에는 추가하지 않는다. [tools/build_project.py](tools/build_project.py)는 상대 경로의 실행 코드/SQL/고지와 파일별 SHA-256을 담은 `install.json`을 생성한다. 동일 출력이 있으면 덮어쓰지 않으므로 다른 출력 디렉토리를 지정한다. 해시는 내용 비교 기준이며 배포자의 서명을 대신하지 않는다. 프로젝트별 `project.json`, 로컬 연결과 DB 생성은 이 빌드가 수행하지 않는다.
 
-[tests/launcher](tests/launcher)는 실제 ZIP을 프로젝트에 배치해 입력 전달, WIKI 연결 준비/적용/재전달, 대상 불일치와 손상을 검사한다. 전체 검사에는 이 테스트가 포함된다. 실제 wheel 설치/명령 복사와 두 프로젝트의 저장 결과는 [Windows 관측](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-08-command-entry.md)에 구분한다. 공식 관리 도구의 등록/복구/제거와 실제 콘솔 중단까지 통과했다는 의미는 아니다.
+[tools/build_release.py](tools/build_release.py)는 같은 소스의 프로젝트 ZIP, 전달한 wheel, 외부 관리 스크립트와 고지를 묶고 `release.json`에 파일별 해시를 남긴다. 예시의 wheel 이름은 현재 개발 버전이며 실제 빌드 파일을 지정한다. 기존 프로젝트 ZIP과 다른 `dist/release`에 만들므로 먼저 만든 출력을 덮지 않는다. 관리 도구는 로컬 wheel만 설치하며 실행 시 패키지 다운로드를 요구하지 않는다.
+
+[tests/launcher](tests/launcher)는 실제 ZIP을 프로젝트에 배치해 입력 전달, WIKI 연결 준비/적용/재전달, 대상 불일치와 손상을 검사한다. [tests/installation](tests/installation)은 격리한 Windows 프로그램 폴더와 레지스트리에서 설치/복구/제거, 사용자 자료 보존, 확인 기본값과 실제 자식 프로세스 종료 뒤 재개를 검사한다. 자식 관리 프로세스는 자기 프로세스의 HKCU 연결도 별도로 준비하며 실제 사용자 PATH가 전후 동일한지 대조한다. 두 검사 모두 전체 검사에 포함된다. 실제 Hatch wheel과 관리 ZIP의 셸 실행/두 프로젝트 연결 결과 및 남은 실제 Codex/콘솔 검증은 [명령 관리 관측](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-08-command-management.md)에 구분한다.
 
 ## 배포 전 확인
 

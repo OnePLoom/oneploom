@@ -156,7 +156,7 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(load_connection(self.root).wiki_root, self.old)
 
     def test_unknown_fields_and_device_registration_fail_before_changes(self):
-        for data, expected in [({"features": []}, 2), ({"register_command": True}, 5), ({"initialize_local": "yes"}, 2)]:
+        for data, expected in [({"features": []}, 2), ({"register_command": True}, 3), ({"initialize_local": "yes"}, 2)]:
             with self.subTest(data=data):
                 before = self.files()
                 self.assertEqual(self.request(["--prepare"], data)[0], expected)

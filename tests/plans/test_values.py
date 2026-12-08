@@ -43,7 +43,7 @@ class SchemaValueTests(unittest.TestCase):
             CheckStage: {"minimum", "completion", "ci"},
             ExecutionPolicy: {"fresh", "tool_reuse"},
             ChangeAction: {"create", "modify", "delete", "rename"},
-            ChangeTarget: {"file", "connection"},
+            ChangeTarget: {"file", "connection", "registration"},
             VerificationKind: {"apply", "restore"},
             PlanKind: {"change", "verification", "maintenance"},
             PlanDecision: {"approved", "cancelled"},
