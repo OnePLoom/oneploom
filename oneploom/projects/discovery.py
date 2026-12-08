@@ -72,7 +72,7 @@ def resolve_project(value, cwd):
             raise Problem("invalid_project", "홈 또는 드라이브 최상위 폴더는 프로젝트 대상으로 사용하지 않습니다.")
         return root
     except OSError as error:
-        raise Problem("project_lookup_failed", "프로젝트 경로가 없거나 접근할 수 없습니다. 다른 대상으로 대신 진행하지 않습니다.") from error
+        raise Problem("project_lookup_failed", "프로젝트 경로가 없거나 접근할 수 없습니다. 폴더와 접근 권한을 확인하고 --project PATH로 실제 Git 작업 폴더를 지정해 다시 실행해 주세요. 다른 대상으로 대신 진행하지 않습니다.") from error
 
 
 def read_catalog(path):

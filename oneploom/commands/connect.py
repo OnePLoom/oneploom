@@ -46,16 +46,20 @@ def _ask(stream, output, message):
     print(message, end="", file=output, flush=True)
     response = stream.readline()
     if response == "":
-        raise Problem("input_ended", "입력이 종료됐습니다. 저장한 계획과 기존 연결은 보존합니다.", 3)
+        raise Problem("input_ended", "입력이 종료됐습니다. 새 승인은 저장하지 않았습니다. connect를 다시 실행해 같은 경로의 계획을 확인하거나 connect --cancel로 미확인 계획을 취소해 주세요.", 3)
     return response.strip()
 
 
-def _confirm(stream, output, message):
+def _confirm(stream, output, message, *, default):
+    """표시한 기본값과 실제 결정, 저장할 확인 증거를 같은 입력에서 만든다."""
+    label = "[Y/n, Enter=진행]" if default else "[y/N, Enter=취소]"
     while True:
-        response = _ask(stream, output, message + " [y/N]: ")
-        if response.lower() in ("", "n", "no", "y", "yes"):
+        response = _ask(stream, output, f"{message} {label}: ")
+        if not response:
+            return "Enter (기본값: Yes)" if default else "Enter (기본값: No)", default
+        if response.lower() in ("n", "no", "q", "y", "yes"):
             return response, response.lower() in ("y", "yes")
-        print("y 또는 n을 입력해 주세요. Enter는 취소입니다.", file=output)
+        print("y 또는 n을 입력해 주세요. Enter는 표시된 기본값을 선택합니다.", file=output)
 
 
 def _result(root, stage, status, message, **details):
@@ -81,7 +85,7 @@ def _cancel_pending(root, interactive, stream, output):
     else:
         print("내부 WIKI 작업 사본의 첫 로컬 준비 계획입니다.", file=output)
     print("현재 WIKI에 접근하지 않고 저장된 계획을 표시합니다. 취소해도 기존 연결과 기록, 문서는 보존합니다.", file=output)
-    response, agreed = _confirm(stream, output, "이 미확인 연결 계획을 취소할까요?")
+    response, agreed = _confirm(stream, output, "이 미확인 연결 계획을 취소할까요?", default=False)
     if not agreed:
         return result | {"status": "cancelled", "message": "취소 요청을 중단했습니다. 기존 계획은 그대로 보존합니다."}, 4
     connect.apply_request(root, plan.reference(), decision=PlanDecision.CANCELLED,
@@ -114,9 +118,15 @@ def run(root, args, data, stream, output):
                 raise
             current = None
         if interactive:
-            wiki = _ask(stream, output, "연결할 WIKI 폴더" + (f" (Enter: {current.wiki_root})" if current else "") + ": ")
-            if not wiki and current:
-                wiki = str(current.wiki_root)
+            default = f"Enter: {current.wiki_root}" if current else "필수 입력, 기본값 없음"
+            while True:
+                wiki = _ask(stream, output, f"연결할 WIKI 폴더 ({default}; n/q: 취소): ")
+                if wiki.lower() in ("n", "no", "q"):
+                    return _result(root, "plan", "cancelled", "경로 입력을 취소했습니다. 기존 연결과 저장된 계획은 유지합니다."), 4
+                if wiki or current:
+                    wiki = wiki or str(current.wiki_root)
+                    break
+                print("WIKI 폴더 경로를 입력해 주세요. n 또는 q로 취소할 수 있습니다.", file=output)
         elif current:
             wiki = str(current.wiki_root)
         if not wiki:
@@ -134,7 +144,7 @@ def run(root, args, data, stream, output):
     except Problem as error:
         if error.reason != "local_setup_confirmation_required" or not interactive:
             raise
-        _, agreed = _confirm(stream, output, "이 작업 사본에는 로컬 기록이 없습니다. 기존 기록의 유실이 아닌 새 작업 사본의 첫 연결이 맞나요?")
+        _, agreed = _confirm(stream, output, "이 작업 사본에는 로컬 기록이 없습니다. 기존 기록의 유실이 아닌 새 작업 사본의 첫 연결이 맞나요?", default=False)
         if not agreed:
             return _result(root, "plan", "cancelled", "최초 준비를 취소했습니다. 기존 기록을 복구하거나 새 작업 사본인지 확인해 주세요."), 4
         plan = connect.prepare_request(root, wiki, initialize_local=True)
@@ -163,10 +173,10 @@ def run(root, args, data, stream, output):
         print("공유 설정의 내부 WIKI를 그대로 사용하고 이 작업 사본의 로컬 기록만 준비합니다.", file=output)
     print("연결 기록은 이 작업 사본의 로컬 영역에 저장합니다. 기존 문서와 Codex 전역 설정은 변경하지 않습니다.", file=output)
     print(result["resume_policy"], file=output)
-    response, agreed = _confirm(stream, output, "이 연결을 적용할까요?")
+    response, agreed = _confirm(stream, output, "이 연결을 적용할까요?", default=True)
     decision = PlanDecision.APPROVED if agreed else PlanDecision.CANCELLED
     connected = connect.apply_request(root, plan.reference(), decision=decision,
-                                      evidence={"channel": "terminal", "response": response or "Enter (취소)"})
+                                      evidence={"channel": "terminal", "response": response})
     if connected is None:
         return result | {"stage": "apply", "status": "cancelled", "message": "연결 계획을 취소했습니다. 기존 연결은 보존했습니다."}, 4
     return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. Codex 실행 권한은 시작 단계에서 확인합니다.",

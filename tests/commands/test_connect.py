@@ -80,10 +80,58 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
         self.assertEqual(text.count("이 연결을 적용할까요?"), 1)
 
-    def test_interactive_enter_cancels(self):
-        code, _, _ = self.invoke(terminal=str(self.wiki) + "\n\n")
+    def test_interactive_enter_applies_displayed_default_and_records_evidence(self):
+        code, text, _ = self.invoke(terminal=str(self.wiki) + "\n\n")
+        self.assertEqual(code, 0)
+        self.assertIn("[Y/n, Enter=진행]", text)
+        self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
+        with self.tx() as db:
+            decision, evidence = db.execute("SELECT decision,evidence_json FROM plan_decisions").fetchone()
+        self.assertEqual(decision, "approved")
+        saved = json.loads(evidence)
+        self.assertEqual(saved["input"], {"channel": "terminal", "response": "Enter (기본값: Yes)"})
+        self.assertEqual(saved["operation"], "wiki.connect")
+        self.assertEqual(len(saved["plans"]), 1)
+
+    def test_invalid_confirmation_reprompts_and_explicit_no_preserves_connection(self):
+        code, text, _ = self.invoke(terminal=str(self.wiki) + "\nmaybe\nN\n")
         self.assertEqual(code, 4)
+        self.assertEqual(text.count("이 연결을 적용할까요?"), 2)
         self.assertEqual(load_connection(self.root).wiki_root, self.old)
+        self.assertIsNone(connect.read_pending_request(self.root))
+
+    def test_path_cancel_never_prepares_or_changes_state(self):
+        before = self.files()
+        for response in ("n", "N", "no", "q", "Q"):
+            with self.subTest(response=response):
+                code, _, _ = self.invoke(terminal=response + "\n")
+                self.assertEqual(code, 4)
+                self.assertEqual(self.files(), before)
+
+    def test_blank_path_reuses_valid_current_connection_without_new_confirmation(self):
+        before = self.files()
+        code, text, _ = self.invoke(terminal="\n")
+        self.assertEqual(code, 0)
+        self.assertIn(f"Enter: {self.old}", text)
+        self.assertNotIn("이 연결을 적용할까요?", text)
+        self.assertEqual(self.files(), before)
+
+    def test_required_path_reprompts_and_first_setup_keeps_no_default(self):
+        self.path.unlink()
+        before = self.files()
+        code, text, _ = self.invoke(terminal="\n" + str(self.wiki) + "\n\n")
+        self.assertEqual(code, 4)
+        self.assertIn("필수 입력, 기본값 없음", text)
+        self.assertIn("[y/N, Enter=취소]", text)
+        self.assertEqual(self.files(), before)
+
+    def test_cancel_word_in_explicit_path_is_not_interpreted_as_cancellation(self):
+        folder = self.root / "n"
+        folder.mkdir()
+        (folder / "map.json").write_text('{}', encoding="utf8")
+        code, _, _ = self.invoke(terminal=".\\n\n\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(load_connection(self.root).wiki_root, folder)
 
     def test_json_never_prompts_even_on_terminal(self):
         before = self.files()
@@ -131,7 +179,7 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.path.unlink()
         self.path.parent.rmdir()
         self.path.parent.parent.rmdir()
-        code, text, _ = self.invoke(terminal=str(self.wiki) + "\ny\ny\n")
+        code, text, _ = self.invoke(terminal="\n" + str(self.wiki) + "\ny\n\n")
         self.assertEqual(code, 0)
         self.assertIn("기존 기록의 유실이 아닌", text)
         self.assertIn("승인 뒤 중단되면", text)
@@ -152,13 +200,59 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
 
     def test_eof_at_confirmation_preserves_prepared_plan_and_old_connection(self):
-        code, _, _ = self.invoke(terminal=str(self.wiki) + "\n")
+        code, text, _ = self.invoke(terminal=str(self.wiki) + "\n")
         self.assertEqual(code, 3)
+        self.assertIn("connect를 다시 실행", text)
         self.assertEqual(load_connection(self.root).wiki_root, self.old)
+        with self.tx() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM plan_decisions").fetchone()[0], 0)
         first = self.path.read_bytes()
         code, _ = self.request(["--prepare"], {"wiki_root": str(self.wiki)})
         self.assertEqual(code, 0)
         self.assertEqual(self.path.read_bytes(), first)
+
+    def test_interrupt_at_confirmation_preserves_plan_and_retry_applies_once(self):
+        stream = Terminal()
+        with patch.object(stream, "readline", side_effect=[str(self.wiki) + "\n", KeyboardInterrupt]), patch("sys.stdin", stream), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["connect", "--project", str(self.root)]), 4)
+        self.assertIn("같은 명령", output.getvalue())
+        self.assertEqual(load_connection(self.root).wiki_root, self.old)
+        self.assertIsNotNone(connect.read_pending_request(self.root))
+        self.assertEqual(self.invoke(terminal=str(self.wiki) + "\n\n")[0], 0)
+        self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
+
+    def test_missing_wiki_error_explains_reconnection_without_changing_state(self):
+        before = self.files()
+        code, result = self.request(["--prepare"], {"wiki_root": str(self.base / "missing")})
+        self.assertEqual(code, 3)
+        self.assertEqual(result["reason"], "wiki_not_found")
+        self.assertIn("connect", result["message"])
+        self.assertEqual(self.files(), before)
+
+    def test_unexpected_error_after_save_does_not_report_rollback_or_repeat(self):
+        plan = connect.prepare_request(self.root, str(self.wiki))
+        apply = connect.apply_request
+        def fail_after_save(*args, **kwargs):
+            apply(*args, **kwargs)
+            raise RuntimeError("PRIVATE_PATH_AND_SECRET")
+        with patch("oneploom.commands.connect.connect.apply_request", side_effect=fail_after_save) as attempted:
+            code, result = self.request(["--apply"], {"plan_ref": plan.reference(), "decision": "approved", "evidence": self.evidence})
+        self.assertEqual(code, 1)
+        self.assertEqual(result["reason"], "internal_error")
+        self.assertEqual(result["stage"], "unknown")
+        self.assertNotIn("PRIVATE_PATH_AND_SECRET", result["message"])
+        self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
+        attempted.assert_called_once()
+
+    def test_missing_map_error_does_not_suggest_an_empty_replacement(self):
+        self.mapping.unlink()
+        before = self.files()
+        code, result = self.request(["--prepare"], {"wiki_root": str(self.wiki)})
+        self.assertEqual(code, 3)
+        self.assertEqual(result["reason"], "wiki_map_not_found")
+        self.assertIn("wiki.map", result["message"])
+        self.assertIn("원래 위치표를 복원", result["message"])
+        self.assertEqual(self.files(), before)
 
     def test_lost_confirmation_can_cancel_missing_target_then_choose_another_wiki(self):
         code, _, _ = self.invoke(terminal=str(self.wiki) + "\n")
@@ -231,7 +325,7 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
 
     def test_pending_cancel_cannot_overwrite_a_decision_made_during_confirmation(self):
         prepared = connect.prepare_request(self.root, str(self.wiki))
-        def decide(*args):
+        def decide(*args, **kwargs):
             self.apply(prepared)
             return "y", True
         with patch("oneploom.commands.connect._confirm", side_effect=decide):

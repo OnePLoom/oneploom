@@ -24,7 +24,7 @@ def read_map_state(path: Path):
         with protected_file(path) as stream:
             return {"path": str(path), **asdict(file_state(stream))}
     except OSError as error:
-        raise Problem("wiki_map_access_failed", "위치표 본문을 끝까지 읽지 못했습니다. 기존 연결을 보존합니다.") from error
+        raise Problem("wiki_map_access_failed", "위치표 본문을 끝까지 읽지 못했습니다. 기존 연결을 보존합니다. 파일을 사용하는 작업과 읽기 권한을 확인한 뒤 connect로 다시 준비해 주세요.") from error
 
 
 def resolve_connection(root: Path, module: Module, settings: dict) -> Connection:
@@ -33,11 +33,11 @@ def resolve_connection(root: Path, module: Module, settings: dict) -> Connection
     internal = module.wiki["path"] is not None
     if internal:
         if external is not None:
-            raise Problem("connection_conflict", "내부 WIKI 설정과 외부 WIKI 연결이 함께 있습니다. 연결 변경에서 사용할 위치를 확인해 주세요.", 3)
+            raise Problem("connection_conflict", "내부 WIKI 설정과 외부 WIKI 연결이 함께 있습니다. 내부/외부 전환은 아직 지원하지 않습니다. DB를 지우지 말고 공유 WIKI 설정이 바뀌었는지 확인해 원래 연결과 맞춰 주세요.", 3)
         candidate = root / module.wiki["path"]
     else:
         if external is None:
-            raise Problem("wiki_not_connected", "외부 WIKI 위치가 아직 연결되지 않았습니다. 이 작업 사본의 WIKI 경로를 먼저 등록해 주세요.", 3)
+            raise Problem("wiki_not_connected", "외부 WIKI 위치가 아직 연결되지 않았습니다. 해당 프로젝트에서 connect를 실행해 WIKI 경로를 등록한 뒤 다시 시작해 주세요.", 3)
         candidate = external
 
     try:
@@ -49,7 +49,8 @@ def resolve_connection(root: Path, module: Module, settings: dict) -> Connection
         if not wiki.is_dir():
             raise Problem("invalid_wiki", "등록한 WIKI 위치가 디렉토리가 아닙니다.")
     except FileNotFoundError as error:
-        raise Problem("wiki_not_found", "등록한 WIKI 폴더가 없습니다. 기존 연결을 보존하고 위치를 확인해 주세요.", 3) from error
+        next_step = "공유 설정에 지정한 프로젝트 내부 WIKI를 복원해 주세요." if internal else "폴더 위치를 확인하고 connect로 현재 WIKI 경로를 등록해 주세요."
+        raise Problem("wiki_not_found", "등록한 WIKI 폴더가 없습니다. 기존 연결은 보존합니다. " + next_step, 3) from error
     except ValueError as error:
         raise Problem("unsupported_wiki_location", "WIKI의 실제 위치는 지원하는 Windows 로컬 경로여야 합니다.", 5) from error
     except OSError as error:
@@ -65,7 +66,7 @@ def resolve_connection(root: Path, module: Module, settings: dict) -> Connection
         with mapping.open("rb") as stream:
             stream.read(1)
     except FileNotFoundError as error:
-        raise Problem("wiki_map_not_found", "등록한 위치표 파일이 없습니다. 다른 파일을 대신 선택하지 않습니다.", 3) from error
+        raise Problem("wiki_map_not_found", "등록한 위치표 파일이 없습니다. 공유 설정의 wiki.map 위치와 WIKI 사본을 확인하고 원래 위치표를 복원해 주세요. 빈 파일이나 다른 문서를 대신 사용하지 않습니다.", 3) from error
     except OSError as error:
         raise Problem("wiki_map_access_failed", "등록한 위치표를 읽을 수 없습니다. 파일과 접근 권한을 확인해 주세요.") from error
 
