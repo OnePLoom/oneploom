@@ -14,7 +14,7 @@ class ReleasePackageTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="oneploom-package-input-")
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.source = self.root / "source"
         self.source.mkdir()
         self.files = {"oneploom/_version.py": '__version__ = "1.0.0.dev0"',
@@ -91,6 +91,9 @@ class ReleasePackageTests(unittest.TestCase):
     def test_installer_rejects_a_wheel_with_a_different_command_entry(self):
         from oneploom.errors import Problem
         from oneploom.installation.environment import inspect_wheel
+        expected = hashlib.sha256(self.wheel.read_bytes()).hexdigest()
+        observed = inspect_wheel(self.wheel, sha256=expected, version="1.0.0.dev0")
+        self.assertEqual(observed.sha256, expected)
         for entry in (b"[console_scripts]\noneploom = other:main\n",
                       b"[console_scripts]\noneploom = oneploom.cli:main\nother = other:main\n",
                       b"not an entry point document"):
