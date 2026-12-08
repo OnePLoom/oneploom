@@ -136,11 +136,11 @@ def _check_request(root, wiki_path, task_id, plan_id, verification_id):
         raise Problem("invalid_connection_request", "프로젝트 절대 경로와 지원하는 Windows WIKI 경로가 필요합니다.", 2) from error
 
 
-def connection_module(root):
+def connection_module(root, *, entry_path=None):
     actual_root = resolve_project(str(root), root)
     if actual_root != root:
         raise Problem("project_mismatch", "발견한 프로젝트 루트를 그대로 전달해 주세요. 상위 프로젝트로 대체하지 않습니다.", 3)
-    module = find_module(root)
+    module = find_module(root, entry_path=entry_path)
     if module.wiki["path"] is not None:
         raise Problem("connection_conflict", "내부 WIKI를 외부 경로로 바꾸려면 공유 설정의 전환 계획이 필요합니다.", 3)
     return module

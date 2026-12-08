@@ -73,6 +73,14 @@ py -3 -B .\oneploom.py command remove
 
 중단되면 같은 관리 명령으로 상태를 다시 확인한다. 새 PATH를 받지 못한 터미널에서는 새 창을 열거나 완료 안내의 명령 전체 경로를 사용한다. 관리 도구는 Codex의 모델/권한이나 전역 설정을 변경하지 않는다. `--preview`로 기록 없이 현재 상태를 확인할 수 있으며, 자동화의 준비/확인/적용 입력과 남은 검증은 [명령 관리](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/management.md)를 따른다.
 
+팀에서 받은 프로젝트의 설치 위치가 기본 `oneploom/`이면 `oneploom connect`로 첫 연결을 준비한다. 다른 위치에 설치했다면 처음 한 번은 팀 안내의 실제 진입 파일을 실행한다. 예를 들어 `tools/oneploom/`에 설치된 프로젝트에서는 다음과 같다.
+
+```powershell
+py -3 .\tools\oneploom\cli.py connect
+```
+
+새 작업 사본임을 확인하면 실행한 위치를 Git에서 제외한 로컬 기록에 저장한다. 이후에는 프로젝트 안에서 `oneploom` 명령을 사용할 수 있다. 기존 DB가 있는데 위치 기록만 사라졌다면 새 연결로 초기화하지 않고 백업 확인을 안내한다. 이 명령은 설치 폴더 이동이나 프로젝트 전체 설치를 수행하지 않는다.
+
 ## 개발 문서
 
 - 작업 규칙과 검토: [CONTRIBUTING.md](CONTRIBUTING.md)

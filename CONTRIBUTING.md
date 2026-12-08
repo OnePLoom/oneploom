@@ -357,7 +357,7 @@ py -3 -m venv .venv
 
 [tools/build_release.py](tools/build_release.py)는 같은 소스의 프로젝트 ZIP, 전달한 wheel, 외부 관리 스크립트와 고지를 묶고 `release.json`에 파일별 해시를 남긴다. 예시의 wheel 이름은 현재 개발 버전이며 실제 빌드 파일을 지정한다. 기존 프로젝트 ZIP과 다른 `dist/release`에 만들므로 먼저 만든 출력을 덮지 않는다. 관리 도구는 로컬 wheel만 설치하며 실행 시 패키지 다운로드를 요구하지 않는다.
 
-[tests/launcher](tests/launcher)는 실제 ZIP을 프로젝트에 배치해 입력 전달, WIKI 연결 준비/적용/재전달, 대상 불일치와 손상을 검사한다. [tests/installation](tests/installation)은 격리한 Windows 프로그램 폴더와 레지스트리에서 설치/복구/제거, 사용자 자료 보존, 확인 기본값과 실제 자식 프로세스 종료 뒤 재개를 검사한다. 자식 관리 프로세스는 자기 프로세스의 HKCU 연결도 별도로 준비하며 실제 사용자 PATH가 전후 동일한지 대조한다. 두 검사 모두 전체 검사에 포함된다. 실제 Hatch wheel과 관리 ZIP의 셸 실행/두 프로젝트 연결 결과 및 남은 실제 Codex/콘솔 검증은 [명령 관리 관측](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-08-command-management.md)에 구분한다.
+[tests/launcher](tests/launcher)는 실제 ZIP을 프로젝트에 배치해 입력 전달, WIKI 연결 준비/적용/재전달, 대상 불일치와 손상을 검사한다. 사용자 지정 위치의 새 작업 사본에서 명시 진입으로 연결한 뒤 일반 명령을 재사용하는 흐름도 포함한다. `tests/projects/test_registration.py`는 최초 위치 기록의 Git 제외, 기존 기록 보존과 저장 전후 프로세스 종료 뒤 연결 완료를 확인한다. [tests/installation](tests/installation)은 격리한 Windows 프로그램 폴더와 레지스트리에서 설치/복구/제거, 사용자 자료 보존, 확인 기본값과 실제 자식 프로세스 종료 뒤 재개를 검사한다. 자식 관리 프로세스는 자기 프로세스의 HKCU 연결도 별도로 준비하며 실제 사용자 PATH가 전후 동일한지 대조한다. 두 검사 모두 전체 검사에 포함된다. 실제 Hatch wheel과 관리 ZIP의 셸 실행/두 프로젝트 연결 결과 및 남은 실제 Codex/콘솔 검증은 [명령 관리 관측](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-08-command-management.md)에 구분한다.
 
 ## 배포 전 확인
 
