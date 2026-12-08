@@ -46,7 +46,7 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
         before = self.files()
         review = self.initial()
         with self.tx() as db:
-            self.assertEqual(read_settings(db, project_id="project-a", root=self.root).values, {})
+            self.assertEqual(read_settings(db, root=self.root).values, {})
             self.assertEqual(db.execute("SELECT revision,wiki_path,codex_path "
                                         "FROM current_connection").fetchone(), (0, None, None))
             self.assertEqual(read_review(db, ["connect-task"], operation="wiki.connect"), review)
@@ -68,7 +68,7 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
         with self.tx(write=True) as db:
             apply_connection(db, self.root, review, decision_id="decision", attempt_id="apply")
         with self.tx() as db:
-            saved = read_settings(db, project_id="project-a", root=self.root)
+            saved = read_settings(db, root=self.root)
             self.assertEqual((saved.revision, saved.values), (1, {"wiki_path": str(self.wiki)}))
             self.assertEqual(db.execute("SELECT before_revision,after_revision,before_json "
                                         "FROM attempt_connections").fetchone(), (0, 1, "{}"))
@@ -214,28 +214,30 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
                 self.assert_rejected("invalid_connection_request", lambda: self.initial(**values))
                 self.assertFalse(self.path.exists())
 
-    def test_invalid_input_and_missing_wiki_or_map_stop_before_file_creation(self):
+    def test_invalid_input_missing_wiki_and_wrong_kind_stop_before_file_creation(self):
         for value, reason in [("C:relative", "invalid_connection_request"),
                               (str(self.base / "missing"), "wiki_not_found"),
                               (str(self.mapping), "invalid_wiki")]:
             with self.subTest(value=value):
                 self.assert_rejected(reason, lambda: self.initial(wiki_path=value))
                 self.assertFalse(self.path.exists())
-        self.mapping.rename(self.wiki / "original.json")
-        self.assert_rejected("wiki_map_not_found", self.initial)
-        self.assertFalse(self.path.exists())
 
-    def test_operational_fields_in_discovery_json_stop_initial_preparation(self):
-        self.write_json(self.root / ".oneploom/local.json", {"project_id": "project-a",
-                        "project_root": str(self.root), "wiki_path": str(self.old)})
-        self.assert_rejected("invalid_config", self.initial)
-        self.assertFalse(self.path.exists())
+    def test_first_connection_generates_private_project_id_without_shared_config(self):
+        review = self.initial()
+        from uuid import UUID
+        target = json.loads(review.scope_json)["plans"][0]["target"]
+        UUID(target["project_id"])
+        with self.tx() as db:
+            self.assertEqual(read_settings(db, root=self.root).project_id, target["project_id"])
+        self.assertFalse((self.root / "oneploom").exists())
 
-    def test_internal_wiki_cannot_be_replaced_by_initial_external_connection(self):
-        self.shared["wiki"]["path"] = "docs"
-        self.write_json(self.config, self.shared)
-        self.assert_rejected("connection_conflict", self.initial)
-        self.assertFalse(self.path.exists())
+    def test_initial_internal_wiki_uses_the_same_private_connection_plan(self):
+        internal = self.root / "docs"
+        internal.mkdir()
+        review = self.initial(wiki_path="docs")
+        plan = json.loads(review.scope_json)["plans"][0]
+        self.assertEqual(plan["request"]["wiki_path"], str(internal))
+        self.assertEqual(list(internal.iterdir()), [])
 
     def test_subdirectory_cannot_be_promoted_to_root(self):
         nested = self.root / "nested"
@@ -243,27 +245,22 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
         self.assert_rejected("project_mismatch", lambda: self.initial(root=nested))
         self.assertFalse(self.path.exists())
 
-    def test_custom_module_discovery_and_relative_wiki_input(self):
-        destination = self.root / "tools/custom"
-        destination.parent.mkdir()
-        self.module.rename(destination)
-        self.write_json(self.root / ".oneploom/local.json", {"project_id": "project-a",
-                        "project_root": str(self.root), "module_path": "tools/custom"})
+    def test_relative_wiki_input_requires_no_project_runtime(self):
         review = self.initial(wiki_path="../" + self.wiki.name)
         plan = json.loads(review.scope_json)["plans"][0]
-        self.assertEqual(plan["target"]["module_path"], "tools/custom")
+        self.assertEqual(set(plan["target"]), {"project_id", "project_root"})
         self.assertEqual(plan["request"]["wiki_path"], str(self.wiki))
 
-    def test_changed_map_between_preflight_and_transaction_rolls_back_structure_too(self):
+    def test_changed_directory_between_preflight_and_transaction_rolls_back_structure(self):
         def change_then_prepare(*args, **kwargs):
-            self.mapping.write_text('{"changed":true}', encoding="utf8")
+            self.wiki.rename(self.wiki.with_name("original-wiki"))
+            self.wiki.mkdir()
             return prepare_connection(*args, **kwargs)
         with patch("oneploom.projects.planning.prepare_connection", side_effect=change_then_prepare):
             with self.assertRaises(Problem) as error:
                 self.initial()
         self.assertEqual(error.exception.reason, "task_conflict")
         self.assert_empty_database()
-        self.assertEqual(self.mapping.read_text(), '{"changed":true}')
 
     def test_preparation_failure_or_interrupt_preserves_no_partial_schema(self):
         for index, failure in enumerate((RuntimeError("injected"), KeyboardInterrupt())):
@@ -287,7 +284,7 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
         with self.tx() as db:
             review = read_review(db, ["connect-task"], operation="wiki.connect")
             self.assertEqual(len(review.plans), 1)
-            self.assertEqual(read_settings(db, project_id="project-a", root=self.root).values, {})
+            self.assertEqual(read_settings(db, root=self.root).values, {})
         self.assertEqual(probe_directory(self.root), "acquired:False")
         self.assert_rejected("file_destination_exists", self.initial)
 
@@ -308,7 +305,7 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
                 return original(*args, **kwargs)
             return call
 
-        with patch.object(planning, "connection_module", side_effect=observe("input", planning.connection_module)), \
+        with patch.object(planning, "check_project", side_effect=observe("input", planning.check_project)), \
                 patch.object(planning, "initialize_database", side_effect=observe("create", initialize_database)), \
                 patch.object(planning, "read_settings", side_effect=observe("readback", read_settings)):
             self.initial()
@@ -345,7 +342,7 @@ class InitialConnectionTests(ConnectionFixture, unittest.TestCase):
                 self.initial()
         self.assertEqual(error.exception.reason, "connection_changed")
         with self.tx() as db:
-            self.assertEqual(read_settings(db, project_id="project-a", root=self.root).values,
+            self.assertEqual(read_settings(db, root=self.root).values,
                              {"wiki_path": str(self.old)})
 
     def test_abrupt_child_exit_before_and_after_commit(self):

@@ -6,7 +6,6 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from oneploom.projects.discovery import find_module
 from oneploom.projects.exclusion import protected_state_exclusion
 from oneploom.projects.loading import find_state_database, load_connection
 from oneploom.projects.planning import prepare_initial_connection
@@ -33,7 +32,6 @@ class StateLayoutTests(ConnectionFixture, unittest.TestCase):
 
     def assert_blocked_consumers(self, reason):
         operations = {
-            "discovery": lambda: find_module(self.root),
             "database": lambda: find_state_database(self.root),
             "connection": lambda: load_connection(self.root),
             "exclusion": self.inspect_exclusion,
@@ -45,7 +43,6 @@ class StateLayoutTests(ConnectionFixture, unittest.TestCase):
 
     def test_shared_and_local_locations_are_consumed_without_changes(self):
         before = self.files()
-        self.assertEqual(find_module(self.root).path, self.root / "oneploom")
         self.assertEqual(find_state_database(self.root), self.root / ".oneploom/state/state.db")
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
         self.inspect_exclusion()
@@ -67,7 +64,6 @@ class StateLayoutTests(ConnectionFixture, unittest.TestCase):
         (self.root / ".oneploom").rename(self.root / ".harness")
         before = self.files()
         self.assertIsNone(find_state_database(self.root))
-        self.assertEqual(find_module(self.root).path, self.module)
         self.assert_rejected("connection_setup_required", lambda: load_connection(self.root))
         self.assertEqual(self.files(), before)
         self.assertFalse((self.root / ".oneploom").exists())
@@ -88,7 +84,6 @@ class StateLayoutTests(ConnectionFixture, unittest.TestCase):
             return original(path, *args, **kwargs)
         before = self.files()
         with patch.object(Path, "lstat", blocked):
-            self.assertEqual(find_module(self.root).path, self.module)
             self.assertEqual(find_state_database(self.root), self.path)
             self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
             self.inspect_exclusion()
@@ -114,25 +109,7 @@ class StateLayoutTests(ConnectionFixture, unittest.TestCase):
         (self.root / ".gitignore").write_text("/.harness/\n", encoding="utf8")
         self.assert_rejected("state_exclusion_required", self.inspect_exclusion)
 
-    def test_private_directory_cannot_be_shared_module_path(self):
-        local = self.root / ".oneploom/local.json"
-        for name in (".oneploom", ".ONEPLOOM/extension"):
-            self.write_json(local, {"project_id": "project-a", "project_root": str(self.root),
-                                    "module_path": name})
-            with self.subTest(name=name):
-                self.assert_rejected("invalid_config", lambda: find_module(self.root))
 
-    def test_explicit_custom_installation_is_not_rejected_by_an_unreserved_name(self):
-        target = self.root / ".harness/extension"
-        target.parent.mkdir()
-        self.module.rename(target)
-        self.write_json(self.root / ".oneploom/local.json", {
-            "project_id": "project-a", "project_root": str(self.root), "module_path": ".harness/extension",
-        })
-        before = self.files()
-        self.assertEqual(find_module(self.root).path, target)
-        self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
-        self.assertEqual(self.files(), before)
 
 
 if __name__ == "__main__":

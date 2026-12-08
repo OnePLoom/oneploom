@@ -272,11 +272,6 @@ class SetupRecordTests(unittest.TestCase):
 
     def test_existing_initial_connection_generator_uses_reserved_location(self):
         subprocess.run(["git", "init", "--quiet", str(self.root)], capture_output=True, check=True)
-        module = self.root / "oneploom"
-        module.mkdir()
-        (module / "project.json").write_text(
-            '{"project_id":"project-a","wiki":{"path":null,"map":"map.json"}}', encoding="utf8")
-        (module / "cli.py").write_text("# fixture", encoding="utf8")
         original = self.root / ".gitignore"
         original.write_bytes(b"# keep existing\r\n")
         wiki = self.base / "wiki"

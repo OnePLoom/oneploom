@@ -11,12 +11,15 @@ from .projects.selection import choose_project
 from .commands import connect as connect_command
 from .codex.runtime import prepare_launch, run_launch
 from .projects.connect import resume_connection
-from .projects.discovery import find_module, read_catalog, resolve_project
+from .projects.discovery import read_catalog, resolve_project
 from .projects.loading import load_connection
 from .platforms.windows.paths import catalog_path
 
 
-def main(argv=None, *, module_path=None):
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     argv = sys.argv[1:] if argv is None else argv
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -50,12 +53,8 @@ def main(argv=None, *, module_path=None):
                 if args.json:
                     raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
                 root = resolve_project(choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout), cwd)
-            if module_path is not None:
-                module = find_module(root, entry_path=module_path)
-                if args.command != "connect" and find_module(root).path != module.path:
-                    raise Problem("project_mismatch", "실행한 OnepLoom 코드와 지정한 프로젝트의 설치 위치가 다릅니다. 해당 프로젝트의 명령으로 다시 실행해 주세요.", 3)
             if args.command == "connect":
-                result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout, entry_path=module_path)
+                result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
             else:
                 connection = load_connection(root) if args.preview else resume_connection(root)
                 launch = prepare_launch(root, connection, operation=args.command,

@@ -4,11 +4,11 @@
 
 ## 현재 상태
 
-프로젝트 발견과 설정 조회, 외부 WIKI 연결의 준비/확인/저장 및 중단 재개, 현재 Codex로 시작하는 실행 인계를 제공하는 개발 작업본이다. 사용자 명령의 wheel과 프로젝트 실행 ZIP을 만들고, 외부 관리 도구로 사용자별 명령/PATH 설치, 복구와 제거를 처리한다. 프로젝트에 조건부 하네스를 처음 이식하는 전체 설치기는 아직 구현 중이다.
+프로젝트 발견, 개인 WIKI 연결과 현재 Codex로 시작/재개하는 개발 작업본이다. 사용자별 명령 설치·복구·제거도 제공한다. 공통 프로그램은 사용자 프로그램 영역에 설치하며 소비 프로젝트에 실행기나 공유 연결 설정을 복사하지 않는다. 조건부 하네스를 처음 이식하고 WIKI를 준비하는 전체 설치기는 아직 구현 중이다.
 
 `connect`는 기존 연결 변경과 명시적으로 허용한 새 작업 사본의 첫 준비를 처리한다. 변경할 경로를 확인받고, 같은 DB에 승인과 적용 기록을 남긴다. 최초 외부 보존 기록은 프로젝트의 `.oneploom/state/state.db`로 인계하며 원본을 보존한다. 이미 적용된 요청은 이후 변경을 덮지 않는다. 미리보기는 기록을 만들지 않고, 취소와 입력 종료는 기존 연결을 유지한다.
 
-연결 저장과 Codex의 실행 준비는 구분한다. 내부 WIKI의 첫 로컬 준비도 `connect`로 진행한다. 공유 설정의 상대 경로를 그대로 쓰므로 WIKI 경로를 다시 입력하지 않는다. `connect`의 경로 변경은 외부 WIKI가 대상이며, 내부/외부 전환은 후속이다. 두 공식 설치 형태에서 외부 WIKI의 실제 읽기/수정과 같은 대화 재개를 확인했다. DB 오류나 유실을 새 설치로 추정해 초기화하지 않는다.
+연결 저장과 Codex의 실행 준비는 구분한다. 내부·외부 WIKI 모두 처음 선택한 실제 경로를 개인 DB에 저장하고 이후 재사용한다. 문서가 있는 폴더와 새 빈 폴더를 연결할 수 있지만 연결 과정에서 문서나 위치표를 생성·수정하지 않는다. DB 오류나 유실을 새 설치로 추정해 초기화하지 않는다.
 
 상태 저장의 기반에는 짧은 SQLite 트랜잭션, 계획과 확인 범위 대조, 백업 진단/복구, 기록된 DB와 일반 파일의 최초 인계가 있다. 일반 사용자 파일과 OnepLoom 내부 상태의 보존 책임은 구분하며, 기존 파일 교체의 모든 보안 속성이나 제품 전체 설치/복구를 완료한 것은 아니다. 세부 계약과 검증 한계는 [개발 WIKI의 저장 설계](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/workflow/storage.md)와 검사 기록을 따른다.
 
@@ -25,15 +25,15 @@ py -3 -B -m oneploom.cli projects list --json
 
 `projects list`는 등록된 경로만 읽으며 목록 파일이 없으면 빈 목록을 반환한다. 프로젝트나 WIKI를 만들지 않는다. 현재 조회 코드는 Windows 11, Python 3.13.9와 Git 2.52.0.windows.1에서 검증했으며, 다른 버전의 지원 범위는 배포 검증에서 정한다.
 
-기존에 OnepLoom 설치 설정이 있는 작업 사본에서 내부 WIKI의 첫 준비 또는 외부 WIKI 연결을 진행하려면 다음 명령을 사용한다. 프로젝트 폴더를 만드는 명령이나 공식 설치기의 대체 방법은 아니다.
+Git 작업 사본에서 내부·외부 WIKI를 연결하려면 다음 명령을 사용한다. 프로젝트 폴더를 만드는 명령이나 공식 설치기의 대체 방법은 아니다.
 
 ```powershell
 py -3 -B -m oneploom.cli connect --project "C:\Projects\sample"
 ```
 
-외부 WIKI는 경로와 변경 내용을 확인하고, 내부 WIKI는 공유 위치를 보여준 뒤 개인 기록의 첫 준비만 확인한다. 공유 문서와 설정을 다시 생성하지 않는다. 로컬 DB가 없으면 새 작업 사본인지 확인한 뒤에만 준비한다. 이전 기록이 유실된 경우에는 새로 준비하지 말고 기존 기록을 보존해 복구 상태를 확인한다. AI/자동화에서는 `--input FILE|- --prepare --json`의 `plan_ref`를 실제 사용자 응답과 함께 `--apply --input FILE|- --json`으로 전달한다. 입력 형식과 예시는 [연결 준비의 입력과 확인 전달](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/entry.md#연결-준비의-입력과-확인-전달)을 따른다.
+WIKI 경로와 연결 변경 내용을 확인한다. 공유 `project.json`이나 프로젝트의 `oneploom/cli.py`는 필요하지 않다. 로컬 DB가 없으면 새 작업 사본인지 확인한 뒤에만 준비한다. 이전 기록이 유실됐다면 기존 자료를 보존해 복구 상태를 확인한다. AI/자동화에서는 `--input FILE|- --prepare --json`의 `plan_ref`를 실제 사용자 응답과 함께 `--apply --input FILE|- --json`으로 전달한다. 입력 형식은 [연결 준비의 입력과 확인 전달](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/entry.md#연결-준비의-입력과-확인-전달)을 따른다.
 
-`start`와 `resume`은 승인된 미완료 연결을 확인한 뒤 내부/외부 WIKI의 위치를 조회한다. `--preview`는 재개/저장 없이 조회한다. 현재 설치된 Codex에 프로젝트와 외부 WIKI를 전달하며, 모델과 설정의 기본값을 상속한다. `resume`의 ID/이름이 없으면 Codex의 해당 프로젝트 선택 화면을 사용하고, 명시했으면 대화 위치를 먼저 확인한다. 준비 결과를 실제 WIKI 접근 성공으로 표시하지 않는다. 이번 소스를 사용자 프로젝트에 복사하는 설치 방법은 아직 제공하지 않는다.
+`start`와 `resume`은 승인된 미완료 연결을 확인한 뒤 내부/외부 WIKI의 위치를 조회한다. `--preview`는 재개/저장 없이 조회한다. 현재 설치된 Codex에 프로젝트와 외부 WIKI를 전달하며, 모델과 설정의 기본값을 상속한다. `resume`의 ID/이름이 없으면 Codex의 해당 프로젝트 선택 화면을 사용하고, 명시했으면 대화 위치를 먼저 확인한다. 준비 결과를 실제 WIKI 접근 성공으로 표시하지 않는다. 공통 프로그램은 사용자 설치 영역에서 실행한다. 연결되지 않은 프로젝트의 `start`는 `connect`로 첫 준비를 안내한다. 전체 최초 설치 마법사는 아직 제공하지 않는다.
 
 ```powershell
 py -3 -B -m oneploom.cli start --project "C:\Projects\sample" --preview --json
@@ -73,13 +73,15 @@ py -3 -B .\oneploom.py command remove
 
 중단되면 같은 관리 명령으로 상태를 다시 확인한다. 새 PATH를 받지 못한 터미널에서는 새 창을 열거나 완료 안내의 명령 전체 경로를 사용한다. 관리 도구는 Codex의 모델/권한이나 전역 설정을 변경하지 않는다. `--preview`로 기록 없이 현재 상태를 확인할 수 있으며, 자동화의 준비/확인/적용 입력과 남은 검증은 [명령 관리](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/management.md)를 따른다.
 
-팀에서 받은 프로젝트의 설치 위치가 기본 `oneploom/`이면 `oneploom connect`로 첫 연결을 준비한다. 다른 위치에 설치했다면 처음 한 번은 팀 안내의 실제 진입 파일을 실행한다. 예를 들어 `tools/oneploom/`에 설치된 프로젝트에서는 다음과 같다.
+명령 설치 후 Git 프로젝트로 이동해 자기 WIKI를 한 번 연결한다. 내부 WIKI는 `docs` 같은 프로젝트 기준 경로를, 외부 WIKI는 실제 폴더 경로를 입력한다. 팀에서 clone한 경우도 같은 방법이다.
 
 ```powershell
-py -3 .\tools\oneploom\cli.py connect
+cd C:\Projects\sample
+oneploom connect
+oneploom
 ```
 
-새 작업 사본임을 확인하면 실행한 위치를 Git에서 제외한 로컬 기록에 저장한다. 이후에는 프로젝트 안에서 `oneploom` 명령을 사용할 수 있다. 기존 DB가 있는데 위치 기록만 사라졌다면 새 연결로 초기화하지 않고 백업 확인을 안내한다. 이 명령은 설치 폴더 이동이나 프로젝트 전체 설치를 수행하지 않는다.
+`oneploom`은 `oneploom start`와 같다. 처음 준비한 개인 연결은 Git에서 제외한 `.oneploom/state/state.db`에 저장한다. `oneploom connect`로 다른 내부·외부 WIKI를 선택할 수 있으며 이 명령이 문서 폴더를 이동하거나 Git에 공개하지는 않는다.
 
 ## 개발 문서
 

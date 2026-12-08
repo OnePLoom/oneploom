@@ -1,21 +1,10 @@
 """설정 자료형과 JSON 및 운영 선택의 형식을 확인한다."""
 
-from dataclasses import dataclass
 import json
 from pathlib import Path
 
 from ..errors import Problem
 from ..platforms.windows.paths import windows_path
-
-
-@dataclass
-class Module:
-    """발견한 위치와 읽은 설정. 설치 소유나 실행 권한의 증명은 아니다."""
-
-    path: Path
-    project_id: str
-    wiki: dict
-    local: dict | None
 
 
 def _unique_object(pairs):

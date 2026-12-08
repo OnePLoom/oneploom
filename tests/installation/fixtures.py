@@ -9,7 +9,6 @@ import hashlib
 import io
 from pathlib import Path
 import tempfile
-import tomllib
 from unittest.mock import patch
 import uuid
 import winreg
@@ -85,12 +84,14 @@ class RegistrationFixture:
 def make_wheel(directory):
     """순수 Python wheel 표준 시험 자료다. 실제 Hatch 빌드는 별도 배포 검사에서 확인한다."""
     source = Path(__file__).resolve().parents[2]
-    config = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
-    files = {name: (source / name).read_bytes() for name in config["tool"]["hatch"]["build"]["targets"]["wheel"]["only-include"]}
-    info = f"oneploom_launcher-{__version__}.dist-info"
-    files[f"{info}/METADATA"] = f"Metadata-Version: 2.3\nName: oneploom-launcher\nVersion: {__version__}\nRequires-Python: >=3.13\n\n".encode()
+    files = {path.relative_to(source).as_posix(): path.read_bytes()
+             for path in (source / "oneploom").rglob("*")
+             if path.is_file() and path.suffix in (".py", ".sql")
+             and not any(part.startswith(".") or part == "__pycache__" for part in path.relative_to(source).parts)}
+    info = f"oneploom-{__version__}.dist-info"
+    files[f"{info}/METADATA"] = f"Metadata-Version: 2.3\nName: oneploom\nVersion: {__version__}\nRequires-Python: >=3.13\n\n".encode()
     files[f"{info}/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: oneploom-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
-    files[f"{info}/entry_points.txt"] = b"[console_scripts]\noneploom = oneploom.launcher.cli:main\n"
+    files[f"{info}/entry_points.txt"] = b"[console_scripts]\noneploom = oneploom.cli:main\n"
     rows = io.StringIO(newline="")
     writer = csv.writer(rows)
     for name, body in files.items():
@@ -98,7 +99,7 @@ def make_wheel(directory):
         writer.writerow((name, "sha256=" + digest, len(body)))
     writer.writerow((f"{info}/RECORD", "", ""))
     files[f"{info}/RECORD"] = rows.getvalue().encode()
-    output = directory / f"oneploom_launcher-{__version__}-py3-none-any.whl"
+    output = directory / f"oneploom-{__version__}-py3-none-any.whl"
     with zipfile.ZipFile(output, "x") as archive:
         for name, body in files.items():
             archive.writestr(name, body)

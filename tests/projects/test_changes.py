@@ -104,22 +104,17 @@ with transaction(Path(sys.argv[1]),db_id='connection-db',schema_version=SCHEMA_V
             db.execute("UPDATE current_connection SET revision=3,codex_path='D:/other/codex.exe'")
         self.assert_rejected("connection_changed", self.apply)
 
-    def test_changed_map_content_and_same_content_replacement_are_rejected(self):
+    def test_replaced_wiki_directory_is_rejected_after_approval(self):
         self.approve()
-        original = self.mapping.read_bytes()
-        self.mapping.write_text("changed", encoding="utf8")
-        self.assert_rejected("connection_changed", self.apply)
-        self.mapping.rename(self.wiki / "old-map.json")
-        self.mapping.write_bytes(original)
+        self.wiki.rename(self.wiki.with_name("original-wiki"))
+        self.wiki.mkdir()
         self.assert_rejected("connection_changed", self.apply)
 
-    def test_changed_shared_config_or_invalid_discovery_settings_are_rejected(self):
+    def test_changed_project_identity_is_rejected_after_approval(self):
         self.approve()
-        self.write_json(self.config, self.shared | {"wiki": {"path": None, "map": "new.json"}})
-        self.assert_rejected("connection_changed", self.apply)
-        self.write_json(self.config, self.shared)
-        self.write_json(self.root / ".oneploom/local.json", {"project_id": "project-a", "project_root": str(self.root), "module_path": "oneploom", "wiki_path": str(self.wiki)})
-        self.assert_rejected("invalid_config", self.apply)
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET project_id='other-project'")
+        self.assert_rejected("state_mismatch", self.apply)
 
     def test_missing_wiki_preserves_old_values_and_history(self):
         self.approve()

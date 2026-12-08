@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
-from oneploom.projects.discovery import _git_root, find_module, read_catalog, resolve_project
+from oneploom.projects.discovery import _git_root, read_catalog, resolve_project
 
 
 class CatalogTests(unittest.TestCase):
@@ -60,18 +60,6 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
 
-    def install_fixture(self, module="oneploom", local=None):
-        folder = self.root / module
-        folder.mkdir(parents=True)
-        (folder / "project.json").write_text(json.dumps({"project_id": "test-project", "wiki": {"path": "docs", "map": "map.json"}}), encoding="utf-8")
-        (folder / "cli.py").write_text('raise RuntimeError("discovery must not execute this")', encoding="utf-8")
-        if local is not None:
-            (self.root / ".oneploom").mkdir(exist_ok=True)
-            (self.root / ".oneploom/local.json").write_text(json.dumps(local), encoding="utf-8")
-        return folder
-
-    def local(self, **extra):
-        return {"project_id": "test-project", "project_root": str(self.root), **extra}
 
     def test_root_and_nested_directory(self):
         nested = self.root / "하위 폴더"
@@ -80,14 +68,11 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(resolve_project("프로젝트 A", self.base), self.root)
 
     def test_nested_repository_is_not_parent(self):
-        nested = self.root / "child"
+        nested = self.root / "nested"
         nested.mkdir()
-        self.git(nested, "init", "-q")
-        self.assertEqual(resolve_project(".", nested), nested)
-        self.install_fixture()
-        with self.assertRaises(Problem) as caught:
-            find_module(nested)
-        self.assertEqual(caught.exception.reason, "module_not_found")
+        self.git(nested, "init", "--quiet")
+        self.assertEqual(resolve_project(None, nested), nested)
+        self.assertEqual(resolve_project(str(self.root), nested), self.root)
 
     def test_worktree_git_file_is_supported(self):
         self.git(self.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "test fixture")
@@ -138,117 +123,12 @@ class ProjectTests(unittest.TestCase):
             _git_root(self.root)
         self.assertEqual(caught.exception.reason, "git_not_found")
 
-    def test_default_install_is_read_only(self):
-        self.install_fixture()
-        before = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in self.root.rglob("*") if p.is_file()}
-        result = find_module(self.root)
-        after = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in self.root.rglob("*") if p.is_file()}
-        self.assertEqual(result.path, self.root / "oneploom")
-        self.assertEqual(result.project_id, "test-project")
-        self.assertEqual(result.wiki, {"path": "docs", "map": "map.json"})
-        self.assertIsNone(result.local)
-        self.assertEqual(before, after)
-        self.assertFalse((self.root / ".oneploom").exists())
-
-    def test_custom_install_is_used(self):
-        self.install_fixture("tools/custom", self.local(module_path="tools/custom"))
-        result = find_module(self.root)
-        self.assertEqual(result.path, self.root / "tools/custom")
-        self.assertEqual(result.local, self.local(module_path="tools/custom"))
-
-    def test_missing_registered_location_does_not_fall_back(self):
-        self.install_fixture(local=self.local(module_path="missing"))
-        with self.assertRaises(Problem) as caught:
-            find_module(self.root)
-        self.assertEqual(caught.exception.reason, "invalid_config")
-
-    def test_local_configuration_copied_from_other_clone(self):
-        self.install_fixture(local=self.local(project_root=str(self.base)))
-        with self.assertRaises(Problem) as caught:
-            find_module(self.root)
-        self.assertEqual(caught.exception.reason, "project_mismatch")
-
-    def test_module_path_invalid_values_do_not_select_default(self):
-        self.install_fixture(local=self.local())
-        path = self.root / ".oneploom/local.json"
-        for value in [None, "", ".", "../other", "C:/elsewhere", ".oneploom/module"]:
-            path.write_text(json.dumps(self.local(module_path=value)), encoding="utf-8")
-            with self.subTest(value=value), self.assertRaises(Problem):
-                find_module(self.root)
-
-    def test_different_project_id_and_unknown_fields_are_rejected(self):
-        self.install_fixture(local=self.local())
-        path = self.root / ".oneploom/local.json"
-        for value in [self.local(project_id="other"), self.local(extra=True), self.local(project_id=""),
-                      self.local(wiki_path="C:/wiki"), self.local(codex_path="C:/codex.exe"),
-                      self.local(launch={"args": ["--sandbox", "workspace-write"], "context": "a" * 64})]:
-            path.write_text(json.dumps(value), encoding="utf-8")
-            with self.subTest(value=value), self.assertRaises(Problem):
-                find_module(self.root)
-
-    def test_shared_wiki_shape_is_checked(self):
-        folder = self.install_fixture()
-        for wiki in [{"map": "map.json"}, {"path": "", "map": "map.json"}, {"path": None, "map": "../map.json"}, {"path": "C:/outside", "map": "map.json"}]:
-            (folder / "project.json").write_text(json.dumps({"project_id": "test", "wiki": wiki}), encoding="utf-8")
-            with self.subTest(wiki=wiki), self.assertRaises(Problem):
-                find_module(self.root)
-
-    def test_nested_repository_cannot_be_module(self):
-        folder = self.install_fixture()
-        self.git(folder, "init", "-q")
-        with self.assertRaises(Problem) as caught:
-            find_module(self.root)
-        self.assertEqual(caught.exception.reason, "project_mismatch")
-
-    def test_junction_outside_project_is_rejected(self):
-        outside = self.base / "outside"
-        outside.mkdir()
-        result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(self.root / "oneploom"), str(outside)], capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        with self.assertRaises(Problem) as caught:
-            find_module(self.root)
-        self.assertEqual(caught.exception.reason, "project_mismatch")
-
-    def test_external_local_directory_is_rejected_even_without_config(self):
-        self.install_fixture()
-        outside = self.base / "outside"
-        outside.mkdir()
-        result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(self.root / ".oneploom"), str(outside)], capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        with self.assertRaises(Problem) as caught:
-            find_module(self.root)
-        self.assertEqual(caught.exception.reason, "unsupported_state_location")
-
-    def test_moved_checkout_with_old_local_path_is_not_repaired(self):
-        self.install_fixture(local=self.local())
-        moved = self.base / "moved"
-        self.root.rename(moved)
-        before = (moved / ".oneploom/local.json").read_bytes()
-        with self.assertRaises(Problem) as caught:
-            find_module(moved)
-        self.assertEqual(caught.exception.reason, "project_mismatch")
-        self.assertEqual((moved / ".oneploom/local.json").read_bytes(), before)
-
-    def test_project_identity_not_found_in_another_registered_clone(self):
-        self.install_fixture(local=self.local())
-        other = self.base / "other"
-        other.mkdir()
-        self.git(other, "init", "-q")
-        (self.root / ".oneploom/local.json").write_text(json.dumps(self.local(project_root=str(other))), encoding="utf-8")
-        with self.assertRaises(Problem) as caught:
-            find_module(self.root)
-        self.assertEqual(caught.exception.reason, "project_mismatch")
 
     def test_home_and_drive_root_are_not_targets(self):
         with patch("oneploom.projects.discovery.Path.home", return_value=self.root), self.assertRaises(Problem) as caught:
             resolve_project(str(self.root), self.base)
         self.assertEqual(caught.exception.reason, "invalid_project")
 
-    def test_permissions_error_is_not_missing_installation(self):
-        self.install_fixture()
-        with patch.object(Path, "lstat", side_effect=PermissionError), self.assertRaises(Problem) as caught:
-            find_module(self.root)
-        self.assertEqual(caught.exception.reason, "state_access_failed")
 
     def test_network_drive_classification_stops_before_git(self):
         with patch("oneploom.platforms.windows.paths.ctypes.WinDLL") as native, patch("oneploom.projects.discovery._git_root") as git:
@@ -265,9 +145,3 @@ class ProjectTests(unittest.TestCase):
         with self.assertRaises(Problem) as caught:
             resolve_project(str(self.root), self.base)
         self.assertEqual(caught.exception.reason, "project_mismatch")
-
-    def test_normalized_module_cannot_use_private_state_directory(self):
-        self.install_fixture(local=self.local(module_path="oneploom/../.oneploom"))
-        with self.assertRaises(Problem) as caught:
-            find_module(self.root)
-        self.assertEqual(caught.exception.reason, "invalid_config")

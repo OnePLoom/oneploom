@@ -14,7 +14,7 @@ from unittest.mock import patch
 from oneploom.errors import Problem
 from oneploom.plans.models import DecisionRequest
 from oneploom.plans.review import save_review
-from oneploom.platforms.windows.files import protected_file
+from oneploom.platforms.windows.files import directory_identity, protected_directory
 from oneploom.projects.planning import prepare_connection
 from oneploom.projects.store import read_settings
 from tests.projects.fixtures import ConnectionFixture
@@ -27,14 +27,12 @@ class ConnectionPlanningTests(ConnectionFixture, unittest.TestCase):
         review = self.prepare()
         self.assertEqual(review, self.review())
         plan = json.loads(review.scope_json)["plans"][0]
-        self.assertEqual(plan["target"], {"project_id": "project-a", "project_root": str(self.root),
-                                           "module_path": "oneploom"})
+        self.assertEqual(plan["target"], {"project_id": "project-a", "project_root": str(self.root)})
         self.assertEqual(plan["request"], {"operation": "wiki.connect", "wiki_path": str(self.wiki)})
         context = plan["change"]["context"]
         self.assertEqual(context["connection_revision"], 3)
         self.assertEqual(context["before"]["wiki_path"], str(self.old))
-        self.assertEqual(context["map"]["sha256"], hashlib.sha256(self.mapping.read_bytes()).hexdigest())
-        self.assertEqual(context["map"]["inode"], self.mapping.stat().st_ino)
+        self.assertEqual(context["wiki_identity"], directory_identity(self.wiki))
         after = plan["change"]["details"]["after"]
         self.assertEqual(after, context["before"] | {"wiki_path": str(self.wiki)})
         self.assertEqual(after["codex_path"], "C:/Programs/codex.exe")
@@ -109,16 +107,17 @@ print(review.scope_json)
             db.execute("UPDATE current_connection SET revision=revision+1")
         self.assert_rejected("task_conflict", self.prepare)
 
-    def test_changed_map_content_invalidates_same_task_preparation(self):
-        self.prepare()
+    def test_document_changes_do_not_change_the_connection_plan(self):
+        first = self.prepare()
         self.mapping.write_text('{"note":"변경된 원문"}', encoding="utf8")
-        self.assert_rejected("task_conflict", self.prepare)
+        before = self.files()
+        self.assertEqual(self.prepare(), first)
+        self.assertEqual(self.files(), before)
 
-    def test_same_content_replacement_is_not_the_same_map_identity(self):
+    def test_replaced_wiki_directory_requires_a_new_plan(self):
         self.prepare()
-        replacement = self.wiki / "replacement.json"
-        replacement.write_bytes(self.mapping.read_bytes())
-        replacement.replace(self.mapping)
+        self.wiki.rename(self.wiki.with_name("original-wiki"))
+        self.wiki.mkdir()
         self.assert_rejected("task_conflict", self.prepare)
 
     def test_failed_preparation_rolls_back_all_plan_rows(self):
@@ -130,39 +129,36 @@ print(review.scope_json)
                 raise KeyboardInterrupt
         self.assertEqual(before, self.files())
 
-    def test_custom_module_and_minimal_discovery_json_are_used(self):
-        location = self.root / "tools/custom"
-        location.parent.mkdir()
-        self.module.rename(location)
-        self.write_json(self.root / ".oneploom/local.json",
-                        {"project_id": "project-a", "project_root": str(self.root), "module_path": "tools/custom"})
+    def test_project_code_and_shared_configuration_are_not_required(self):
         plan = json.loads(self.prepare().scope_json)["plans"][0]
-        self.assertEqual(plan["target"]["module_path"], "tools/custom")
+        self.assertEqual(set(plan["target"]), {"project_id", "project_root"})
+        self.assertFalse((self.root / "oneploom").exists())
+        self.assertFalse((self.root / ".oneploom/local.json").exists())
 
-    def test_operational_fields_in_discovery_json_stop_planning(self):
-        for field, value in {"wiki_path": str(self.old), "codex_path": "C:/Programs/codex.exe",
-                             "launch": {"args": ["--sandbox", "workspace-write"], "context": "a" * 64}}.items():
-            with self.subTest(field=field):
-                self.write_json(self.root / ".oneploom/local.json",
-                                {"project_id": "project-a", "project_root": str(self.root), field: value})
-                self.assert_rejected("invalid_config", self.prepare)
+    def test_unrelated_json_does_not_override_private_database_settings(self):
+        other = self.root / "project.json"
+        self.write_json(other, {"wiki_path": str(self.old), "project_id": "unrelated"})
+        original = other.read_bytes()
+        plan = json.loads(self.prepare().scope_json)["plans"][0]
+        self.assertEqual(plan["request"]["wiki_path"], str(self.wiki))
+        self.assertEqual(other.read_bytes(), original)
 
-    def test_internal_wiki_is_not_silently_changed_to_external(self):
-        self.shared["wiki"]["path"] = "docs"
-        self.write_json(self.config, self.shared)
-        self.assert_rejected("connection_conflict", self.prepare)
+    def test_internal_wiki_is_planned_from_explicit_input(self):
+        inside = self.root / "docs"
+        inside.mkdir()
+        plan = json.loads(self.prepare(wiki="docs").scope_json)["plans"][0]
+        self.assertEqual(plan["request"]["wiki_path"], str(inside))
+        self.assertEqual(list(inside.iterdir()), [])
 
     def test_absent_connection_row_is_not_initialized(self):
         with self.tx(write=True) as db:
             db.execute("DELETE FROM current_connection")
         self.assert_rejected("connection_state_missing", self.prepare)
 
-    def test_different_project_or_working_copy_is_rejected(self):
-        for project, root in (("different", self.root), ("project-a", self.base)):
-            with self.subTest(project=project, root=root):
-                with self.tx(write=True) as db:
-                    db.execute("UPDATE current_connection SET project_id=?,project_root=?", (project, str(root)))
-                self.assert_rejected("state_mismatch", self.prepare)
+    def test_different_working_copy_is_rejected(self):
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET project_root=?", (str(self.base),))
+        self.assert_rejected("state_mismatch", self.prepare)
 
     def test_exhausted_revision_does_not_prepare_an_unapplicable_change(self):
         with self.tx(write=True) as db:
@@ -194,26 +190,26 @@ print(review.scope_json)
                                            plan_id="connect-plan", verification_id="connect-checks")
                 self.assert_rejected("invalid_connection_request", invalid)
 
-    def test_missing_wiki_map_or_wrong_kind_preserves_existing_settings(self):
+    def test_missing_wiki_or_wrong_kind_preserves_existing_settings(self):
         self.assert_rejected("wiki_not_found", lambda: self.prepare(wiki=str(self.base / "missing")))
         self.assert_rejected("invalid_wiki", lambda: self.prepare(wiki=str(self.mapping)))
-        self.mapping.rename(self.wiki / "saved-map.json")
-        self.assert_rejected("wiki_map_not_found", self.prepare)
-        self.mapping.mkdir()
-        self.assert_rejected("invalid_wiki_map", self.prepare)
 
-    def test_map_read_failure_does_not_leave_plan_rows(self):
+    def test_directory_identity_failure_does_not_leave_plan_rows(self):
+        from oneploom.projects import planning
+        original = planning.directory_identity
+        def fail(path):
+            if path == self.wiki:
+                raise Problem("state_access_failed", "폴더 식별 실패")
+            return original(path)
+        with patch.object(planning, "directory_identity", side_effect=fail):
+            self.assert_rejected("state_access_failed", self.prepare)
+
+    def test_interrupt_during_directory_identity_preserves_plan_rows(self):
         before = self.files()
-        with protected_file(self.mapping):
-            with self.assertRaises(Problem) as caught:
+        with patch("oneploom.projects.planning.directory_identity", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
                 self.prepare()
-            self.assertEqual(caught.exception.reason, "wiki_map_access_failed")
         self.assertEqual(self.files(), before)
-
-    def test_error_during_map_hashing_is_reported_without_partial_preparation(self):
-        # 열기 이후 본문 읽기 오류는 주입한다. 실제 Windows 공유 거부는 위 검사다.
-        with patch("oneploom.projects.connection.file_state", side_effect=OSError("PRIVATE_VALUE")):
-            self.assert_rejected("wiki_map_access_failed", self.prepare)
 
     def test_subdirectory_is_not_promoted_to_parent_project(self):
         nested = self.root / "nested"

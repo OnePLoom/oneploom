@@ -18,14 +18,15 @@ class SavedSettings:
 
     revision: int
     values: dict
+    project_id: str
 
 
-def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
+def read_settings(db, *, root: Path, project_id: str | None = None) -> SavedSettings:
     """state.database.transaction 안에서 대상과 값을 대조한다. 빈 설정으로 보충하거나 DB를 고치지 않는다."""
     if not db.in_transaction:
         raise Problem("state_transaction_required", "연결 조회는 확인한 DB 트랜잭션 안에서 실행해야 합니다.")
-    if (not isinstance(project_id, str) or not project_id.strip()
-            or any(ord(c) < 32 for c in project_id) or not isinstance(root, Path)):
+    if (not isinstance(root, Path) or project_id is not None and
+            (not isinstance(project_id, str) or not project_id.strip() or any(ord(c) < 32 for c in project_id))):
         raise Problem("invalid_state_request", "조회할 프로젝트 식별자와 경로를 확인해 주세요.", 2)
     check_operating_state(db)
     rows = db.execute(
@@ -43,7 +44,7 @@ def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
             or not isinstance(identity, str) or len(identity) != 64
             or any(char not in "0123456789abcdef" for char in identity)):
         raise Problem("invalid_connection_state", "현재 연결의 식별 또는 변경 번호 형식이 올바르지 않습니다.")
-    if stored_id != project_id:
+    if project_id is not None and stored_id != project_id:
         raise Problem("state_mismatch", "상태 DB의 연결이 다른 프로젝트에 속합니다. 기존 기록을 사용하지 않습니다.")
     try:
         windows_path(stored_root, absolute=True)
@@ -64,11 +65,11 @@ def read_settings(db, *, project_id: str, root: Path) -> SavedSettings:
         parse_settings(values)
     except Problem as error:
         raise Problem("invalid_connection_state", "저장된 운영 연결의 형식이 올바르지 않습니다. 원본을 보존하고 확인해 주세요.") from error
-    return SavedSettings(revision, values)
+    return SavedSettings(revision, values, stored_id)
 
 
 def parse_connection_change(scope):
-    """공통 계획 중 이 저장기가 지원하는 단일 외부 연결 수정만 해석한다."""
+    """공통 계획 중 이 저장기가 지원하는 단일 WIKI 연결 수정만 해석한다."""
     try:
         plan = json.loads(scope)["plans"][0]
         context, details = plan["change"]["context"], plan["change"]["details"]
@@ -79,8 +80,10 @@ def parse_connection_change(scope):
         unit, = plan["units"]
         windows_path(plan["target"]["project_root"], absolute=True)
         if (type(revision) is not int or not 0 <= revision < 2**63 - 1
-                or set(plan["target"]) != {"project_id", "project_root", "module_path"}
-                or set(context) != {"connection_revision", "before", "wiki", "map"}
+                or set(plan["target"]) != {"project_id", "project_root"}
+                or set(context) != {"connection_revision", "before", "wiki_identity"}
+                or not isinstance(context["wiki_identity"], str) or len(context["wiki_identity"]) != 64
+                or any(c not in "0123456789abcdef" for c in context["wiki_identity"])
                 or set(details) != {"after"}
                 or set(plan["request"]) != {"operation", "wiki_path"}
                 or plan["request"]["operation"] != "wiki.connect"
@@ -93,4 +96,4 @@ def parse_connection_change(scope):
             raise ValueError("unsupported connection change")
         return plan, before, after, revision, change, unit
     except (KeyError, TypeError, ValueError, Problem) as error:
-        raise Problem("invalid_connection_plan", "지원하는 외부 WIKI 연결 변경 계획인지 확인해 주세요. 기존 값을 보존합니다.") from error
+        raise Problem("invalid_connection_plan", "지원하는 WIKI 연결 변경 계획인지 확인해 주세요. 기존 값을 보존합니다.") from error

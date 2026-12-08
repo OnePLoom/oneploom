@@ -1,4 +1,4 @@
-"""승인한 외부 WIKI 변경을 현용 연결과 같은 DB 기록에 반영한다."""
+"""승인한 WIKI 변경을 현용 연결과 같은 DB 기록에 반영한다."""
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -8,8 +8,9 @@ from ..plans.models import PlanDecision, PlanReference, PlanReview
 from ..plans.review import read_review
 from ..plans.store import read_current_decision
 from ..plans.validation import is_identifier, json_object
-from .connection import read_map_state, resolve_connection
-from .discovery import find_module, resolve_project
+from .connection import resolve_connection
+from .discovery import resolve_project
+from ..platforms.windows.files import directory_identity
 from .store import parse_connection_change, read_settings
 
 
@@ -59,22 +60,19 @@ def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, at
                   "WHERE a.plan_id=? AND a.unit_id=? LIMIT 1", (reference.plan_id, unit["id"])).fetchone():
         raise Problem("connection_already_applied", "이미 적용 기록이 있는 계획입니다. 원래 시도 식별자로 결과를 확인해 주세요.", 3)
 
-    # DB 값이 같아도 설치 대상이나 위치표가 바뀌었으면 옛 확인으로 진행하지 않는다.
+    # DB 값이 같아도 설치 대상이나 WIKI 폴더가 바뀌었으면 옛 확인으로 진행하지 않는다.
     if resolve_project(str(root), root) != root:
         raise Problem("project_mismatch", "현재 프로젝트의 경계를 확인하지 못했습니다.", 3)
-    module = find_module(root)
-    if (module.project_id != target["project_id"] or module.path.relative_to(root).as_posix() != target["module_path"]
-            or module.wiki != plan["change"]["context"]["wiki"]):
-        raise Problem("connection_changed", "계획 준비 뒤 설치 또는 WIKI 설정이 달라졌습니다. 현재 조건을 다시 확인해 주세요.", 3)
-    connection = resolve_connection(root, module, after)
-    if str(connection.wiki_root) != after["wiki_path"] or read_map_state(connection.map_path) != plan["change"]["context"]["map"]:
-        raise Problem("connection_changed", "확인한 WIKI 또는 위치표의 식별/내용이 달라졌습니다. 기존 연결을 보존합니다.", 3)
+    connection = resolve_connection(root, after)
+    if (str(connection.wiki_root) != after["wiki_path"]
+            or directory_identity(connection.wiki_root) != plan["change"]["context"]["wiki_identity"]):
+        raise Problem("connection_changed", "확인한 WIKI 폴더가 다른 대상으로 바뀌었습니다. 기존 연결을 보존하고 현재 경로로 다시 준비해 주세요.", 3)
 
     sequence = db.execute("SELECT coalesce(max(sequence),0)+1 FROM attempts WHERE task_id=?", (reference.task_id,)).fetchone()[0]
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
     db.execute("INSERT INTO attempts(id,task_id,plan_id,kind,unit_id,sequence,input_json,state,reason,created_at) "
                "VALUES(?,?,?,'apply',?,?,?,'prepared',?,?)",
-               (attempt_id, reference.task_id, reference.plan_id, unit["id"], sequence, input_json, "승인한 외부 WIKI 연결 적용", now))
+               (attempt_id, reference.task_id, reference.plan_id, unit["id"], sequence, input_json, "승인한 WIKI 연결 적용", now))
     db.execute("INSERT INTO attempt_changes(attempt_id,plan_id,unit_id,change_id) VALUES(?,?,?,?)",
                (attempt_id, reference.plan_id, unit["id"], change["id"]))
     updated = db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1 WHERE singleton=1 AND revision=?",

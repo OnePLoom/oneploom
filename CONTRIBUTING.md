@@ -150,10 +150,8 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 
 | 위치 | 책임 |
 | --- | --- |
-| [cli.py](oneploom/cli.py) | 프로젝트 실행본과 대상 대조, 명령별 처리 연결 |
-| [commands/arguments.py](oneploom/commands/arguments.py), [projects/selection.py](oneploom/projects/selection.py) | 두 진입점이 공유하는 명령 문법과 프로젝트 선택 |
-| [launcher/cli.py](oneploom/launcher/cli.py) | 사용자별 명령에서 프로젝트를 선택해 별도 Python 프로세스로 인계. 운영 DB/Codex 처리는 포함하지 않음 |
-| [projects/entry.py](oneploom/projects/entry.py), [assets/project/cli.py](assets/project/cli.py) | 설치 기준과 진입 파일 대조, 해당 프로젝트의 lib에서 실행 코드 로드 |
+| [cli.py](oneploom/cli.py) | 사용자 설치 명령과 개발 실행의 공통 진입, 프로젝트 선택과 명령별 처리 연결 |
+| [commands/arguments.py](oneploom/commands/arguments.py), [projects/selection.py](oneploom/projects/selection.py) | 공통 명령 문법과 프로젝트 선택 |
 | [platforms/windows/process.py](oneploom/platforms/windows/process.py) | 기존 콘솔/환경/작업 위치와 자식 종료 결과를 보존하는 실행 경계 |
 | [commands/connect.py](oneploom/commands/connect.py) | 대화형/JSON 연결 입력, 계획 표시와 확인 전달 |
 | [projects/connect.py](oneploom/projects/connect.py) | 연결 계획/결정/적용과 최초 인계, 승인된 중단 작업의 재개 조합 |
@@ -161,8 +159,8 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [codex/options.py](oneploom/codex/options.py) | 대상 경로 검사와 사용자 실행 옵션의 원문/순서 전달 |
 | [codex/metadata.py](oneploom/codex/metadata.py) | 필요한 대화의 메타데이터 조회와 조회 프로세스 수명 |
 | [codex/runtime.py](oneploom/codex/runtime.py) | 시작/재개 조합, 실행 직전 대조와 실제 자식 실행/종료 |
-| [projects/layout.py](oneploom/projects/layout.py) | 공유/로컬 이름과 로컬 대상의 종류 및 충돌 검사 |
-| [projects/discovery.py](oneploom/projects/discovery.py) | Git 작업 사본과 설치 위치 발견, 등록 목록 조회 |
+| [projects/layout.py](oneploom/projects/layout.py) | 로컬 상태 이름과 대상의 종류 및 충돌 검사 |
+| [projects/discovery.py](oneploom/projects/discovery.py) | Git 작업 사본 발견, 등록 목록 조회 |
 | [projects/git.py](oneploom/projects/git.py) | 다른 저장소의 환경 변수를 제거한 읽기 전용 Git 조회 준비 |
 | [projects/exclusion.py](oneploom/projects/exclusion.py) | 기존 제외 재사용, 허용된 내부 규칙 준비와 실제 추적 검사, DB 준비 중 규칙 보호 |
 | [projects/loading.py](oneploom/projects/loading.py) | 발견 정보와 DB 운영 연결의 조합, 작업 사본 대조 |
@@ -194,7 +192,6 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [state/setup.py](oneploom/state/setup.py) | 프로젝트 위치별 최초 보존 폴더의 확보와 기존 후보 발견 |
 | [state/initialization.py](oneploom/state/initialization.py), [state/sql](oneploom/state/sql) | 제품 SQL과 첫 작업의 초기화 조합 |
 | [projects/planning.py](oneploom/projects/planning.py) | 외부 WIKI 입력의 최초 준비와 현용 연결 변경의 계획 구성 |
-| [projects/local_setup.py](oneploom/projects/local_setup.py) | 공유 내부 WIKI를 유지하는 첫 로컬 준비 계획과 현재 조건 대조 |
 | [projects/changes.py](oneploom/projects/changes.py) | 승인한 연결 계획의 재대조, 현용 값과 적용 관측의 동일 DB 저장 |
 | [projects/store.py](oneploom/projects/store.py) | 확인한 DB의 현용 연결/작업 폴더 대조와 단일 연결 변경 계획의 해석 |
 | [projects/recovery.py](oneploom/projects/recovery.py) | 아직 실행/인계하지 않은 유일한 최초 기록의 읽기 전용 재조회 |
@@ -299,9 +296,9 @@ WIKI에서는 요구사항, 설계, 결정, 검증 결과를 구분하고 같은
 
 `tests/projects/test_connect.py`와 `tests/commands/test_connect.py`는 같은 Windows 작업 사본에서 최초 준비, 계획 표시, 승인/취소, 실제 저장/재조회와 재개를 검사한다. 입력 종료, 다른 계획/대상, 위치표 변경과 기록된 빈 인계 후보를 포함한다. CLI 자식 프로세스 검사와 가상 터미널 입력 검사를 구분하며, 실제 Codex TUI나 공식 배포물 설치를 대신하지 않는다.
 
-`tests/commands/test_connect.py`는 확인 전 중단과 이전 출력 유실 뒤 `connect --cancel`로 계획을 다시 확인하고 취소한 뒤 다른 WIKI를 연결하는 흐름도 검사한다. 원래 위치표가 없어도 취소할 수 있고 Enter/EOF/JSON 조회는 기록을 바꾸지 않는다. 이미 승인한 작업과 인계 중인 기록, 확인 도중 다른 결정과 다른 프로젝트의 기록은 보존한다. 내부 WIKI 첫 준비의 같은 취소 경계는 `tests/projects/test_local_setup.py`에서 확인한다. 취소 조회는 저장된 계획을 보여주는 기능이며 현재 WIKI의 유효성을 증명하지 않는다.
+`tests/commands/test_connect.py`는 확인 전 중단과 이전 출력 유실 뒤 `connect --cancel`로 계획을 다시 확인하고 취소한 뒤 다른 WIKI를 연결하는 흐름도 검사한다. 원래 WIKI가 없어도 취소할 수 있고 Enter/EOF/JSON 조회는 기록을 바꾸지 않는다. 이미 승인한 작업과 인계 중인 기록, 확인 도중 다른 결정과 다른 프로젝트의 기록은 보존한다. 내부 WIKI 첫 준비의 같은 취소 경계는 `tests/projects/test_internal_connection.py`에서 확인한다. 취소 조회는 저장된 계획을 보여주는 기능이며 현재 WIKI의 유효성을 증명하지 않는다.
 
-일반 연결 확인의 Enter는 표시한 Yes 기본값을 적용하고, 같은 승인 대상과 실제 응답을 DB에서 대조한다. 최초 준비 여부와 미확인 계획 취소의 No 기본값은 유지한다. 필수 경로/프로젝트 번호의 재입력, 명시적 취소, EOF와 Ctrl+C 뒤 계획 보존/재시도, 잘못된 경로/위치표의 해결 안내도 검사한다. `tests/test_cli.py`는 예기치 않은 내부 오류의 원문을 출력하지 않고 미확인 상태로 안내하는 경계를 포함한다. 가상 입력 검사와 실제 Windows 콘솔의 입력/닫기 관측은 구분해 기록한다.
+일반 연결 확인의 Enter는 표시한 Yes 기본값을 적용하고, 같은 승인 대상과 실제 응답을 DB에서 대조한다. 최초 준비 여부와 미확인 계획 취소의 No 기본값은 유지한다. 필수 경로/프로젝트 번호의 재입력, 명시적 취소, EOF와 Ctrl+C 뒤 계획 보존/재시도, 잘못된 경로와 연결 기록의 해결 안내도 검사한다. `tests/test_cli.py`는 예기치 않은 내부 오류의 원문을 출력하지 않고 미확인 상태로 안내하는 경계를 포함한다. 가상 입력 검사와 실제 Windows 콘솔의 입력/닫기 관측은 구분해 기록한다.
 
 Codex 전달 옵션은 긴 옵션과 `--name=value` 문법으로 검사하고 일반 옵션의 존재/값/충돌은 현재 Codex가 진단한다. `tests/codex/test_options.py`는 모르는 옵션과 잘못된 호스트 값의 전달, 별도 명령/프롬프트 차단, 연결 대상 충돌과 경로 해석을 구분한다. `tests/codex/test_discovery.py`는 cmd 본문을 읽거나 실행하지 않는 것과 공개 bin 변경의 재발견을 검사한다. 실제 두 공식 설치의 오류 본문/종료 코드 및 Node 인계는 별도 Windows 관측으로 확인한다.
 
@@ -341,36 +338,21 @@ CI는 검증 목적별로 분리한다. 실행 환경, 필요한 권한, 발동 
 
 ## 배포 자료의 개발 빌드
 
-명령 연결용 wheel과 프로젝트 실행 ZIP은 같은 [버전](oneploom/_version.py)에서 만든다. 현재 값은 미배포 개발 후보이며 공식 v1.0.0 릴리스가 아니다. [pyproject.toml](pyproject.toml)의 `console_scripts` 등록은 Windows의 `oneploom.exe`를 만들고, wheel에는 명령 해석/발견/인계에 필요한 파일만 명시적으로 포함한다. DB와 Codex 처리 코드는 프로젝트 ZIP의 `lib/oneploom`에 둔다.
+공통 런타임 wheel과 외부 관리 ZIP을 같은 [버전](oneploom/_version.py)에서 만든다. 현재는 미배포 개발 후보이며 공식 v1.0.0 릴리스가 아니다. [pyproject.toml](pyproject.toml)의 표준 console_scripts는 `oneploom.cli:main`을 호출하는 `oneploom.exe`를 생성한다. wheel에는 제품 Python/SQL과 패키지 메타데이터를 포함하며 소비 프로젝트에 실행 ZIP을 배치하지 않는다.
 
-Windows의 별도 빌드 환경에서 실행하는 유지보수 명령이다. 일반 사용자에게 수동 설치를 요구하는 절차가 아니며 PATH를 등록하지 않는다.
+Windows의 별도 빌드 환경에서 실행하는 유지보수 명령이다. 일반 사용자가 반복할 설치 절차가 아니며 이 빌드는 PATH를 등록하지 않는다.
 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install build
 .\.venv\Scripts\python.exe -m build --wheel
-.\.venv\Scripts\python.exe -B tools/build_project.py dist
-.\.venv\Scripts\python.exe -B tools/build_release.py dist\oneploom_launcher-1.0.0.dev0-py3-none-any.whl dist\release
+.\.venv\Scripts\python.exe -B tools/build_release.py dist\oneploom-1.0.0.dev0-py3-none-any.whl dist\release
 ```
 
-이미 사용하는 `.venv`가 있으면 재생성하지 않고 빌드용 환경을 따로 준비한다. 빌드 시 Hatchling을 사용하며 제품 실행 의존성에는 추가하지 않는다. [tools/build_project.py](tools/build_project.py)는 상대 경로의 실행 코드/SQL/고지와 파일별 SHA-256을 담은 `install.json`을 생성한다. 동일 출력이 있으면 덮어쓰지 않으므로 다른 출력 디렉토리를 지정한다. 해시는 내용 비교 기준이며 배포자의 서명을 대신하지 않는다. 프로젝트별 `project.json`, 로컬 연결과 DB 생성은 이 빌드가 수행하지 않는다.
+기존 `.venv`가 있으면 별도 빌드 환경을 준비한다. Hatchling은 빌드 의존성이며 제품 실행 의존성에 추가하지 않는다. 실제 버전의 wheel 이름과 새 출력 위치를 지정한다. [tools/build_release.py](tools/build_release.py)는 wheel의 제품 파일 목록/본문을 소스와 대조하고 외부 관리 코드, wheel, 고지와 `release.json`을 묶는다. 기존 출력은 덮지 않는다. 해시는 내용 비교 기준이며 배포자 서명이 아니다.
 
-[tools/build_release.py](tools/build_release.py)는 같은 소스의 프로젝트 ZIP, 전달한 wheel, 외부 관리 스크립트와 고지를 묶고 `release.json`에 파일별 해시를 남긴다. 예시의 wheel 이름은 현재 개발 버전이며 실제 빌드 파일을 지정한다. 기존 프로젝트 ZIP과 다른 `dist/release`에 만들므로 먼저 만든 출력을 덮지 않는다. 관리 도구는 로컬 wheel만 설치하며 실행 시 패키지 다운로드를 요구하지 않는다.
+wheel/관리 ZIP에는 프로젝트별 경로·DB·개발용 skill/hook/원시 로그를 넣지 않는다. 소스 배포(sdist)는 재빌드에 필요한 제품 소스·pyproject·고지·메타데이터를 담는다. Hatch가 포함하는 공개 루트 `.gitignore`도 실제 원본과 대조하며 설치 wheel이나 소비 프로젝트로 복사하지 않는다.
 
-[tests/launcher](tests/launcher)는 실제 ZIP을 프로젝트에 배치해 입력 전달, WIKI 연결 준비/적용/재전달, 대상 불일치와 손상을 검사한다. 사용자 지정 위치의 새 작업 사본에서 명시 진입으로 연결한 뒤 일반 명령을 재사용하는 흐름도 포함한다. `tests/projects/test_registration.py`는 최초 위치 기록의 Git 제외, 기존 기록 보존과 저장 전후 프로세스 종료 뒤 연결 완료를 확인한다. [tests/installation](tests/installation)은 격리한 Windows 프로그램 폴더와 레지스트리에서 설치/복구/제거, 사용자 자료 보존, 확인 기본값과 실제 자식 프로세스 종료 뒤 재개를 검사한다. 자식 관리 프로세스는 자기 프로세스의 HKCU 연결도 별도로 준비하며 실제 사용자 PATH가 전후 동일한지 대조한다. 두 검사 모두 전체 검사에 포함된다. 실제 Hatch wheel과 관리 ZIP의 셸 실행/두 프로젝트 연결 결과는 [명령 관리 관측](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-08-command-management.md)에 구분한다. 이후 설치한 명령에서 공식 npm Codex로 시작하고 독립 실행 파일로 같은 대화를 재개해 외부 WIKI를 읽고 수정했으며 정상 종료를 확인했다. 최종 전체 1,291개 검사는 입력 171개의 현재성을 재대조해 재사용했다. 명시한 옵션의 전달 여부와 미확인 범위는 [설치된 명령의 실제 사용](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-08-installed-command-flow.md)을 따른다.
+[tests/installation](tests/installation)은 격리한 Windows 프로그램 폴더와 레지스트리에서 설치·복구·제거·프로세스 중단 재개, 사용자 자료/PATH 보존을 확인한다. `test_entry.py`는 실제 설치 exe로 두 프로젝트의 내부/외부 WIKI 분리, 프로젝트 코드 비실행, stdin·상대 입력·Git 제외를 확인한다. `test_package.py`는 배포 목록과 내용 일치, 다른 명령 진입 차단, 재현 빌드와 기존 출력 보존을 검사한다. [tests/projects](tests/projects)의 DB 소유/승인/원자적 반영과 실제 자식 중단 검사도 유지한다.
 
-## 배포 전 확인
-
-현재 기능의 해결된 문제, 첫 배포 전 남은 조건과 후속 개선은 [출시 준비 점검](https://github.com/OnePLoom/oneploom-wiki/blob/main/development/release-readiness.md)에서 구분한다. PR의 검사 통과와 전체 제품의 출시 준비를 같은 상태로 계산하지 않는다.
-
-첫 정식 배포 v1.0.0을 호환 기준으로 삼는다. 미배포 개발 후보는 현재 호출부/검사와 함께 정리하며 가상의 구버전 변환을 구현하지 않는다. 기존 파일 보존과 설치 중단 복구는 별개로 유지한다. 상세 제품 계약은 [첫 배포와 호환성 기준](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/module.md#첫-배포와-호환성-기준)을 따른다.
-
-필수 범위의 동작과 설치/업데이트/복구, 사용 안내를 검증한 공식 버전에 태그를 붙인다. 라이선스, 외부 의존성과 생성 파일의 출처/고지를 확인한 뒤 배포한다. 프로젝트의 원저작물에는 [MIT License](LICENSE)를 적용한다. 외부 자료의 이용 조건과 원격 게시 상태는 별도로 확인한다.
-
-운영 흐름은 [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow)를 참고하고, 유형 단어는 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)와 일관되게 쓴다. 후자는 커밋 규약이며 브랜치 이름의 보편 표준을 규정하지 않는다.
-
-`tests/projects/test_planning.py`는 실제 Windows Git 작업 사본/제품 DB/위치표를 사용해 외부 WIKI 변경 계획을 준비한다. 다른 CWD의 상대 입력, 현재값/Codex 진입 경로 보존, 동일 요청 재전달과 취소, 원문/식별/변경 번호 변경, 허용하지 않은 발견 필드/내부 WIKI/다른 사본 거부를 확인한다. 본문 읽기 오류와 준비 후 중단은 주입 검사로 구분하며, 실제 CLI 확인/적용과 최초 연결/인계의 완료를 뜻하지 않는다.
-
-`tests/projects/test_initial_connection.py`는 허용된 새 DB의 기준 행과 첫 계획 동시 준비, 기존 자료/입력 오류 보존, 준비 중 원본 변경/예외와 실제 자식 프로세스의 COMMIT 전후 종료를 확인한다. 승인과 적용은 기존 함수를 이어서 검사하며, 최초 준비의 입력 재대조부터 DB 재조회까지 실행 소유가 유지되는지, 내부/외부 DB 위치의 경합과 이전 소유자의 비정상 종료를 확인한다. 생성 함수의 성공을 최초 준비의 사용자 허가/전체 진행 기록 판별/CLI 자동 재개로 계산하지 않는다.
-
-Codex 실행 검사는 `tests/codex/test_options.py`, `test_metadata.py`, `test_runtime.py`와 기존 CLI/프로세스 검사에 있다. 새 시작의 세션 조회 생략, 다른 프로젝트/모호한 이름/조회 오류 차단, 특수문자 인자, 환경/작업 위치/종료 코드 보존을 확인한다. 권한 값은 연결 DB에 저장하지 않고 호스트 옵션의 반복/우선순위도 Codex가 해석한다. 합성 자식의 현재 설정 읽기와 실제 Codex 설정 변경/Windows 콘솔 시작/취소는 구분해 기록한다. 실제 설치본의 메타데이터 조회는 별도 관측 근거로 기록한다. 합성 서버나 인증 화면까지의 성공을 실제 대화와 WIKI 편집 성공으로 확대하지 않는다.
+새 배치의 전체 회귀와 실제 Hatch 빌드/ZIP/CMD/PowerShell 결과는 [사용자 공통 런타임 관측](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-09-user-runtime.md)에 구분한다. 기존 공식 Codex의 읽기/수정과 대화 재개 관측은 [설치된 명령의 실제 사용](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-08-installed-command-flow.md)이며 새 배치에서 AI 요청을 다시 실행한 근거로 바꾸지 않는다.

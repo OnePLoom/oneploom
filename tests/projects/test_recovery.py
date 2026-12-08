@@ -90,10 +90,9 @@ class SetupReviewTests(ConnectionFixture, unittest.TestCase):
         shutil.copytree(original, self.root)
         self.assert_rejected("state_mismatch", self.load)
 
-    def test_other_project_id_cannot_reuse_a_record_at_the_same_location(self):
-        self.shared["project_id"] = "other-project"
-        self.write_json(self.config, self.shared)
-        self.assert_rejected("state_mismatch", self.load)
+    def test_changed_database_project_id_cannot_reuse_the_original_plan(self):
+        self.damage("UPDATE current_connection SET project_id='other-project'")
+        self.assert_rejected("project_mismatch", self.load)
 
     def test_renamed_task_folder_cannot_select_the_task_inside_it(self):
         renamed = self.record.with_name("other-task")
@@ -111,10 +110,12 @@ class SetupReviewTests(ConnectionFixture, unittest.TestCase):
         (self.root / ".oneploom/state/state.db-journal").write_bytes(b"keep")
         self.assert_rejected("state_recovery_required", self.load)
 
-    def test_operational_fields_in_discovery_json_stop_setup_lookup(self):
-        self.write_json(self.root / ".oneploom/local.json", {"project_id": "project-a",
-                        "project_root": str(self.root), "wiki_path": str(self.wiki)})
-        self.assert_rejected("invalid_config", self.load)
+    def test_unrelated_project_json_does_not_redirect_setup_lookup(self):
+        other = self.root / "project.json"
+        self.write_json(other, {"project_id": "other-project", "wiki_path": str(self.old)})
+        before = self.files()
+        self.assertEqual(self.load(), (self.path, self.prepared))
+        self.assertEqual(self.files(), before)
 
     def test_missing_database_is_preserved_as_an_incomplete_record(self):
         self.path.rename(self.record / "preserved.db")
@@ -178,7 +179,7 @@ class SetupReviewTests(ConnectionFixture, unittest.TestCase):
 
     def test_task_target_is_checked_independently_of_current_connection(self):
         self.damage("DROP TRIGGER tasks_update")
-        target = {"project_id": "other-project", "project_root": str(self.root), "module_path": "oneploom"}
+        target = {"project_id": "other-project", "project_root": str(self.root)}
         self.damage("UPDATE tasks SET target_json=?", (json.dumps(target),))
         self.assert_rejected("project_mismatch", self.load)
 
@@ -187,14 +188,16 @@ class SetupReviewTests(ConnectionFixture, unittest.TestCase):
         self.damage("UPDATE tasks SET request_json=?", (json.dumps({"operation": "other", "wiki_path": str(self.wiki)}),))
         self.assert_rejected("invalid_connection_plan", self.load)
 
-    def test_changed_map_requires_a_new_review(self):
-        self.mapping.write_text('{"note":"changed"}', encoding="utf8")
+    def test_changed_wiki_directory_requires_a_new_review(self):
+        self.wiki.rename(self.wiki.with_name("original-wiki"))
+        self.wiki.mkdir()
         self.assert_rejected("connection_changed", self.load)
 
-    def test_changed_module_wiki_setting_requires_a_new_review(self):
-        self.shared["wiki"]["map"] = "other.json"
-        self.write_json(self.config, self.shared)
-        self.assert_rejected("connection_changed", self.load)
+    def test_document_edit_does_not_rewrite_or_invalidate_connection_review(self):
+        self.mapping.write_text('{"note":"changed"}', encoding="utf8")
+        before = self.files()
+        self.assertEqual(self.load(), (self.path, self.prepared))
+        self.assertEqual(self.files(), before)
 
     def test_missing_selected_wiki_is_not_recreated(self):
         self.wiki.rename(self.wiki.with_name("moved-wiki"))
@@ -231,7 +234,7 @@ class SetupReviewTests(ConnectionFixture, unittest.TestCase):
         for error in (OSError("injected"), KeyboardInterrupt()):
             with self.subTest(error=type(error).__name__):
                 before = self.files()
-                with patch("oneploom.projects.recovery.read_map_state", side_effect=error):
+                with patch("oneploom.projects.recovery.directory_identity", side_effect=error):
                     with self.assertRaises(type(error)):
                         self.load()
                 self.assertEqual(self.files(), before)

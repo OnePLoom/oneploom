@@ -41,38 +41,21 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
             self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
         self.assertEqual(self.files(), before)
 
-    def test_discovery_json_and_custom_module_are_used_with_database_settings(self):
-        custom = self.root / "tools/custom-install"
-        custom.parent.mkdir()
-        self.module.rename(custom)
-        self.local_settings(module_path="tools/custom-install")
+    def test_project_runtime_and_shared_settings_are_absent(self):
         before = self.files()
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
+        self.assertFalse((self.root / "oneploom").exists())
+        self.assertFalse(self.local.exists())
         self.assertEqual(self.files(), before)
 
-    def test_operational_fields_are_rejected_even_when_equal_to_database(self):
-        for settings in ({"wiki_path": str(self.wiki)}, {"codex_path": "C:/Programs/codex.exe"},
-                         {"launch": {"args": ["--sandbox", "workspace-write"], "context": "a" * 64}}):
-            self.local_settings(**settings)
-            with self.subTest(settings=list(settings)):
-                self.assert_rejected("invalid_config", lambda: load_connection(self.root))
 
-    def test_operational_fields_are_rejected_regardless_of_database_values(self):
-        for settings in ({"wiki_path": str(self.old)}, {"codex_path": "C:/Programs/other.exe"},
-                         {"launch": {"args": ["--other"], "context": "a" * 64}}):
-            self.local_settings(**settings)
-            with self.subTest(settings=list(settings)):
-                self.assert_rejected("invalid_config", lambda: load_connection(self.root))
-
-    def test_invalid_discovery_does_not_create_a_missing_database(self):
+    def test_project_json_cannot_supply_a_missing_private_connection(self):
         self.path.unlink()
-        self.local_settings(wiki_path=str(self.wiki))
-        self.assert_rejected("invalid_config", lambda: load_connection(self.root))
+        other = self.root / "project.json"
+        self.write_json(other, {"wiki_path": str(self.wiki)})
+        self.assert_rejected("connection_setup_required", lambda: load_connection(self.root))
         self.assertFalse(self.path.exists())
 
-    def test_malformed_operational_fields_are_rejected_in_discovery_json(self):
-        self.local_settings(launch={"args": "PRIVATE_VALUE", "context": "a" * 64})
-        self.assert_rejected("invalid_config", lambda: load_connection(self.root))
 
     def test_missing_database_does_not_infer_new_clone_or_create_files(self):
         self.path.unlink()
@@ -104,10 +87,11 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
             db.execute("DELETE FROM current_connection")
         self.assert_rejected("connection_state_missing", lambda: load_connection(self.root))
 
-    def test_other_project_id_is_not_accepted(self):
-        self.shared["project_id"] = "project-b"
-        self.write_json(self.config, self.shared)
-        self.assert_rejected("state_mismatch", lambda: load_connection(self.root))
+    def test_unrelated_configuration_cannot_override_private_connection(self):
+        self.write_json(self.root / "project.json", {"project_id": "other", "wiki_path": str(self.old)})
+        before = self.files()
+        self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
+        self.assertEqual(self.files(), before)
 
     def test_same_project_id_in_other_working_copy_is_not_accepted(self):
         other = self.base / "다른 작업 사본"
@@ -163,14 +147,11 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
         with patch.object(Path, "lstat", blocked):
             self.assert_rejected("state_access_failed", lambda: load_connection(self.root))
 
-    def test_internal_wiki_still_requires_known_state_but_does_not_copy_wiki_path(self):
+    def test_internal_wiki_is_read_from_private_database_without_shared_settings(self):
         inside = self.root / "docs"
         inside.mkdir()
-        (inside / "map.json").write_text("{}", encoding="utf8")
-        self.shared["wiki"]["path"] = "docs"
-        self.write_json(self.config, self.shared)
         with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=NULL,revision=revision+1")
+            db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1", (str(inside),))
         before = self.files()
         self.assertEqual(load_connection(self.root).wiki_root, inside)
         self.assertEqual(self.files(), before)

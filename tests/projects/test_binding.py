@@ -61,7 +61,7 @@ class ProjectBindingTests(ConnectionFixture, unittest.TestCase):
         with inspect_database(path) as db:
             self.assertEqual(db.execute("SELECT project_identity FROM current_connection").fetchone(),
                              (directory_identity(self.root),))
-            self.assertEqual(read_settings(db, project_id="project-a", root=self.root).revision, 0)
+            self.assertEqual(read_settings(db, root=self.root).revision, 0)
 
     def test_same_path_replacement_with_copied_database_is_rejected(self):
         old = self.base / "old"

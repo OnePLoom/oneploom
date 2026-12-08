@@ -3,9 +3,9 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "oneploom-launcher"
+name = "oneploom"
 dynamic = ["version"]
-description = "OnepLoom 프로젝트 실행본을 연결하는 Windows 사용자 명령"
+description = "프로젝트별 WIKI와 Codex를 연결하는 Windows 사용자 명령"
 requires-python = ">=3.13"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -15,24 +15,16 @@ Source = "https://github.com/OnePLoom/oneploom"
 Issues = "https://github.com/OnePLoom/oneploom/issues"
 
 [project.scripts]
-oneploom = "oneploom.launcher.cli:main"
+oneploom = "oneploom.cli:main"
 
 [tool.hatch.version]
 path = "oneploom/_version.py"
 
 [tool.hatch.build.targets.wheel]
-# DB, WIKI 처리와 Codex 실행 코드는 프로젝트 실행본에만 둔다.
-only-include = [
-  "oneploom/__init__.py", "oneploom/_version.py", "oneploom/errors.py",
-  "oneploom/launcher/__init__.py", "oneploom/launcher/cli.py",
-  "oneploom/commands/__init__.py", "oneploom/commands/arguments.py",
-  "oneploom/projects/__init__.py", "oneploom/projects/config.py",
-  "oneploom/projects/discovery.py", "oneploom/projects/entry.py",
-  "oneploom/projects/git.py", "oneploom/projects/layout.py", "oneploom/projects/selection.py",
-  "oneploom/platforms/__init__.py", "oneploom/platforms/windows/__init__.py",
-  "oneploom/platforms/windows/paths.py", "oneploom/platforms/windows/constants.py",
-  "oneploom/platforms/windows/process.py",
-]
+packages = ["oneploom"]
+include = ["oneploom/**/*.py", "oneploom/**/*.sql"]
+exclude = ["**/.*", "**/__pycache__/**"]
 
 [tool.hatch.build.targets.sdist]
-only-include = ["pyproject.toml", "oneploom", "LICENSE"]
+include = ["pyproject.toml", "LICENSE", "oneploom/**/*.py", "oneploom/**/*.sql"]
+exclude = ["**/.*", "**/__pycache__/**"]

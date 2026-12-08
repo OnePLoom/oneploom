@@ -5,7 +5,6 @@ import stat
 from ..errors import Problem
 
 
-SHARED_DIRECTORY = "oneploom"
 LOCAL_DIRECTORY = ".oneploom"
 
 
