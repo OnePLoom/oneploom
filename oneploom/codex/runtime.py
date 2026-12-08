@@ -2,11 +2,10 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-import signal
-import subprocess
 
 from ..errors import Problem
 from ..platforms.windows.files import directory_identity
+from ..platforms.windows.process import run_console
 from ..projects.connection import Connection
 from ..projects.loading import load_connection
 from .discovery import CodexInstallation, discover_codex
@@ -73,17 +72,7 @@ def run_launch(launch):
     installation = discover_codex(explicit_path=launch.installation.entry_path)
     if installation != launch.installation or _installation_files(installation) != launch.files:
         raise Problem("codex_changed", "실행 준비 중 Codex 설치가 바뀌었습니다. 현재 설치로 다시 확인해 주세요.", 3)
-    # 자식과 같은 콘솔이 Ctrl+C를 받는다. 부모의 KeyboardInterrupt로 자식을 버리지 않는다.
-    # SIG_IGN과 달리 이 Python 콜백은 새 자식의 콘솔 Ctrl+C 처리를 끄지 않는다.
-    previous = {}
     try:
-        for event in (signal.SIGINT, signal.SIGBREAK):
-            previous[event] = signal.signal(event, lambda *_: None)
-        try:
-            child = subprocess.Popen(launch.command, cwd=launch.root)
-        except OSError as error:
-            raise Problem("codex_start_failed", "선택한 Codex를 실행하지 못했습니다. 설치와 실행 권한을 확인해 주세요.") from error
-        return child.wait()
-    finally:
-        for event, handler in previous.items():
-            signal.signal(event, handler)
+        return run_console(launch.command, launch.root)
+    except OSError as error:
+        raise Problem("codex_start_failed", "선택한 Codex를 실행하지 못했습니다. 설치와 실행 권한을 확인해 주세요.") from error

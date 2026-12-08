@@ -150,7 +150,11 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 
 | 위치 | 책임 |
 | --- | --- |
-| [cli.py](oneploom/cli.py) | 명령 해석과 대상 선택, 명령별 처리 연결 |
+| [cli.py](oneploom/cli.py) | 프로젝트 실행본과 대상 대조, 명령별 처리 연결 |
+| [commands/arguments.py](oneploom/commands/arguments.py), [projects/selection.py](oneploom/projects/selection.py) | 두 진입점이 공유하는 명령 문법과 프로젝트 선택 |
+| [launcher/cli.py](oneploom/launcher/cli.py) | 사용자별 명령에서 프로젝트를 선택해 별도 Python 프로세스로 인계. 운영 DB/Codex 처리는 포함하지 않음 |
+| [projects/entry.py](oneploom/projects/entry.py), [assets/project/cli.py](assets/project/cli.py) | 설치 기준과 진입 파일 대조, 해당 프로젝트의 lib에서 실행 코드 로드 |
+| [platforms/windows/process.py](oneploom/platforms/windows/process.py) | 기존 콘솔/환경/작업 위치와 자식 종료 결과를 보존하는 실행 경계 |
 | [commands/connect.py](oneploom/commands/connect.py) | 대화형/JSON 연결 입력, 계획 표시와 확인 전달 |
 | [projects/connect.py](oneploom/projects/connect.py) | 연결 계획/결정/적용과 최초 인계, 승인된 중단 작업의 재개 조합 |
 | [codex/discovery.py](oneploom/codex/discovery.py), [codex/npm.py](oneploom/codex/npm.py) | 설치된 Codex의 선택과 npm 표준 진입 해석 |
@@ -334,6 +338,23 @@ CI는 검증 목적별로 분리한다. 실행 환경, 필요한 권한, 발동 
 각 검사는 이름, 검증 범위, 실행 조건과 결과 근거를 명시한다. 필수 검사는 제출된 최신 변경에서 실제 성공을 확인한 뒤 보호 규칙에 등록한다. 이름 변경/제거는 해당 보호 규칙도 함께 갱신한다. 조건부 실행으로 생긴 누락이나 일부 실패를 전체 성공으로 바꾸지 않으며, 필수 workflow의 경로 필터 때문에 결과가 영원히 Pending에 머무는 구성도 피한다.
 
 현재 코드의 Windows 검사 연결은 위 절에, WIKI 내부 링크 검사의 적용 상태와 실행 방법은 WIKI 기여 안내에 둔다. 설치/업데이트/복구, 배포물 빌드, 다른 지원 환경과 보안 검사는 실제 기능과 위험이 생길 때 추가한다. 호스팅된 Windows 실행기의 검사는 실제 Windows 11 사용 검증을 대체하지 않는다. 이 기준은 확장 방침이며 개별 검사의 실제 성공이나 필수 등록을 증명하지 않는다.
+
+## 배포 자료의 개발 빌드
+
+명령 연결용 wheel과 프로젝트 실행 ZIP은 같은 [버전](oneploom/_version.py)에서 만든다. 현재 값은 미배포 개발 후보이며 공식 v1.0.0 릴리스가 아니다. [pyproject.toml](pyproject.toml)의 `console_scripts` 등록은 Windows의 `oneploom.exe`를 만들고, wheel에는 명령 해석/발견/인계에 필요한 파일만 명시적으로 포함한다. DB와 Codex 처리 코드는 프로젝트 ZIP의 `lib/oneploom`에 둔다.
+
+Windows의 별도 빌드 환경에서 실행하는 유지보수 명령이다. 일반 사용자에게 수동 설치를 요구하는 절차가 아니며 PATH를 등록하지 않는다.
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install build
+.\.venv\Scripts\python.exe -m build --wheel
+.\.venv\Scripts\python.exe -B tools/build_project.py dist
+```
+
+이미 사용하는 `.venv`가 있으면 재생성하지 않고 빌드용 환경을 따로 준비한다. 빌드 시 Hatchling을 사용하며 제품 실행 의존성에는 추가하지 않는다. [tools/build_project.py](tools/build_project.py)는 상대 경로의 실행 코드/SQL/고지와 파일별 SHA-256을 담은 `install.json`을 생성한다. 동일 출력이 있으면 덮어쓰지 않으므로 다른 출력 디렉토리를 지정한다. 해시는 내용 비교 기준이며 배포자의 서명을 대신하지 않는다. 프로젝트별 `project.json`, 로컬 연결과 DB 생성은 이 빌드가 수행하지 않는다.
+
+[tests/launcher](tests/launcher)는 실제 ZIP을 프로젝트에 배치해 입력 전달, WIKI 연결 준비/적용/재전달, 대상 불일치와 손상을 검사한다. 전체 검사에는 이 테스트가 포함된다. 실제 wheel 설치/명령 복사와 두 프로젝트의 저장 결과는 [Windows 관측](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-08-command-entry.md)에 구분한다. 공식 관리 도구의 등록/복구/제거와 실제 콘솔 중단까지 통과했다는 의미는 아니다.
 
 ## 배포 전 확인
 
