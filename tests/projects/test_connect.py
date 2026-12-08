@@ -154,9 +154,10 @@ class ConnectRequestTests(ConnectRequestFixture, unittest.TestCase):
         self.assert_rejected("setup_recovery_required", lambda: connect.resume_connection(self.root))
         self.assertEqual(self.path.stat().st_size, 0)
 
-    def test_reusing_plan_rechecks_map(self):
+    def test_reusing_plan_rechecks_the_actual_wiki_directory(self):
         connect.prepare_request(self.root, str(self.wiki))
-        self.mapping.write_text('{"changed":true}', encoding="utf8")
+        self.wiki.rename(self.wiki.with_name("original-wiki"))
+        self.wiki.mkdir()
         self.assert_rejected("connection_changed", lambda: connect.prepare_request(self.root, str(self.wiki)))
 
     def test_start_preserves_valid_old_connection_while_new_plan_is_unapproved(self):

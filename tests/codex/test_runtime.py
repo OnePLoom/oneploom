@@ -23,7 +23,7 @@ class RuntimeTests(unittest.TestCase):
         self.root = self.base / "project"; self.root.mkdir()
         self.wiki = self.base / "wiki"; self.wiki.mkdir()
         self.mapping = self.wiki / "map.json"; self.mapping.write_text("{}")
-        self.connection = Connection(self.wiki, self.mapping, None)
+        self.connection = Connection(self.wiki, None)
         self.installation = CodexInstallation(InstallationKind.NATIVE, Path(sys.executable), (sys.executable,))
         self.discovery = patch("oneploom.codex.runtime.discover_codex", return_value=self.installation)
         self.discover = self.discovery.start(); self.addCleanup(self.discovery.stop)

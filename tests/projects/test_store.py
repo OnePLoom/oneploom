@@ -12,7 +12,6 @@ from tests.state.fixtures import empty_handoffs
 
 from oneploom.errors import Problem
 from oneploom.platforms.windows.files import directory_identity
-from oneploom.projects.config import Module
 from oneploom.projects.connection import resolve_connection
 from oneploom.projects.store import read_settings
 from oneploom.state.database import transaction
@@ -30,7 +29,6 @@ class ConnectionStoreTests(unittest.TestCase):
         self.wiki.mkdir()
         (self.wiki / "map.json").write_text('{}\n', encoding="utf-8")
         self.path = self.root / "state.db"
-        self.module = Module(self.root / "oneploom", "project-a", {"path": None, "map": "map.json"}, None)
         self.schema = (Path(__file__).resolve().parents[2] / "oneploom/state/sql/connection.sql").read_text(encoding="utf-8")
         # 연결 조회를 고립해 검사한다. metadata만 fixture이며 현용 연결은 제품 DDL을 사용한다.
         with closing(sqlite3.connect(self.path, autocommit=True)) as db:
@@ -71,39 +69,34 @@ class ConnectionStoreTests(unittest.TestCase):
         before = self.snapshot()
         saved = self.load()
         self.assertEqual(saved.revision, 3)
-        resolved = resolve_connection(self.root, self.module, saved.values)
+        resolved = resolve_connection(self.root, saved.values)
         self.assertEqual(resolved.wiki_root, self.wiki)
-        self.assertEqual(resolved.map_path, self.wiki / "map.json")
         self.assertEqual(resolved.codex_path, Path("C:/Programs/codex.exe"))
         self.assertEqual(before, self.snapshot())
 
-    def test_defaults_do_not_become_explicit_null_choices(self):
+    def test_missing_wiki_value_is_not_a_guessed_internal_connection(self):
         self.seed([self.row(wiki_path=None)])
         saved = self.load()
         self.assertEqual(saved.values, {})
-        self.module.wiki["path"] = "docs"
-        (self.root / "docs").mkdir()
-        (self.root / "docs/map.json").write_text('{}', encoding="utf-8")
-        result = resolve_connection(self.root, self.module, saved.values)
-        self.assertEqual(result.wiki_root, self.root / "docs")
+        with self.assertRaises(Problem) as caught:
+            resolve_connection(self.root, saved.values)
+        self.assertEqual(caught.exception.reason, "wiki_not_connected")
 
-    def test_sql_values_are_not_execution_or_access_permission(self):
+    def test_sql_values_do_not_replace_actual_directory_validation(self):
         self.seed()
         saved = self.load()
-        # 저장 뒤 위치표가 없어졌다면 DB 조회 성공으로 실제 파일 검사를 대신하지 않는다.
-        (self.wiki / "map.json").unlink()
+        self.wiki.rename(self.wiki.with_name("moved"))
         before = self.snapshot()
         with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, saved.values)
-        self.assertEqual(caught.exception.reason, "wiki_map_not_found")
+            resolve_connection(self.root, saved.values)
+        self.assertEqual(caught.exception.reason, "wiki_not_found")
         self.assertEqual(before, self.snapshot())
 
-    def test_internal_and_database_external_choice_conflict(self):
+    def test_database_project_id_is_available_without_a_shared_identifier(self):
         self.seed()
-        self.module.wiki["path"] = "docs"
-        with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, self.load().values)
-        self.assertEqual(caught.exception.reason, "connection_conflict")
+        saved = self.load(project_id=None)
+        self.assertEqual(saved.project_id, "project-a")
+        self.assertEqual(resolve_connection(self.root, saved.values).wiki_root, self.wiki)
 
     def test_wrong_project_does_not_consume_values(self):
         self.seed()
@@ -162,7 +155,7 @@ class ConnectionStoreTests(unittest.TestCase):
 
     def test_invalid_request_does_not_read_connection(self):
         self.seed()
-        for project_id, root in [(None, self.root), ("", self.root), ("a\n", self.root), ("project-a", str(self.root))]:
+        for project_id, root in [("", self.root), ("a\n", self.root), ("project-a", str(self.root))]:
             with self.subTest(project_id=project_id, root=root), self.assertRaises(Problem) as caught:
                 self.load(project_id=project_id, root=root)
             self.assertEqual(caught.exception.reason, "invalid_state_request")

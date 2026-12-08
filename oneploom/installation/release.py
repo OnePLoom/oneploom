@@ -29,17 +29,16 @@ def load_release(root):
     try:
         observed, body = read_observed_file(root / "release.json")
         value = parse_json(body.decode("utf-8"))
-        if (not isinstance(value, dict) or set(value) != {"format", "version", "wheel", "project", "files"}
+        if (not isinstance(value, dict) or set(value) != {"format", "version", "wheel", "files"}
                 or type(value["format"]) is not int or value["format"] != 1 or value["version"] != __version__
-                or not isinstance(value["wheel"], str) or not isinstance(value["project"], str)
+                or not isinstance(value["wheel"], str)
                 or not isinstance(value["files"], dict)):
             raise ValueError("release format")
-        required = {"oneploom.py", "LICENSE", "lib/oneploom/_version.py", value["wheel"], value["project"]}
+        required = {"oneploom.py", "LICENSE", "lib/oneploom/_version.py", value["wheel"]}
         if not required <= set(value["files"]):
             raise ValueError("missing release entry")
-        if (not value["wheel"].endswith(".whl") or not value["project"].endswith(".zip")
-                or len(windows_path(value["wheel"], relative=True).parts) != 1
-                or len(windows_path(value["project"], relative=True).parts) != 1):
+        if (not value["wheel"].endswith(".whl")
+                or len(windows_path(value["wheel"], relative=True).parts) != 1):
             raise ValueError("asset name")
         for name, digest in value["files"].items():
             relative = windows_path(name, relative=True)

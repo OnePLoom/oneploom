@@ -1,6 +1,7 @@
 """지원 Python의 최종 위치에 로컬 wheel을 설치하고 실행 및 표준 설치 목록을 확인한다."""
 
 import base64
+import configparser
 import csv
 from email.parser import BytesParser
 import io
@@ -37,12 +38,16 @@ def inspect_wheel(path: Path, *, sha256: str, version: str):
             if len(metadata) != 1:
                 raise ValueError("metadata count")
             info = BytesParser().parsebytes(archive.read(metadata[0]))
-            if (info["Name"] != "oneploom-launcher" or info["Version"] != version
+            if (info["Name"] != "oneploom" or info["Version"] != version
                     or info.get_all("Requires-Dist")):
                 raise ValueError("package identity or dependencies")
-            if "oneploom/launcher/cli.py" not in names:
+            if "oneploom/cli.py" not in names:
                 raise ValueError("missing entry")
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
+            entry = configparser.ConfigParser(interpolation=None)
+            entry.read_string(archive.read(metadata[0].removesuffix("METADATA") + "entry_points.txt").decode("utf-8"))
+            if entry.sections() != ["console_scripts"] or dict(entry["console_scripts"]) != {"oneploom": "oneploom.cli:main"}:
+                raise ValueError("unexpected command entry")
+    except (OSError, ValueError, KeyError, configparser.Error, zipfile.BadZipFile) as error:
         raise Problem("invalid_release", "명령 패키지의 형식이나 버전을 확인하지 못했습니다. 공식 배포 자료를 다시 확인해 주세요.", 3) from error
     if observe_file(path) != observation:
         raise Problem("release_changed", "검사 도중 배포 파일이 바뀌었습니다. 설치를 시작하지 않습니다.", 3)
@@ -80,13 +85,13 @@ def inspect_environment(path: Path, *, version: str, prepare_cache=False):
     with protected_directory(path):
         site = path / "Lib" / "site-packages"
         with protected_directory(site):
-            metadata = list(site.glob("oneploom_launcher-*.dist-info"))
+            metadata = list(site.glob("oneploom-*.dist-info"))
             if len(metadata) != 1:
                 raise Problem("environment_damaged", "실행 환경의 명령 패키지를 확인하지 못했습니다. 공식 설치기의 command repair로 복구해 주세요.", 3)
             info = metadata[0]
             with protected_directory(info), protected_file(info / "METADATA") as stream:
                 fields = BytesParser().parsebytes(stream.read())
-            if fields["Name"] != "oneploom-launcher" or fields["Version"] != version:
+            if fields["Name"] != "oneploom" or fields["Version"] != version:
                 raise Problem("environment_version_changed", "설치된 명령의 버전이 확인할 배포와 다릅니다. 자동으로 바꾸지 않습니다.", 3)
             with protected_file(info / "RECORD") as stream:
                 rows = list(csv.reader(io.StringIO(stream.read().decode("utf-8"))))

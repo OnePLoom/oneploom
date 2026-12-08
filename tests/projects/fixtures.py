@@ -26,12 +26,6 @@ class ConnectionFixture:
         self.root = self.base / "프로젝트"
         self.root.mkdir()
         subprocess.run(["git", "init", "--quiet", str(self.root)], check=True, capture_output=True)
-        self.module = self.root / "oneploom"
-        self.module.mkdir()
-        self.config = self.module / "project.json"
-        self.shared = {"project_id": "project-a", "wiki": {"path": None, "map": "map.json"}}
-        self.write_json(self.config, self.shared)
-        (self.module / "cli.py").write_text("# 실행하지 않는 합성 설치 진입점\n", encoding="utf8")
         state = self.root / ".oneploom/state"
         state.mkdir(parents=True)
         self.path = state / "state.db"

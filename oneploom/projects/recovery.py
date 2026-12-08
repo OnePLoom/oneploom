@@ -5,12 +5,12 @@ from pathlib import Path
 from ..errors import Problem
 from ..plans.models import PlanReview
 from ..plans.review import read_review
-from ..platforms.windows.files import protected_directory
+from ..platforms.windows.files import directory_identity, protected_directory
 from ..platforms.windows.ownership import directory_ownership
 from ..state.database import inspect_database
 from ..state.setup import find_setup_records
-from .connection import read_map_state, resolve_connection
-from .discovery import find_module, resolve_project
+from .connection import resolve_connection
+from .discovery import resolve_project
 from .loading import find_state_database
 from .store import parse_connection_change, read_settings
 
@@ -27,7 +27,6 @@ def load_setup_review(root: Path) -> tuple[Path, PlanReview]:
         raise Problem("project_mismatch", "확인한 프로젝트 루트에서 최초 기록을 조회해 주세요.", 3)
     # 비정상 종료 관측은 새 생성의 허가가 아니다. 이 경로에서는 읽기 조사만 한다.
     with directory_ownership(root), protected_directory(root):
-        module = find_module(root)
         if find_state_database(root) is not None:
             raise Problem("setup_recovery_required", "프로젝트 DB가 이미 있습니다. 기존 DB와 최초 기록의 인계 관계를 먼저 확인해 주세요.", 3)
         records = find_setup_records(root)
@@ -45,7 +44,7 @@ def load_setup_review(root: Path) -> tuple[Path, PlanReview]:
                 if (db.execute("PRAGMA integrity_check(1)").fetchall() != [("ok",)]
                         or db.execute("PRAGMA foreign_key_check").fetchone() is not None):
                     raise Problem("invalid_setup_state", "최초 DB의 무결성 또는 참조 관계가 맞지 않습니다. 원본을 보존하고 복구 상태를 확인해 주세요.", 3)
-                saved = read_settings(db, project_id=module.project_id, root=root)
+                saved = read_settings(db, root=root)
                 tasks = db.execute("SELECT id,current_choice_id FROM tasks ORDER BY id").fetchmany(2)
                 if tasks != [(record.name, None)]:
                     raise Problem("setup_task_mismatch", "최초 폴더와 단일 작업의 연결을 확인하지 못했습니다. 다른 작업을 대신 선택하지 않습니다.", 3)
@@ -55,15 +54,14 @@ def load_setup_review(root: Path) -> tuple[Path, PlanReview]:
                     raise Problem("setup_recovery_required", "이미 실행하거나 인계를 시작한 기록입니다. 첫 계획으로 되돌리지 않고 실제 진행을 확인해야 합니다.", 3)
                 review = read_review(db, [record.name], operation="wiki.connect")
                 plan, before, after, revision, _, _ = parse_connection_change(review.scope_json)
-                expected = {"project_id": module.project_id, "project_root": str(root),
-                            "module_path": module.path.relative_to(root).as_posix()}
+                expected = {"project_id": saved.project_id, "project_root": str(root)}
                 if plan["target"] != expected:
-                    raise Problem("project_mismatch", "저장된 첫 계획의 프로젝트 또는 설치 위치가 현재 대상과 다릅니다.", 3)
+                    raise Problem("project_mismatch", "저장된 첫 계획의 프로젝트가 현재 대상과 다릅니다.", 3)
                 context = plan["change"]["context"]
-                if before != saved.values or revision != saved.revision or context["wiki"] != module.wiki:
-                    raise Problem("connection_changed", "계획 준비 뒤 연결 또는 설치 설정이 달라졌습니다. 같은 계획으로 처리하지 않습니다.", 3)
-                connection = resolve_connection(root, module, after)
+                if before != saved.values or revision != saved.revision:
+                    raise Problem("connection_changed", "계획 준비 뒤 연결 기준이 달라졌습니다. 같은 계획으로 처리하지 않습니다.", 3)
+                connection = resolve_connection(root, after)
                 if (str(connection.wiki_root) != after["wiki_path"]
-                        or read_map_state(connection.map_path) != context["map"]):
-                    raise Problem("connection_changed", "계획의 WIKI 또는 위치표가 달라졌습니다. 현재 조건을 다시 확인해 주세요.", 3)
+                        or directory_identity(connection.wiki_root) != context["wiki_identity"]):
+                    raise Problem("connection_changed", "계획의 WIKI 폴더가 달라졌습니다. 현재 조건을 다시 확인해 주세요.", 3)
     return path, review

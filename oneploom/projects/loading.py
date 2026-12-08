@@ -1,4 +1,4 @@
-"""설치본을 발견한 뒤 현재 프로젝트 DB의 운영 연결을 읽는다."""
+"""작업 사본을 확인한 뒤 현재 프로젝트 DB의 운영 연결을 읽는다."""
 
 from pathlib import Path
 import stat
@@ -6,23 +6,22 @@ import stat
 from ..errors import Problem
 from ..state.database import inspect_database
 from .connection import resolve_connection
-from .discovery import find_module, resolve_project
+from .discovery import resolve_project
 from .store import read_settings
 from .layout import LOCAL_DIRECTORY, check_state_layout
 
 
-def load_connection(root: Path, *, entry_path=None):
+def load_connection(root: Path):
     """DB 조회와 실제 WIKI 확인을 조합한다. 생성/이전/승인/재개나 실행은 하지 않는다."""
     if not isinstance(root, Path) or resolve_project(str(root), root) != root:
         raise Problem("project_mismatch", "연결 조회에는 확인한 프로젝트 루트가 필요합니다.")
-    module = find_module(root, entry_path=entry_path)
     path = find_state_database(root)
     if path is None:
         raise Problem("connection_setup_required", "이 작업 사본의 상태 DB가 없습니다. 새 작업 사본이면 connect로 첫 연결을 준비하세요. 기존 기록이 유실됐다면 남은 파일을 보존하고 백업과 복구 가능 여부부터 확인하세요. 빈 DB를 자동 생성하지 않습니다.", 3)
 
     with inspect_database(path) as db:
-        saved = read_settings(db, project_id=module.project_id, root=root)
-    return resolve_connection(root, module, saved.values)
+        saved = read_settings(db, root=root)
+    return resolve_connection(root, saved.values)
 
 
 def find_state_database(root):

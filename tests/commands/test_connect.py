@@ -255,15 +255,13 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
         attempted.assert_called_once()
 
-    def test_missing_map_error_does_not_suggest_an_empty_replacement(self):
+    def test_connection_does_not_fake_a_map_for_an_existing_wiki(self):
         self.mapping.unlink()
-        before = self.files()
         code, result = self.request(["--prepare"], {"wiki_root": str(self.wiki)})
-        self.assertEqual(code, 3)
-        self.assertEqual(result["reason"], "wiki_map_not_found")
-        self.assertIn("wiki.map", result["message"])
-        self.assertIn("원래 위치표를 복원", result["message"])
-        self.assertEqual(self.files(), before)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["wiki_root"], str(self.wiki))
+        self.assertFalse(self.mapping.exists())
+        self.assertNotIn("전체 설치 완료", result["message"])
 
     def test_lost_confirmation_can_cancel_missing_target_then_choose_another_wiki(self):
         code, _, _ = self.invoke(terminal=str(self.wiki) + "\n")
@@ -385,8 +383,8 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
 
     def test_pending_cancel_does_not_touch_a_different_project_identity(self):
         connect.prepare_request(self.root, str(self.wiki))
-        self.shared["project_id"] = "other-project"
-        self.write_json(self.config, self.shared)
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET project_identity=?", ("0" * 64,))
         before = self.files()
         code, result = self.request(["--cancel"])
         self.assertEqual(code, 3)

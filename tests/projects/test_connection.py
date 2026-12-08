@@ -1,4 +1,4 @@
-"""실제 Windows WIKI 경계와 파일 보존 검사."""
+"""개인 연결 값에서 실제 내부/외부 WIKI를 해석하고 원문을 보존한다."""
 
 import contextlib
 import hashlib
@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
-from oneploom.projects.config import Module
 from oneploom.projects.connection import resolve_connection
 
 
@@ -24,11 +23,9 @@ class ConnectionTests(unittest.TestCase):
         self.root.mkdir()
         self.wiki = self.root / "문서 WIKI"
         self.wiki.mkdir()
-        (self.wiki / "구성").mkdir()
-        self.mapping = self.wiki / "구성/위치표.json"
-        self.mapping.write_text('{"documents": []}\n', encoding="utf-8")
-        self.settings = {}
-        self.module = Module(self.root / "oneploom", "test", {"path": "문서 WIKI", "map": "구성/위치표.json"}, None)
+        self.note = self.wiki / "원문.md"
+        self.note.write_text("사용자 문서\n", encoding="utf-8")
+        self.settings = {"wiki_path": str(self.wiki)}
 
     def snapshot(self):
         return {str(p.relative_to(self.base)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -38,127 +35,101 @@ class ConnectionTests(unittest.TestCase):
         result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_internal_wiki_uses_project_base_without_local_file(self):
+    def test_internal_wiki_uses_saved_path_without_project_configuration(self):
         before = self.snapshot()
         with contextlib.chdir(self.base):
-            result = resolve_connection(self.root, self.module, self.settings)
+            result = resolve_connection(self.root, self.settings)
         self.assertEqual(result.wiki_root, self.wiki)
-        self.assertEqual(result.map_path, self.mapping)
         self.assertIsNone(result.codex_path)
         self.assertFalse((self.root / ".oneploom").exists())
         self.assertEqual(before, self.snapshot())
 
-    def test_external_wiki_uses_registered_folder_and_wiki_relative_map(self):
+    def test_external_wiki_uses_the_same_settings_contract(self):
         external = self.base / "외부 문서 ' B"
         self.wiki.rename(external)
-        self.module.wiki["path"] = None
-        self.settings = {"wiki_path": str(external)}
         before = self.snapshot()
-        result = resolve_connection(self.root, self.module, self.settings)
+        result = resolve_connection(self.root, {"wiki_path": str(external)})
         self.assertEqual(result.wiki_root, external)
-        self.assertEqual(result.map_path, external / "구성/위치표.json")
         self.assertEqual(before, self.snapshot())
 
-    def test_internal_and_external_settings_are_not_silently_prioritized(self):
-        self.settings = {"wiki_path": str(self.wiki)}
+    def test_missing_registration_does_not_guess_a_folder(self):
         with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, self.settings)
-        self.assertEqual(caught.exception.reason, "connection_conflict")
-        self.assertEqual(caught.exception.code, 3)
-        self.assertEqual(self.settings, {"wiki_path": str(self.wiki)})
-
-    def test_external_wiki_missing_registration_is_not_internal_fallback(self):
-        self.module.wiki["path"] = None
-        with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, self.settings)
+            resolve_connection(self.root, {})
         self.assertEqual(caught.exception.reason, "wiki_not_connected")
         self.assertEqual(caught.exception.code, 3)
 
-    def test_external_path_rejects_relative_uri_and_invalid_values(self):
-        self.module.wiki["path"] = None
+    def test_saved_path_rejects_relative_uri_and_invalid_values(self):
         for value in [None, "", "docs", "C:docs", "\\docs", "https://SECRET_VALUE", "\\\\host\\share"]:
-            self.settings = {"wiki_path": value}
             with self.subTest(value=value), self.assertRaises(Problem) as caught:
-                resolve_connection(self.root, self.module, self.settings)
+                resolve_connection(self.root, {"wiki_path": value})
             self.assertEqual(caught.exception.reason, "invalid_config")
             self.assertNotIn("SECRET_VALUE", str(caught.exception))
 
     def test_missing_wiki_is_not_created(self):
-        self.module.wiki["path"] = "missing"
         before = self.snapshot()
         with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, self.settings)
+            resolve_connection(self.root, {"wiki_path": str(self.root / "missing")})
         self.assertEqual(caught.exception.reason, "wiki_not_found")
-        self.assertFalse((self.root / "missing").exists())
         self.assertEqual(before, self.snapshot())
 
-    def test_file_is_not_wiki_directory(self):
-        self.module.wiki["path"] = "문서 WIKI/구성/위치표.json"
-        with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, self.settings)
-        self.assertEqual(caught.exception.reason, "invalid_wiki")
-
-    def test_internal_junction_cannot_escape_project_or_select_root(self):
-        for name, target in [("outside", self.base), ("root-link", self.root)]:
-            self.junction(self.root / name, target)
-            self.module.wiki["path"] = name
+    def test_file_project_root_and_private_state_are_not_wiki(self):
+        private = self.root / ".oneploom/state"
+        private.mkdir(parents=True)
+        for target in (self.note, self.root, private, private.parent):
             with self.subTest(target=target), self.assertRaises(Problem) as caught:
-                resolve_connection(self.root, self.module, self.settings)
-            self.assertEqual(caught.exception.reason, "wiki_outside_project")
+                resolve_connection(self.root, {"wiki_path": str(target)})
+            self.assertEqual(caught.exception.reason, "invalid_wiki")
 
-    def test_internal_junction_within_project_returns_real_location(self):
-        self.junction(self.root / "alias", self.wiki)
-        self.module.wiki["path"] = "alias"
-        result = resolve_connection(self.root, self.module, self.settings)
-        self.assertEqual(result.wiki_root, self.wiki)
-        self.assertEqual(result.map_path, self.mapping)
+    def test_junction_uses_actual_location_for_internal_and_external_wiki(self):
+        external = self.base / "external"
+        external.mkdir()
+        for name, target in [("inside", self.wiki), ("outside", external)]:
+            link = self.root / name
+            self.junction(link, target)
+            with self.subTest(target=target):
+                connected = resolve_connection(self.root, {"wiki_path": str(link)})
+                self.assertEqual(connected.wiki_root, target)
 
-    def test_missing_map_is_not_replaced_by_another_file(self):
-        self.module.wiki["map"] = "missing.json"
-        with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, self.settings)
-        self.assertEqual(caught.exception.reason, "wiki_map_not_found")
-        self.assertTrue(self.mapping.is_file())
-        self.assertFalse((self.wiki / "missing.json").exists())
+    def test_junction_does_not_bypass_project_root_or_private_state_rejection(self):
+        private = self.root / ".oneploom"
+        private.mkdir()
+        for name, target in [("root-link", self.root), ("state-link", private)]:
+            link = self.root / name
+            self.junction(link, target)
+            with self.subTest(target=target), self.assertRaises(Problem) as caught:
+                resolve_connection(self.root, {"wiki_path": str(link)})
+            self.assertEqual(caught.exception.reason, "invalid_wiki")
 
-    def test_directory_is_not_map_file(self):
-        self.module.wiki["map"] = "구성"
-        with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, self.settings)
-        self.assertEqual(caught.exception.reason, "invalid_wiki_map")
+    def test_connection_does_not_require_or_generate_a_document_map(self):
+        before = self.snapshot()
+        self.assertEqual(resolve_connection(self.root, self.settings).wiki_root, self.wiki)
+        self.assertFalse((self.wiki / "map.json").exists())
+        self.assertEqual(self.snapshot(), before)
 
-    def test_map_junction_cannot_escape_wiki(self):
-        (self.base / "outside.json").write_text("unchanged", encoding="utf-8")
-        self.junction(self.wiki / "outside", self.base)
-        self.module.wiki["map"] = "outside/outside.json"
-        with self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, self.settings)
-        self.assertEqual(caught.exception.reason, "map_outside_wiki")
-        self.assertEqual((self.base / "outside.json").read_text(), "unchanged")
+    def test_existing_document_map_is_neither_executed_nor_modified(self):
+        mapping = self.wiki / "map.json"
+        mapping.write_bytes(b"not a connection configuration")
+        before = self.snapshot()
+        with patch.object(Path, "open", side_effect=AssertionError("document read")):
+            self.assertEqual(resolve_connection(self.root, self.settings).wiki_root, self.wiki)
+        self.assertEqual(self.snapshot(), before)
 
     def test_network_or_unknown_drive_is_unsupported(self):
         for kind in (0, 1, 4):
             with self.subTest(kind=kind), patch("oneploom.platforms.windows.paths.ctypes.WinDLL") as native:
                 native.return_value.GetDriveTypeW.return_value = kind
                 with self.assertRaises(Problem) as caught:
-                    resolve_connection(self.root, self.module, self.settings)
+                    resolve_connection(self.root, self.settings)
                 self.assertEqual(caught.exception.reason, "unsupported_wiki_location")
                 self.assertEqual(caught.exception.code, 5)
 
     def test_access_error_is_not_missing_folder(self):
         with patch.object(Path, "resolve", side_effect=PermissionError), self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, self.settings)
+            resolve_connection(self.root, self.settings)
         self.assertEqual(caught.exception.reason, "wiki_access_failed")
 
-    def test_map_read_error_preserves_source(self):
+    def test_interrupt_during_resolution_is_not_reported_as_success(self):
         before = self.snapshot()
-        with patch.object(Path, "open", side_effect=PermissionError), self.assertRaises(Problem) as caught:
-            resolve_connection(self.root, self.module, self.settings)
-        self.assertEqual(caught.exception.reason, "wiki_map_access_failed")
-        self.assertEqual(before, self.snapshot())
-
-    def test_interrupt_during_read_is_not_reported_as_success(self):
-        before = self.snapshot()
-        with patch.object(Path, "open", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            resolve_connection(self.root, self.module, self.settings)
+        with patch.object(Path, "resolve", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            resolve_connection(self.root, self.settings)
         self.assertEqual(before, self.snapshot())
