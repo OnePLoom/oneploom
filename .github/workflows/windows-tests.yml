@@ -17,8 +17,8 @@ jobs:
     runs-on: windows-2025
     permissions:
       contents: read
-    # Initial hang limit; review against hosted setup and test durations.
-    timeout-minutes: 15
+    # Allow headroom above the observed 14-minute hosted run.
+    timeout-minutes: 25
     steps:
       - name: Check out the tested revision
         uses: actions/checkout@v7
