@@ -19,6 +19,19 @@ https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ne-minwinbase-fil
 
 import ctypes
 
+# Knownfolders.h / Shlobj_core.h. 조회 때 폴더를 생성하지 않는다.
+# https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid
+# https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/ne-shlobj_core-known_folder_flag
+FOLDERID_LocalAppData = "f1b32785-6fba-4fcf-9d55-7b8e7f157091"
+FOLDERID_UserProgramFiles = "5cd7aee2-2219-4a67-b85d-6c9ce15660cb"
+KF_FLAG_DONT_VERIFY = 0x00004000
+
+# 환경변수 변경 통지. 레지스트리 쓰기 권한과는 별개다.
+# https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settingchange
+HWND_BROADCAST = 0xFFFF
+WM_SETTINGCHANGE = 0x001A
+SMTO_ABORTIFHUNG = 0x0002
+
 
 # 접근 권한, 공유 모드와 Win32 열기 옵션.
 FILE_TRAVERSE = 0x00000020
@@ -119,3 +132,7 @@ MAX_STREAM_NAME = MAX_PATH + 36
 LABEL_SECURITY_INFORMATION = 0x00000010
 ATTRIBUTE_SECURITY_INFORMATION = 0x00000020
 SCOPE_SECURITY_INFORMATION = 0x00000040
+
+# FILE_INFO_BY_HANDLE_CLASS: DELETE 권한으로 연 객체의 삭제를 핸들 종료 시 적용.
+# https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle
+FileDispositionInfo = 4

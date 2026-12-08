@@ -37,6 +37,7 @@ class ChangeAction(StrEnum):
 class ChangeTarget(StrEnum):
     FILE = "file"
     CONNECTION = "connection"
+    REGISTRATION = "registration"
 
 
 @unique

@@ -150,14 +150,16 @@ def close_handle(api, handle):
         raise Problem("file_close_failed", "파일 보호 핸들을 반환하지 못했습니다. 실제 파일 상태를 확인해 주세요.")
 
 
-def open_existing(api, path, *, directory, rename=False, share=None, read_security=False):
+def open_existing(api, path, *, directory, rename=False, share=None, read_security=False, write=False):
     """재분석 지점을 따라가지 않고 기존 대상만 연다. 부모의 삭제 공유는 허용하지 않는다."""
     # 접근 0이나 READ_ATTRIBUTES만으로는 빈 폴더의 이름 변경이 막히지 않았다.
     access = win32.FILE_TRAVERSE if directory else win32.GENERIC_READ
     if read_security:
         access |= win32.READ_CONTROL
-    if rename and not directory:
+    if rename:
         access |= win32.DELETE  # 이름 변경 권한. 본문 쓰기 권한은 추가하지 않는다.
+    if write:
+        access |= win32.GENERIC_WRITE
     # 자식 이름 변경에도 부모의 쓰기 공유가 필요하다. 부모 자체의 이름 변경은 DELETE 공유로 제한한다.
     if share is None:
         share = (win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE) if directory else 0
@@ -503,6 +505,53 @@ def _database_reservation(api, handle, path, *, expected_identity=None):
                 raise Problem("database_reservation_changed", "DB 대상의 식별이 준비 이후 달라졌습니다. 인계를 완료하지 않습니다.", 3)
         finally:
             reserved._stream = None
+
+
+def _mark_deleted(api, handle):
+    disposition = wintypes.BOOLEAN(True)
+    api.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    api.SetFileInformationByHandle.restype = wintypes.BOOL
+    if not api.SetFileInformationByHandle(handle, win32.FileDispositionInfo,
+                                         ctypes.byref(disposition), ctypes.sizeof(disposition)):
+        raise Problem("file_remove_failed", "사용 중이거나 보호된 자료를 제거하지 못했습니다. 사용 중인 창을 닫은 뒤 다시 확인해 주세요.", 3)
+
+
+@contextmanager
+def prepared_file_removal(path: Path, *, expected: FileObservation):
+    """삭제 전에 쓰기/삭제 접근을 확보하고 같은 핸들의 삭제 함수를 제공한다.
+
+    본문은 쓰지 않는다. 쓰기 접근으로 실행 중인 이미지와 충돌을 확인하고,
+    전체 파일의 준비가 끝날 때까지 핸들을 유지해 새 접근도 막는다.
+    """
+    import msvcrt
+    from .metadata import check_data_streams
+
+    check_file_path(path)
+    api = file_api()
+    with protected_parents(api, path):
+        handle = open_existing(api, path, directory=False, rename=True, write=True)
+        with checked_stream(api, handle, path) as stream:
+            if _observe_stream(stream, path)[0] != expected:
+                raise Problem("file_changed", "제거 대상이 기록 이후 변경됐습니다. 현재 파일을 보존합니다.", 3)
+            check_data_streams(path)
+            yield lambda: _mark_deleted(api, msvcrt.get_osfhandle(stream.fileno()))
+
+
+def remove_empty_directory(path: Path, *, expected_identity: str):
+    """현재 식별이 같은 빈 폴더만 삭제한다. 새 자식이 생기면 OS가 삭제를 거부한다."""
+    from .metadata import check_data_streams
+
+    api = file_api()
+    with protected_parents(api, path):
+        handle = open_existing(api, path, directory=True, rename=True)
+        try:
+            check_handle(api, handle, path, directory=True)
+            if _observed_identity(api, handle) != expected_identity:
+                raise Problem("file_changed", "제거할 폴더가 교체됐습니다. 현재 폴더를 보존합니다.", 3)
+            check_data_streams(path)
+            _mark_deleted(api, handle)
+        finally:
+            close_handle(api, handle)
 
 
 def file_state(stream) -> FileState:

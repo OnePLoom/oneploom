@@ -23,7 +23,9 @@ class Acl(ctypes.Structure):
                 ("size", wintypes.WORD), ("ace_count", wintypes.WORD), ("reserved2", wintypes.WORD)]
 
 
-def _check_streams(api, path):
+def check_data_streams(path, *, api=None):
+    """기본 본문 외 데이터를 생략해 복사하거나 삭제하지 않도록 검사한다."""
+    api = api or file_api()
     api.FindFirstStreamW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(FindStreamData), wintypes.DWORD]
     api.FindFirstStreamW.restype = wintypes.HANDLE
     api.FindNextStreamW.argtypes = [wintypes.HANDLE, ctypes.POINTER(FindStreamData)]
@@ -89,7 +91,7 @@ def check_transfer_metadata(path: Path, *, directory=False):
             if info.attributes & ~ordinary:
                 raise Problem("unsupported_state_metadata", "별도 저장 속성이 있는 내부 자료는 자동 인계하지 않습니다. 원본을 보존합니다.", 5)
             _check_access_conditions(security, kernel, handle)
-            _check_streams(kernel, path)
+            check_data_streams(path, api=kernel)
             check_handle(kernel, handle, path, directory=directory)
         finally:
             close_handle(kernel, handle)

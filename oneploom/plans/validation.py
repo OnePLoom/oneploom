@@ -110,10 +110,10 @@ def validate_plan(plan_id, verification, units):
                 raise Problem("invalid_plan_request", "변경 식별자, 단위 안의 순서와 후보 참조를 확인해 주세요.", 2) from error
             change_ids.add(change.id)
             positions.add(change.position)
-            if change.target == ChangeTarget.CONNECTION and (
+            if change.target in (ChangeTarget.CONNECTION, ChangeTarget.REGISTRATION) and (
                     change.action != ChangeAction.MODIFY or change.candidate_id is not None
-                    or any(c.target == ChangeTarget.CONNECTION for c in changes)):
-                raise Problem("invalid_plan_request", "한 단위의 연결 변경은 후보 파일 없이 한 번의 값 수정으로 묶어야 합니다.", 2)
+                    or any(c.target == change.target for c in changes)):
+                raise Problem("invalid_plan_request", "한 단위의 연결/명령 등록 변경은 후보 파일 없이 한 번의 논리 변경으로 묶어야 합니다.", 2)
             changes.append(change)
         normalized_refs = []
         for requirement, refs in ((unit.apply_verification, unit.apply_checks),
