@@ -103,7 +103,7 @@ class FilePlacementTests(unittest.TestCase):
         self.assertEqual(files.observe_file(self.source), self.expected)
 
     def test_verified_context_reports_read_error_without_entering_body(self):
-        with patch.object(files, "_observe_stream", side_effect=OSError("injected read")):
+        with patch.object(files, "observe_stream", side_effect=OSError("injected read")):
             with self.assertRaises(Problem) as caught:
                 with files.verified_file(self.source, expected=self.expected):
                     self.fail("failed observation must not enter")
@@ -111,7 +111,7 @@ class FilePlacementTests(unittest.TestCase):
         self.assertEqual(files.observe_file(self.source), self.expected)
 
     def test_verified_context_checks_after_body_and_keeps_original(self):
-        observe = files._observe_stream
+        observe = files.observe_stream
         calls = 0
 
         def fail_after(*args):
@@ -122,7 +122,7 @@ class FilePlacementTests(unittest.TestCase):
             return observe(*args)
 
         entered = False
-        with patch.object(files, "_observe_stream", side_effect=fail_after):
+        with patch.object(files, "observe_stream", side_effect=fail_after):
             with self.assertRaises(Problem) as caught:
                 with files.verified_file(self.source, expected=self.expected):
                     entered = True

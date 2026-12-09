@@ -263,22 +263,24 @@ def checked_stream(api, handle, path, *, writable=False):
 
 
 @contextmanager
-def protected_file(path: Path, *, rename=False, read_shared=False):
+def protected_file(path: Path, *, rename=False, read_shared=False, write=False):
     """기존 파일을 보호하며 읽는다. rename=True일 때만 같은 핸들의 이름 변경을 허용한다.
 
     read_shared=True이면 다른 읽기 핸들을 허용하되 쓰기/삭제 공유는 허용하지 않는다.
-    본문 쓰기 권한은 어느 경우에도 없다. 보호 중에도 하드 링크 등 메타데이터는
+    write=True는 기존 객체의 본문 쓰기를 명시하며 읽기 공유와 함께 쓰지 않는다.
+    백업/계획/복구는 호출자가 준비한다. 보호 중에도 하드 링크 등 메타데이터는
     바뀔 수 있으므로 승인, 실행 소유와 반영 기록은 호출자가 확인해야 한다.
     본문에서 AI/사용자 응답을 기다리거나 DB/사본을 자동 생성하지 않는다.
     """
     check_file_path(path)
-    if type(rename) is not bool or type(read_shared) is not bool:
+    if (type(rename) is not bool or type(read_shared) is not bool or type(write) is not bool
+            or write and read_shared):
         raise Problem("invalid_file_request", "파일 이름 변경 또는 읽기 공유의 허용 여부가 올바르지 않습니다.", 2)
     api = file_api()
     with protected_parents(api, path):
-        handle = open_existing(api, path, directory=False, rename=rename,
+        handle = open_existing(api, path, directory=False, rename=rename, write=write,
                                share=win32.FILE_SHARE_READ if read_shared else 0)
-        with checked_stream(api, handle, path) as stream:
+        with checked_stream(api, handle, path, writable=write) as stream:
             yield stream
 
 
@@ -531,7 +533,7 @@ def prepared_file_removal(path: Path, *, expected: FileObservation):
     with protected_parents(api, path):
         handle = open_existing(api, path, directory=False, rename=True, write=True)
         with checked_stream(api, handle, path) as stream:
-            if _observe_stream(stream, path)[0] != expected:
+            if observe_stream(stream, path)[0] != expected:
                 raise Problem("file_changed", "제거 대상이 기록 이후 변경됐습니다. 현재 파일을 보존합니다.", 3)
             check_data_streams(path)
             yield lambda: _mark_deleted(api, msvcrt.get_osfhandle(stream.fileno()))
@@ -579,13 +581,13 @@ def read_observed_file(path: Path) -> tuple[FileObservation, bytes]:
 def _observe_file(path, *, read_content):
     try:
         with protected_file(path) as stream:
-            observation, body = _observe_stream(stream, path, read_content=read_content)
+            observation, body = observe_stream(stream, path, read_content=read_content)
         return observation, body
     except OSError as error:
         raise Problem("file_read_failed", "파일 본문을 끝까지 읽지 못했습니다. 기존 자료와 기록을 보존해 주세요.", 3) from error
 
 
-def _observe_stream(stream, path, *, read_content=False):
+def observe_stream(stream, path, *, read_content=False):
     """같은 보호 핸들의 식별과 본문을 대조한다. 핸들의 수명은 호출자가 유지한다."""
     import msvcrt
 
@@ -630,12 +632,12 @@ def copy_verified_file(source: Path, destination: Path, *, expected: FileObserva
     check_file_path(destination)
     try:
         with protected_file(source) as original:
-            before, _ = _observe_stream(original, source)
+            before, _ = observe_stream(original, source)
             if before != expected:
                 raise Problem("file_changed", "복사 원본이 확인한 내용이나 파일과 다릅니다. 새 후보를 만들지 않습니다.", 3)
             with candidate_file(destination) as candidate:
                 if on_created is not None:
-                    created, _ = _observe_stream(candidate, destination)
+                    created, _ = observe_stream(candidate, destination)
                     on_created(created)
                 original.seek(0)
                 for block in iter(lambda: original.read(READ_BUFFER_SIZE), b""):
@@ -643,8 +645,8 @@ def copy_verified_file(source: Path, destination: Path, *, expected: FileObserva
                         raise Problem("file_copy_failed", "사본에 본문 전체를 쓰지 못했습니다. 원본과 후보를 보존해 주세요.", 3)
                 candidate.flush()
                 os.fsync(candidate.fileno())
-                after, _ = _observe_stream(original, source)
-                copied, _ = _observe_stream(candidate, destination)
+                after, _ = observe_stream(original, source)
+                copied, _ = observe_stream(candidate, destination)
                 if after != before or (copied.sha256, copied.size) != (expected.sha256, expected.size):
                     raise Problem("file_changed", "원본 또는 사본의 내용이 복사 기준과 다릅니다. 후보를 사용하지 않습니다.", 3)
             # 닫기 실패나 닫힌 뒤 교체된 파일을 저장 완료로 반환하지 않는다.
@@ -662,11 +664,11 @@ def verified_file(path: Path, *, expected: FileObservation):
         raise Problem("invalid_file_request", "보호할 파일의 식별과 본문 관측이 필요합니다.", 2)
     try:
         with protected_file(path) as stream:
-            observed, _ = _observe_stream(stream, path)
+            observed, _ = observe_stream(stream, path)
             if observed != expected:
                 raise Problem("file_changed", "기록할 파일의 식별이나 내용이 달라졌습니다.", 3)
             yield
-            if _observe_stream(stream, path)[0] != observed:
+            if observe_stream(stream, path)[0] != observed:
                 raise Problem("file_changed", "기록 저장 중 파일 관측이 달라졌습니다. 실제 상태를 재확인해 주세요.", 3)
     except OSError as error:
         raise Problem("file_verification_failed", "기록할 파일의 보호/확인을 마치지 못했습니다. 실제 파일과 저장 기록을 다시 대조해 주세요.", 3) from error
@@ -684,11 +686,11 @@ def place_verified_file(source: Path, destination: Path, *, expected: FileObserv
         raise Problem("invalid_file_request", "후보와 배치 대상은 다른 경로여야 합니다.", 2)
     try:
         with protected_file(source, rename=True) as candidate:
-            before, _ = _observe_stream(candidate, source)
+            before, _ = observe_stream(candidate, source)
             if before != expected:
                 raise Problem("file_changed", "배치할 후보가 확인한 식별이나 내용과 다릅니다.", 3)
             rename_file(candidate, destination, expected=file_state(candidate))
-            placed, _ = _observe_stream(candidate, destination)
+            placed, _ = observe_stream(candidate, destination)
             if not expected.matches_after_rename(placed):
                 changed = []
                 if placed.file_id != expected.file_id:

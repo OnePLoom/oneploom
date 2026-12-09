@@ -1,0 +1,236 @@
+"""승인한 기존 프로젝트 파일을 백업하고 같은 객체에 저장하거나 중단분을 복구한다."""
+
+from contextlib import contextmanager
+from dataclasses import asdict
+import hashlib
+import os
+from pathlib import Path
+from uuid import UUID
+
+from ..errors import Problem
+from ..platforms.windows.files import (candidate_file, directory_identity, observe_stream,
+                                      prepared_file_removal, protected_file, read_observed_file, verified_file)
+from ..platforms.windows.ownership import directory_ownership
+from ..platforms.windows.security import check_private_child, private_directory
+from ..projects.exclusion import protected_state_exclusion
+from .edit_records import EditPhase, observation
+
+
+def _write_body(stream, path, content):
+    """전체 쓰기, 길이 조정, 디스크 flush와 같은 핸들의 재읽기를 순서대로 확인한다."""
+    original, _ = observe_stream(stream, path)
+    stream.seek(0)
+    view = memoryview(content)
+    offset = 0
+    while offset < len(view):
+        written = stream.write(view[offset:])
+        if type(written) is not int or not 0 < written <= len(view) - offset:
+            raise OSError("incomplete file write")
+        offset += written
+    stream.truncate(len(content))
+    stream.flush()
+    os.fsync(stream.fileno())
+    actual, body = observe_stream(stream, path, read_content=True)
+    if (actual.identity, actual.file_id) != (original.identity, original.file_id) or body != content:
+        raise Problem("file_edit_verification_failed", "저장한 파일의 식별 또는 본문이 다릅니다. 복구 기록을 보존합니다.", 3)
+    return actual
+
+
+@contextmanager
+def _workspace(journal):
+    intent, _, _ = journal.record()
+    root = Path(intent["project_root"])
+    with directory_ownership(root), protected_state_exclusion(root):
+        # 소유를 얻기 전에 읽은 진행 상태는 다른 실행의 마지막 저장보다 오래됐을 수 있다.
+        intent, progress, result = journal.record()
+        if Path(intent["project_root"]) != root:
+            raise Problem("edit_record_conflict", "실행 소유를 얻는 동안 저장 대상이 달라졌습니다.", 3)
+        journal.check_current(root)
+        with _work_directory(journal, intent, progress) as work:
+            yield intent, progress, result, work, EditPhase(progress["phase"])
+
+
+@contextmanager
+def _work_directory(journal, intent, progress):
+    root = Path(intent["project_root"])
+    try:
+        name = progress["directory"]
+        if name != "edit-" + str(UUID(name.removeprefix("edit-"))):
+            raise ValueError("work directory")
+        EditPhase(progress["phase"])
+        observation(intent["before"])
+    except (ValueError, KeyError, TypeError) as error:
+        raise Problem("invalid_edit_record", "파일 저장의 중단 기록이 올바르지 않습니다. 기존 자료를 보존해 주세요.", 3) from error
+    if directory_identity(root) != intent["project_identity"]:
+        raise Problem("project_mismatch", "프로젝트 폴더가 바뀌었습니다. 옛 저장 기록으로 수정하지 않습니다.", 3)
+    work = journal.state_root / name
+    creating = "directory_identity" not in progress
+    with private_directory(work, create=creating):
+        identity = directory_identity(work)
+        if creating:
+            progress["directory_identity"] = identity
+            journal.save(progress)
+        elif identity != progress["directory_identity"]:
+            raise Problem("edit_directory_changed", "작업 사본 폴더가 바뀌었습니다. 새 후보를 만들지 않고 보존합니다.", 3)
+        yield work
+
+
+def _prepare_copy(journal, progress, work, name, content):
+    """고정된 이름 하나를 재사용한다. 소유 불명의 기존 후보는 지우거나 늘리지 않는다."""
+    path = work / name
+    saved = progress.get(name)
+    expected_hash = hashlib.sha256(content).hexdigest()
+    if saved is not None:
+        actual, body = read_observed_file(path)
+        expected = observation(saved)
+        if actual != expected:
+            # 완성한 본문 저장 뒤 기록 COMMIT 전에 종료된 경우만 재대조한다.
+            if ((actual.identity, actual.file_id) != (expected.identity, expected.file_id)
+                    or body != content):
+                raise Problem("edit_copy_changed", "작업 사본이 기록과 다릅니다. 현재 자료를 보존하고 복구 상태를 확인해 주세요.", 3)
+        if body == content:
+            progress[name] = asdict(actual)
+            journal.save(progress)
+            return actual
+        if body or expected.size:
+            raise Problem("edit_copy_incomplete", "작업 사본의 일부만 남았습니다. 원문을 보존하고 남은 후보를 확인해 주세요.", 3)
+        check_private_child(path)
+        with protected_file(path, write=True) as stream:
+            if observe_stream(stream, path)[0] != expected:
+                raise Problem("edit_copy_changed", "작업 사본이 확인 중 변경됐습니다.", 3)
+            actual = _write_body(stream, path, content)
+    else:
+        # 빈 생성물의 식별을 먼저 기록한다. 기록 없는 파일을 우리 것으로 추정하지 않는다.
+        with candidate_file(path) as stream:
+            progress[name] = asdict(observe_stream(stream, path)[0])
+            journal.save(progress)
+            actual = _write_body(stream, path, content)
+    if actual.sha256 != expected_hash:
+        raise Problem("edit_copy_mismatch", "준비한 사본의 내용이 다릅니다.", 3)
+    progress[name] = asdict(actual)
+    journal.save(progress)
+    return actual
+
+
+def _result(journal, progress, actual, status):
+    progress["phase"] = status.value
+    result = {"status": status.value, "file": asdict(actual)}
+    journal.save(progress, result=result)
+    return result
+
+
+def _cleanup(journal, progress, result, work):
+    """완료된 파일 저장에 더는 필요 없는 작업용 완성본만 제거한다. 원문 사본은 유지한다."""
+    if progress.get("after_removed") or "after" not in progress:
+        return {**result, "cleanup": "complete"}
+    try:
+        with prepared_file_removal(work / "after", expected=observation(progress["after"])) as remove:
+            remove()
+    except Problem as error:
+        if error.reason != "file_not_found":
+            return {**result, "cleanup": "pending", "cleanup_reason": error.reason}
+    progress["after_removed"] = True
+    journal.save(progress)
+    return {**result, "cleanup": "complete"}
+
+
+def apply_file_edit(journal, content: bytes):
+    """실제 파일 변경과 재읽기까지 수행한다. 반환은 파일 결과이며 단위/설치 완료가 아니다.
+
+    설치 계획의 후보 바이트를 그대로 전달한다. 중단 뒤 같은 입력은 기록된 백업/대상과
+    비교하며, 부분 본문이나 후속 사용자 편집을 추측해서 덮지 않는다. 모든 전원 장애의
+    원자성이나 늦은 하드 링크 생성을 막는 기능은 아니다.
+    """
+    if not isinstance(content, bytes):
+        raise Problem("invalid_edit_content", "파일 완성본에는 검토한 바이트를 전달해 주세요.", 2)
+    intent, _, _ = journal.record()
+    if (hashlib.sha256(content).hexdigest(), len(content)) != (intent["after_sha256"], intent["after_size"]):
+        raise Problem("edit_candidate_changed", "승인한 완성본과 현재 입력이 다릅니다. 원본을 수정하지 않습니다.", 3)
+    with _workspace(journal) as (intent, progress, result, work, phase):
+        if (hashlib.sha256(content).hexdigest(), len(content)) != (intent["after_sha256"], intent["after_size"]):
+            raise Problem("edit_candidate_changed", "승인한 완성본과 현재 입력이 다릅니다. 원본을 수정하지 않습니다.", 3)
+        path = Path(intent["project_root"]) / intent["path"]
+        before = observation(intent["before"])
+        with protected_file(path, write=result is None) as stream:
+            actual, body = observe_stream(stream, path, read_content=True)
+            if result is not None:
+                if actual != observation(result["file"]):
+                    raise Problem("edit_result_changed", "저장 이후 파일이 변경됐습니다. 완료 기록을 재실행해 새 편집을 덮지 않습니다.", 3)
+                return _cleanup(journal, progress, result, work)
+            if (actual.identity, actual.file_id) != (before.identity, before.file_id):
+                raise Problem("edit_target_changed", "파일이 다른 객체로 바뀌었습니다. 기존 저장 기록을 적용하지 않습니다.", 3)
+            if phase is EditPhase.RESTORING:
+                raise Problem("edit_recovery_pending", "복구 작업이 중단됐습니다. 현재 파일을 확인한 뒤 복구를 이어가 주세요.", 3)
+            if phase is EditPhase.WRITING and body == content:
+                # 파일 저장 완료와 DB 결과 저장 사이의 중단. 사본도 실제로 재확인한다.
+                backup, _ = read_observed_file(work / "before")
+                if backup != observation(progress["before"]):
+                    raise Problem("edit_backup_changed", "복구 사본이 달라 저장 완료를 확정하지 않습니다.", 3)
+                return _cleanup(journal, progress, _result(journal, progress, actual, EditPhase.APPLIED), work)
+            if actual != before:
+                raise Problem("edit_recovery_required", "원래 파일과 현재 본문이 다릅니다. 일부 저장 또는 후속 편집일 수 있습니다. "
+                              "현재 파일과 수정 전 사본을 확인한 뒤 복구 여부를 선택해 주세요.", 3)
+            _prepare_copy(journal, progress, work, "after", content)
+            backup = _prepare_copy(journal, progress, work, "before", body)
+            progress["phase"] = EditPhase.READY.value
+            journal.save(progress, backup=backup)
+            # 사본도 보호한 채 실제 쓰기와 결과 기록을 마친다.
+            failed = None
+            with verified_file(work / "before", expected=backup), verified_file(
+                    work / "after", expected=observation(progress["after"])):
+                progress["phase"] = EditPhase.WRITING.value
+                journal.save(progress)
+                try:
+                    actual = _write_body(stream, path, content)
+                except OSError as error:
+                    progress["phase"] = EditPhase.RESTORING.value
+                    journal.save(progress)
+                    try:
+                        restored = _write_body(stream, path, body)
+                    except OSError as restore_error:
+                        raise Problem("file_edit_recovery_failed", "저장과 복원을 완료하지 못했습니다. 현재 파일과 사본을 보존하고 "
+                                      "쓰기 조건을 해결한 뒤 복구 상태를 확인해 주세요.", 3) from restore_error
+                    result = _result(journal, progress, restored, EditPhase.RESTORED)
+                    failed = error
+                else:
+                    result = _result(journal, progress, actual, EditPhase.APPLIED)
+            result = _cleanup(journal, progress, result, work)
+            if failed is not None:
+                raise Problem("file_edit_restored", "저장에 실패해 수정 직전 본문으로 복원했습니다. 원인을 해결한 뒤 새 변경 계획을 준비해 주세요.", 3) from failed
+            return result
+
+
+def restore_interrupted_edit(journal, *, expected_current):
+    """사용자가 복구 대상으로 확인한 현재 관측만 되돌린다. 새 편집이나 교체는 보존한다.
+
+    호출자는 중단된 범위와 실제 현재 내용을 보여 주고 복구 선택을 먼저 받아야 한다.
+    관측을 얻었다는 사실 자체는 복구 동의가 아니다. 완료된 설치의 undo 경로는 아니다.
+    """
+    expected = observation(asdict(expected_current))
+    with _workspace(journal) as (intent, progress, result, work, phase):
+        if result is not None:
+            if result["status"] != EditPhase.RESTORED:
+                raise Problem("edit_already_completed", "완료한 파일 저장을 중단 복구로 되돌리지 않습니다.", 3)
+        elif phase not in (EditPhase.WRITING, EditPhase.RESTORING):
+            raise Problem("edit_not_started", "원본 쓰기를 시작한 기록이 없습니다. 기존 자료를 그대로 유지합니다.", 3)
+        before = observation(intent["before"])
+        path = Path(intent["project_root"]) / intent["path"]
+        with protected_file(path, write=result is None) as stream:
+            current, _ = observe_stream(stream, path)
+            if (current != expected or (current.identity, current.file_id) != (before.identity, before.file_id)):
+                raise Problem("edit_recovery_changed", "복구 확인 뒤 파일이 변경됐습니다. 새 편집을 덮지 않고 다시 확인해야 합니다.", 3)
+            if result is not None:
+                if current != observation(result["file"]):
+                    raise Problem("edit_recovery_changed", "복구 뒤 파일이 변경됐습니다. 다시 쓰지 않습니다.", 3)
+                return _cleanup(journal, progress, result, work)
+            backup, body = read_observed_file(work / "before")
+            if backup != observation(progress["before"]) or (backup.sha256, backup.size) != (before.sha256, before.size):
+                raise Problem("edit_backup_changed", "수정 직전 사본이 달라 복구할 수 없습니다. 현재 파일과 사본을 보존합니다.", 3)
+            progress["phase"] = EditPhase.RESTORING.value
+            journal.save(progress)
+            try:
+                restored = _write_body(stream, path, body)
+            except OSError as error:
+                raise Problem("file_edit_recovery_failed", "복구 중 저장을 확인하지 못했습니다. 현재 파일과 사본을 보존하고 "
+                              "쓰기 가능 여부를 확인한 뒤 복구 상태를 다시 확인해 주세요.", 3) from error
+            return _cleanup(journal, progress, _result(journal, progress, restored, EditPhase.RESTORED), work)

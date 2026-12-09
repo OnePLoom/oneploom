@@ -1,0 +1,192 @@
+"""프로젝트 자산 저장의 승인 범위, 중단 위치와 실제 파일 관측을 연결한다."""
+
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from enum import StrEnum, unique
+import json
+from pathlib import Path, PureWindowsPath
+from uuid import uuid4
+
+from ..errors import Problem
+from ..plans.models import PlanDecision, PlanReview
+from ..plans.review import read_review
+from ..plans.store import read_current_decision
+from ..plans.validation import json_object
+from ..platforms.windows.files import FileObservation, directory_identity
+from ..platforms.windows.ownership import directory_ownership
+from ..projects.exclusion import protected_state_exclusion
+from ..state.database import SCHEMA_VERSION, transaction
+
+
+@unique
+class EditPhase(StrEnum):
+    PREPARING = "preparing"
+    READY = "ready"
+    WRITING = "writing"
+    RESTORING = "restoring"
+    APPLIED = "applied"
+    RESTORED = "restored"
+
+
+def observation(value):
+    """DB에서 읽은 파일 관측을 검사한다. 문자열 경로만으로 소유를 인정하지 않는다."""
+    try:
+        if not isinstance(value, dict) or set(value) != {"identity", "file_id", "sha256", "size"}:
+            raise ValueError("observation fields")
+        if (type(value["size"]) is not int or value["size"] < 0
+                or any(not isinstance(value[k], str) or len(value[k]) != 64
+                       or any(c not in "0123456789abcdef" for c in value[k])
+                       for k in ("identity", "file_id", "sha256"))):
+            raise ValueError("observation values")
+        return FileObservation(**value)
+    except (ValueError, TypeError) as error:
+        raise Problem("invalid_edit_record", "파일 저장의 관측 형식이 올바르지 않습니다. 기록을 보존해 주세요.", 3) from error
+
+
+def _relative(value):
+    path = PureWindowsPath(value) if isinstance(value, str) else None
+    if (path is None or not path.parts or path.is_absolute() or path.drive
+            or any(p in (".", "..") or ":" in p for p in path.parts)
+            or any(p.casefold() in (".git", ".oneploom") for p in path.parts)):
+        raise Problem("invalid_edit_target", "프로젝트 자산의 상대 경로가 필요합니다. Git과 개인 상태는 편집 대상이 아닙니다.", 2)
+    return path
+
+
+@dataclass(frozen=True)
+class FileEditJournal:
+    """같은 승인 계획의 파일 하나. 파일 성공을 설치 단위 전체의 성공으로 확정하지 않는다."""
+
+    state_root: Path
+    db_id: str
+    attempt_id: str
+    change_id: str
+
+    def transaction(self, *, write=False):
+        return transaction(self.state_root / "state.db", db_id=self.db_id,
+                           schema_version=SCHEMA_VERSION, write=write)
+
+    @classmethod
+    def start(cls, state_root, root, review, *, decision_id, change_id):
+        """실행 소유와 Git 제외를 확인한다. 같은 승인 변경은 기존 기록을 재사용한다."""
+        state_root = Path(state_root)
+        root = Path(root)
+        if (state_root != root / ".oneploom" / "state" or not isinstance(review, PlanReview)
+                or review.operation != "project.install" or len(review.plans) != 1):
+            raise Problem("invalid_edit_request", "프로젝트 최초 설치의 현용 상태와 단일 승인 계획이 필요합니다.", 2)
+        ref, = review.plans
+        with directory_ownership(root), protected_state_exclusion(root), transaction(
+                state_root / "state.db", db_id=review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
+            current = read_review(db, [ref.task_id], operation=review.operation)
+            if current.scope_json != review.scope_json or current.db_id != review.db_id:
+                raise Problem("plan_changed", "확인한 파일 변경 계획이 달라졌습니다. 현재 계획을 다시 확인해 주세요.", 3)
+            decision = read_current_decision(db, ref.plan_id)
+            if decision is None or (decision[0], decision[3], decision[4]) != (decision_id, PlanDecision.APPROVED, review.sha256):
+                raise Problem("edit_not_approved", "현재 파일 변경 계획의 확인이 없습니다. 파일을 수정하지 않습니다.", 3)
+            target = json.loads(db.execute("SELECT target_json FROM tasks WHERE id=?", (ref.task_id,)).fetchone()[0])
+            connection = db.execute("SELECT project_id,project_root,project_identity FROM current_connection WHERE singleton=1").fetchone()
+            if (connection is None or target != {"project_id": connection[0], "project_root": str(root)}
+                    or connection[1:] != (str(root), directory_identity(root))):
+                raise Problem("project_mismatch", "계획과 실제 프로젝트의 연결이 다릅니다. 기존 파일을 보존합니다.", 3)
+            change = db.execute("SELECT unit_id,action,target,details_json FROM changes WHERE plan_id=? AND change_id=?",
+                                (ref.plan_id, change_id)).fetchone()
+            if change is None or change[1:3] != ("modify", "file"):
+                raise Problem("invalid_edit_request", "기존 파일의 수정 계획만 같은 파일 저장으로 처리합니다.", 2)
+            details = json.loads(change[3])
+            if set(details) != {"path", "before", "after_sha256", "after_size"}:
+                raise Problem("invalid_edit_request", "파일 변경에는 원래 관측과 완성할 본문의 해시/크기가 필요합니다.", 2)
+            before = observation(details["before"])
+            # 완성본 해시/크기도 같은 관측 값 검사로 검증한다.
+            observation({**asdict(before), "sha256": details["after_sha256"], "size": details["after_size"]})
+            relative = _relative(details["path"])
+            intent = {"project_root": str(root), "project_identity": connection[2],
+                      "path": str(relative), "before": asdict(before),
+                      "after_sha256": details["after_sha256"], "after_size": details["after_size"]}
+            rows = db.execute("SELECT f.attempt_id,f.intent_json FROM file_edits f JOIN attempts a ON a.id=f.attempt_id "
+                              "WHERE a.plan_id=? AND f.change_id=?", (ref.plan_id, change_id)).fetchall()
+            if rows:
+                if len(rows) != 1 or json.loads(rows[0][1]) != intent:
+                    raise Problem("edit_record_conflict", "같은 파일 변경의 기존 기록이 다릅니다. 새 사본을 늘리지 않습니다.", 3)
+                return cls(state_root, review.db_id, rows[0][0], change_id)
+            existing = db.execute("SELECT id,state FROM attempts WHERE plan_id=? AND unit_id=? AND kind='apply'",
+                                  (ref.plan_id, change[0])).fetchall()
+            if existing:
+                if len(existing) != 1 or existing[0][1] != "prepared":
+                    raise Problem("edit_attempt_conflict", "같은 단위의 적용 상태를 먼저 확인해 주세요.", 3)
+                attempt_id = existing[0][0]
+            else:
+                attempt_id = str(uuid4())
+                sequence = db.execute("SELECT coalesce(max(sequence),0)+1 FROM attempts WHERE task_id=?", (ref.task_id,)).fetchone()[0]
+                now = datetime.now(timezone.utc).isoformat()
+                db.execute("INSERT INTO attempts(id,task_id,plan_id,unit_id,kind,sequence,input_json,state,reason,created_at) "
+                           "VALUES(?,?,?,?,'apply',?,?,'prepared','프로젝트 자산 저장',?)",
+                           (attempt_id, ref.task_id, ref.plan_id, change[0], sequence,
+                            json_object({"scope_hash": review.sha256, "decision_id": decision_id}), now))
+            db.execute("INSERT INTO attempt_changes VALUES(?,?,?,?)", (attempt_id, ref.plan_id, change[0], change_id))
+            progress = {"phase": EditPhase.PREPARING.value, "directory": "edit-" + str(uuid4())}
+            db.execute("INSERT INTO file_edits VALUES(?,?,?,?,NULL)",
+                       (attempt_id, change_id, json_object(intent), json_object(progress)))
+        return cls(state_root, review.db_id, attempt_id, change_id)
+
+    def record(self):
+        with self.transaction() as db:
+            row = db.execute("SELECT intent_json,progress_json,result_json FROM file_edits WHERE attempt_id=? AND change_id=?",
+                             (self.attempt_id, self.change_id)).fetchone()
+            if row is None:
+                raise Problem("edit_record_missing", "파일 저장 기록이 없습니다. 신규 파일로 처리하지 않습니다.", 3)
+            return tuple(json.loads(v) if v is not None else None for v in row)
+
+    def check_current(self, root):
+        """재개 때도 현용 계획/승인/프로젝트를 확인한다. 취소된 허가를 되살리지 않는다."""
+        if self.state_root != root / ".oneploom" / "state":
+            raise Problem("edit_state_mismatch", "이 프로젝트의 현용 상태 위치가 아닙니다.", 3)
+        with self.transaction() as db:
+            row = db.execute("SELECT a.task_id,a.plan_id,a.input_json,t.current_change_plan_id,t.request_json "
+                             "FROM attempts a JOIN tasks t ON t.id=a.task_id WHERE a.id=?", (self.attempt_id,)).fetchone()
+            if row is None or row[1] != row[3] or json.loads(row[4]).get("operation") != "project.install":
+                raise Problem("plan_changed", "파일 저장의 현용 설치 계획을 확인하지 못했습니다.", 3)
+            current = read_review(db, [row[0]], operation="project.install")
+            incoming = json.loads(row[2])
+            decision = read_current_decision(db, row[1])
+            if (decision is None or decision[0] != incoming.get("decision_id")
+                    or decision[3] != PlanDecision.APPROVED
+                    or decision[4] != incoming.get("scope_hash") or current.sha256 != decision[4]):
+                raise Problem("edit_not_approved", "기존 저장 계획의 확인이 취소되거나 달라졌습니다. 현재 범위를 확인해 주세요.", 3)
+            connection = db.execute("SELECT project_root,project_identity FROM current_connection WHERE singleton=1").fetchone()
+            if connection != (str(root), directory_identity(root)):
+                raise Problem("project_mismatch", "현용 연결이 다른 작업 사본을 가리킵니다.", 3)
+
+    def save(self, progress, *, result=None, backup=None):
+        """파일 입출력 사이의 짧은 COMMIT. 완료 관측은 실제 재읽기 뒤에만 전달한다."""
+        with self.transaction(write=True) as db:
+            row = db.execute("SELECT intent_json,result_json FROM file_edits WHERE attempt_id=? AND change_id=?",
+                             (self.attempt_id, self.change_id)).fetchone()
+            if row is None or row[1] is not None and result is not None and row[1] != json_object(result):
+                raise Problem("edit_record_conflict", "확정된 파일 저장 결과를 바꿀 수 없습니다.", 3)
+            intent = json.loads(row[0])
+            if backup is not None:
+                self._register_backup(db, intent, progress, backup)
+            if result is not None:
+                matched = result["status"] == EditPhase.APPLIED
+                db.execute("UPDATE attempt_files SET observation=?,observation_json=? WHERE attempt_id=? AND change_id=?",
+                           ("matched" if matched else "different", json_object(result), self.attempt_id, self.change_id))
+            db.execute("UPDATE file_edits SET progress_json=?,result_json=coalesce(result_json,?) WHERE attempt_id=? AND change_id=?",
+                       (json_object(progress), json_object(result) if result else None, self.attempt_id, self.change_id))
+
+    def _register_backup(self, db, intent, progress, backup):
+        artifact_id = self.attempt_id + ":before:" + self.change_id
+        before = observation(intent["before"])
+        if (backup.sha256, backup.size) != (before.sha256, before.size):
+            raise Problem("edit_backup_mismatch", "수정 직전 사본이 원래 본문과 다릅니다. 파일을 수정하지 않습니다.", 3)
+        attempt = db.execute("SELECT task_id,plan_id FROM attempts WHERE id=?", (self.attempt_id,)).fetchone()
+        path = progress["directory"] + "/before"
+        existing = db.execute("SELECT sha256,path FROM artifacts WHERE id=?", (artifact_id,)).fetchone()
+        if existing:
+            if existing != (backup.sha256, path):
+                raise Problem("edit_backup_mismatch", "기록된 수정 직전 사본이 다릅니다.", 3)
+            return
+        db.execute("INSERT INTO artifacts VALUES(?,?,?,'before_image','state',?,?)",
+                   (artifact_id, attempt[1], self.attempt_id, path, backup.sha256))
+        order = db.execute("SELECT coalesce(max(write_order),0)+1 FROM attempt_files WHERE task_id=?", (attempt[0],)).fetchone()[0]
+        db.execute("INSERT INTO attempt_files(attempt_id,change_id,slot,task_id,write_order,root,path,before_presence,"
+                   "before_artifact_id,after_presence,after_sha256,observation) VALUES(?,?,'target',?,?,'code',?,'file',?,'file',?,'pending')",
+                   (self.attempt_id, self.change_id, attempt[0], order, intent["path"], artifact_id, intent["after_sha256"]))
