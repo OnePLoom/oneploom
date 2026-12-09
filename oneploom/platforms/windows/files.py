@@ -1,6 +1,7 @@
 """Windows 파일의 보호 읽기, 신규 후보 생성과 이름 변경. 기록과 복구는 호출자가 맡는다."""
 
 from contextlib import contextmanager, ExitStack
+from contextvars import ContextVar
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from .paths import check_local_path, windows_path
 
 
 READ_BUFFER_SIZE = 128 * 1024  # 내부 읽기 버퍼이며 파일 크기 제한이 아니다.
+_OPERATION_ROOTS = ContextVar("oneploom_file_roots", default=())
 
 
 class FileInformation(ctypes.Structure):
@@ -224,11 +226,40 @@ def check_file_path(path: Path):
 
 
 @contextmanager
+def protected_root(path: Path):
+    """확인한 운영 루트를 고정한다. 권한을 부여하거나 상위 폴더를 열지 않는다.
+
+    동기 조회/후속 기록에서만 명시적으로 사용한다. 루트 아래의 기존 파일 보호는
+    유지하고 다른 경로와 설치/교체의 기본 부모 보호는 바꾸지 않는다.
+    """
+    check_file_path(path)
+    api = file_api()
+    handle = open_existing(api, path, directory=True)
+    try:
+        check_handle(api, handle, path, directory=True)
+        token = _OPERATION_ROOTS.set((*_OPERATION_ROOTS.get(), (path, handle)))
+        try:
+            yield handle
+            check_handle(api, handle, path, directory=True)
+        finally:
+            _OPERATION_ROOTS.reset(token)
+    finally:
+        close_handle(api, handle)
+
+
+@contextmanager
 def protected_parents(api, path):
-    """대상의 부모를 루트부터 보호하고 실패한 경우에도 확보한 핸들을 반환한다."""
+    """명시한 운영 루트 또는 드라이브부터 부모를 보호한다."""
     with ExitStack() as parents:
-        # 루트부터 각 부모를 잡는다. 최종 파일만 잡으면 상위 폴더 교체가 남을 수 있다.
+        roots = [(root, handle) for root, handle in _OPERATION_ROOTS.get() if path.is_relative_to(root)]
+        boundary, handle = max(roots, key=lambda item: len(item[0].parts)) if roots else (None, None)
+        if boundary is not None:
+            check_handle(api, handle, boundary, directory=True)
+            if path == boundary:
+                handle = None  # 루트 자신의 부모를 연 것으로 취급하지 않는다.
         for parent in reversed(path.parents):
+            if boundary is not None and (parent == boundary or not parent.is_relative_to(boundary)):
+                continue
             handle = open_existing(api, parent, directory=True)
             parents.callback(close_handle, api, handle)
             check_handle(api, handle, parent, directory=True)
@@ -341,6 +372,10 @@ def protected_directory(path: Path, *, create=False, exclusive=False):
     check_file_path(path)
     if type(create) is not bool or type(exclusive) is not bool or (exclusive and not create):
         raise Problem("invalid_file_request", "폴더 생성과 기존 이름 재사용 여부를 확인해 주세요.", 2)
+    if create and any(path == root for root, _ in _OPERATION_ROOTS.get()):
+        if exclusive:
+            raise Problem("file_destination_exists", "운영 루트는 이미 존재합니다. 새 폴더로 만들지 않습니다.")
+        create = False
     api = file_api()
     with protected_parents(api, path) as parent:
         if create:
@@ -371,6 +406,8 @@ def candidate_file(path: Path):
     오류나 중단 뒤에도 후보를 자동 삭제하지 않는다. 이 함수의 종료는 저장 완료가 아니다.
     """
     check_file_path(path)
+    if any(path == root for root, _ in _OPERATION_ROOTS.get()):
+        raise Problem("file_destination_exists", "운영 루트에 파일을 만들거나 기존 폴더를 바꾸지 않습니다.")
     api = file_api()
     with protected_parents(api, path) as parent:
         access = (win32.GENERIC_READ | win32.GENERIC_WRITE | win32.SYNCHRONIZE

@@ -34,6 +34,97 @@ class FileTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", source, *map(str, args)],
                               capture_output=True, text=True, timeout=10)
 
+    def test_operating_root_reads_writes_without_opening_ancestors(self):
+        original_open = files.open_existing
+        def limited(api, path, **kwargs):
+            if not path.is_relative_to(self.folder):
+                raise Problem("file_access_denied", "synthetic denied ancestor")
+            return original_open(api, path, **kwargs)
+        with patch.object(files, "open_existing", side_effect=limited):
+            with files.protected_root(self.folder):
+                with protected_file(self.path, write=True) as stream:
+                    self.assertEqual(stream.read(), self.original)
+                    stream.seek(0)
+                    stream.write(b"changed")
+                    stream.truncate(7)
+                with files.candidate_file(self.folder / "marker.json") as stream:
+                    stream.write(b"marker")
+                with protected_file(self.path) as stream:
+                    self.assertEqual(stream.read(), b"changed")
+            with self.assertRaises(Problem):
+                with protected_file(self.path):
+                    self.fail("operating boundary leaked to ordinary file protection")
+        self.assertEqual((self.folder / "marker.json").read_bytes(), b"marker")
+
+    def test_operating_root_blocks_root_and_ancestor_move_then_releases(self):
+        with self.assertRaisesRegex(RuntimeError, "interrupt"):
+            with files.protected_root(self.folder):
+                for path in (self.folder, self.root):
+                    child = self.run_child("from pathlib import Path;import sys;p=Path(sys.argv[1]);p.rename(p.with_name(p.name+'-moved'))", path)
+                    self.assertNotEqual(child.returncode, 0, child.stdout)
+                    self.assertTrue(path.is_dir())
+                raise RuntimeError("interrupt")
+        moved = self.folder.with_name("released")
+        self.folder.rename(moved)
+        moved.rename(self.folder)
+        self.assertEqual(self.path.read_bytes(), self.original)
+
+    def test_operating_root_rejects_junction_and_hard_link(self):
+        link = self.folder / "junction"
+        destination = self.root / "outside"
+        destination.mkdir()
+        sentinel = destination / "sentinel.txt"
+        sentinel.write_bytes(b"keep")
+        result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(destination)], capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        try:
+            with self.assertRaises(Problem):
+                with files.protected_root(link):
+                    self.fail("junction accepted as root")
+            with files.protected_root(self.folder):
+                with self.assertRaises(Problem):
+                    with protected_file(link / sentinel.name, write=True):
+                        self.fail("junction followed")
+                alias = self.folder / "alias.json"
+                os.link(self.path, alias)
+                with self.assertRaises(Problem):
+                    with protected_file(alias, write=True):
+                        self.fail("hard link accepted")
+            self.assertEqual(sentinel.read_bytes(), b"keep")
+            self.assertEqual(self.path.read_bytes(), self.original)
+        finally:
+            link.rmdir()
+
+    def test_operating_root_cannot_be_created_or_used_as_candidate_parent(self):
+        before = set(self.folder.iterdir())
+        with files.protected_root(self.folder):
+            with files.protected_directory(self.folder, create=True):
+                pass
+            with self.assertRaises(Problem):
+                with files.protected_directory(self.folder, create=True, exclusive=True):
+                    self.fail("existing root accepted as new")
+            with self.assertRaises(Problem):
+                with files.candidate_file(self.folder):
+                    self.fail("root accepted as file")
+        self.assertEqual(set(self.folder.iterdir()), before)
+
+    def test_nested_operating_roots_preserve_outer_context_after_failure(self):
+        outer = self.root / "outer.txt"
+        outer.write_bytes(b"outer")
+        original_open = files.open_existing
+        def bounded(api, path, **kwargs):
+            if not path.is_relative_to(self.root):
+                raise Problem("file_access_denied", "synthetic denied ancestor")
+            return original_open(api, path, **kwargs)
+        with patch.object(files, "open_existing", side_effect=bounded), files.protected_root(self.root):
+            with self.assertRaisesRegex(RuntimeError, "interrupt"):
+                with files.protected_root(self.folder):
+                    with protected_file(self.path) as stream:
+                        self.assertEqual(stream.read(), self.original)
+                    raise RuntimeError("interrupt")
+            with protected_file(outer) as stream:
+                self.assertEqual(stream.read(), b"outer")
+
     def test_bytes_identity_noninheritance_and_close(self):
         expected = self.path.stat()
         with protected_file(self.path) as stream:

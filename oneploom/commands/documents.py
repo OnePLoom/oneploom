@@ -2,12 +2,15 @@
 
 from ..projects.loading import load_connection
 from ..wiki.mapping import locate_documents
+from ..platforms.windows.files import protected_root
 
 
 def run(root, args):
-    connection = load_connection(root)
-    located = locate_documents(root, connection.wiki_root, roles=args.role or (),
-                               scopes=args.scope or (), listing=args.list)
+    with protected_root(root):
+        connection = load_connection(root)
+        with protected_root(connection.wiki_root):
+            located = locate_documents(root, connection.wiki_root, roles=args.role or (),
+                                       scopes=args.scope or (), listing=args.list)
     incomplete = bool(located["issues"])
     message = ("문서 연결에 미확인 항목이 있습니다. issues를 확인하고 필요한 원문을 직접 확인하세요."
                if incomplete else "등록한 문서 위치를 조회했습니다. 원문 본문과 요청한 절은 파일 도구로 확인하세요.")

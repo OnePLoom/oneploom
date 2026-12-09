@@ -16,7 +16,7 @@ from ..plans.models import DecisionRequest, PlanChange, PlanDecision, PlanReview
 from ..plans.review import read_review, save_review
 from ..plans.store import prepare_plan, read_current_decision
 from ..plans.validation import validate_decisions
-from ..platforms.windows.files import read_observed_file
+from ..platforms.windows.files import protected_directory, read_observed_file
 from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.security import private_directory
 from ..projects.exclusion import protected_state_exclusion
@@ -234,7 +234,8 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None):
         _check_preserved(root, scope["change"]["context"]["preserved"])
         # 본문은 AI가 필요할 때 작성한다. 설치는 Git 제외된 복구 폴더만 준비한다.
         folder = root / ".oneploom/followup"
-        with private_directory(folder, create=not folder.exists()):
+        protection = protected_directory(folder) if folder.exists() else private_directory(folder)
+        with protection:
             pass
         for change in scope["changes"]:
             actual, _ = _read(root / change["details"]["path"])
