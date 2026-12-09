@@ -154,6 +154,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [commands/arguments.py](oneploom/commands/arguments.py), [projects/selection.py](oneploom/projects/selection.py) | 공통 명령 문법과 프로젝트 선택 |
 | [platforms/windows/process.py](oneploom/platforms/windows/process.py) | 기존 콘솔/환경/작업 위치와 자식 종료 결과를 보존하는 실행 경계 |
 | [commands/connect.py](oneploom/commands/connect.py) | 대화형/JSON 연결 입력, 계획 표시와 확인 전달 |
+| [commands/documents.py](oneploom/commands/documents.py), [wiki/mapping.py](oneploom/wiki/mapping.py) | 등록한 역할과 범위로 문서 위치 조회. 본문 읽기와 의미 판단은 Codex에 인계 |
 | [projects/connect.py](oneploom/projects/connect.py) | 연결 계획/결정/적용과 최초 인계, 승인된 중단 작업의 재개 조합 |
 | [codex/discovery.py](oneploom/codex/discovery.py), [codex/npm.py](oneploom/codex/npm.py) | 설치된 Codex의 선택과 npm 표준 진입 해석 |
 | [codex/options.py](oneploom/codex/options.py) | 대상 경로 검사와 사용자 실행 옵션의 원문/순서 전달 |
@@ -163,9 +164,9 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [projects/discovery.py](oneploom/projects/discovery.py) | Git 작업 사본 발견, 등록 목록 조회 |
 | [projects/git.py](oneploom/projects/git.py) | 다른 저장소의 환경 변수를 제거한 읽기 전용 Git 조회 준비 |
 | [projects/exclusion.py](oneploom/projects/exclusion.py) | 기존 제외 재사용, 허용된 내부 규칙 준비와 실제 추적 검사, DB 준비 중 규칙 보호 |
-| [projects/loading.py](oneploom/projects/loading.py) | 발견 정보와 DB 운영 연결의 조합, 작업 사본 대조 |
-| [projects/config.py](oneploom/projects/config.py) | 발견 결과 자료형, JSON 읽기와 운영 설정 형식 검사 |
-| [projects/connection.py](oneploom/projects/connection.py) | 실제 WIKI 경계/읽기 확인과 위치표의 파일 식별/본문 해시 대조 |
+| [projects/loading.py](oneploom/projects/loading.py) | 작업 사본의 고정 DB 위치와 운영 연결 조회 |
+| [projects/config.py](oneploom/projects/config.py) | 중복 키를 거부하는 JSON 해석과 개인 운영 설정 형식 검사 |
+| [projects/connection.py](oneploom/projects/connection.py) | 등록한 실제 WIKI 폴더와 프로젝트의 경계 확인 |
 | [errors.py](oneploom/errors.py) | 설명과 종료 상태로 전달할 공통 `Problem` 오류 |
 | [platforms/windows/paths.py](oneploom/platforms/windows/paths.py) | Windows 경로 형식, 로컬 드라이브와 사용자 데이터 위치 확인 |
 | [state/repair.py](oneploom/state/repair.py) | 등록 백업의 유실 진단, 동일 내용 출처 대조와 정리 사용 차단 확인 |

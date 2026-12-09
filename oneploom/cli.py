@@ -9,6 +9,7 @@ from .errors import Problem
 from .commands.arguments import parse_args
 from .projects.selection import choose_project
 from .commands import connect as connect_command
+from .commands import documents
 from .codex.runtime import prepare_launch, run_launch
 from .projects.connect import resume_connection
 from .projects.discovery import read_catalog, resolve_project
@@ -55,6 +56,8 @@ def main(argv=None):
                 root = resolve_project(choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout), cwd)
             if args.command == "connect":
                 result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
+            elif args.command == "docs":
+                result, code = documents.run(root, args)
             else:
                 connection = load_connection(root) if args.preview else resume_connection(root)
                 launch = prepare_launch(root, connection, operation=args.command,
@@ -72,7 +75,7 @@ def main(argv=None):
                           "project_root": str(root), "wiki_root": str(connection.wiki_root),
                           "codex_path": str(launch.installation.entry_path), "session": launch.session,
                           "permissions": "codex"}
-        if args.command != "connect":
+        if args.command not in ("connect", "docs"):
             code = 0
     except Problem as error:
         code = error.code
@@ -81,7 +84,7 @@ def main(argv=None):
         elif argv[:2] == ["projects", "list"]:
             operation = "projects.list"
         else:
-            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect") else None
+            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs") else None
         stage = "apply" if operation == "connect" and args is not None and args.apply else "plan" if operation == "connect" else "prepare"
         result = {"operation": operation, "stage": "catalog" if operation == "projects.list" else stage,
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],
@@ -111,6 +114,8 @@ def main(argv=None):
         if "projects" in result:
             for value in result["projects"]:
                 print(value)
+        if result["operation"] == "docs":
+            documents.print_result(result)
     return code
 
 

@@ -4,6 +4,7 @@ import argparse
 
 from ..errors import Problem
 from .._version import __version__
+from ..wiki.mapping import Role
 
 
 class Parser(argparse.ArgumentParser):
@@ -40,6 +41,15 @@ def parse_args(argv):
     mode.add_argument("--cancel", action="store_true", help="저장된 미확인 연결 계획을 확인하고 취소")
     connection.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     connection.set_defaults(select=False)
+    documents = commands.add_parser("docs", help="연결된 WIKI에서 역할별 원문 위치 조회", allow_abbrev=False,
+                                    epilog="위치만 조회합니다. 본문과 절의 실제 내용은 Codex의 파일 도구로 확인합니다.")
+    documents.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
+    query = documents.add_mutually_exclusive_group(required=True)
+    query.add_argument("--role", action="append", choices=[role.value for role in Role], help="찾을 문서 역할. 반복 지정 가능")
+    query.add_argument("--list", action="store_true", help="지원 역할과 등록 범위 조회")
+    documents.add_argument("--scope", action="append", metavar="NAME", help="공통 자료에 더할 정확한 기능/흐름 이름")
+    documents.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
+    documents.set_defaults(select=False)
     projects = commands.add_parser("projects", help="등록된 프로젝트 조회", allow_abbrev=False)
     actions = projects.add_subparsers(dest="action")
     listing = actions.add_parser("list", help="등록 목록 조회", allow_abbrev=False)
@@ -57,12 +67,12 @@ def parse_args(argv):
     if args.command == "projects" and args.action is None:
         projects.print_help()
         return None
-    if args.command in ("start", "resume", "connect"):
+    if args.command in ("start", "resume", "connect", "docs"):
         if args.project is not None:
             if len(args.project) != 1 or not args.project[0].strip():
                 parser.error("project")
             args.project = args.project[0]
-        if args.command != "connect" and args.json and not args.preview:
+        if args.command in ("start", "resume") and args.json and not args.preview:
             parser.error("json requires preview")
         if args.command in ("start", "resume") and args.codex is not None:
             if len(args.codex) != 1 or not args.codex[0].strip():
@@ -72,4 +82,6 @@ def parse_args(argv):
             parser.error("apply requires input")
         if args.command == "resume" and args.session is not None and not args.session.strip():
             parser.error("session")
+        if args.command == "docs" and args.list and args.scope:
+            parser.error("list does not filter")
     return args
