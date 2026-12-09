@@ -13,6 +13,7 @@ from ..plans.store import read_current_decision
 from ..platforms.windows.environment import notify_environment
 from ..projects.config import parse_json
 from .arguments import Parser
+from .prompts import confirm
 
 
 def parse_args(argv):
@@ -51,22 +52,6 @@ def read_confirmation(args, stream):
         return value
     except (ValueError, OSError, UnicodeError, RecursionError) as error:
         raise Problem("invalid_management_input", "적용에는 준비 결과의 plan_ref, decision과 실제 사용자 응답 evidence를 JSON으로 전달해 주세요.", 2) from error
-
-
-def _confirm(stream, output, operation):
-    default = operation == "install"
-    label = "[y/n, Enter=진행]" if default else "[y/n, Enter=취소]"
-    while True:
-        print(f"표시한 명령 관리 작업을 진행할까요? {label}: ", end="", file=output, flush=True)
-        line = stream.readline()
-        if line == "":
-            raise Problem("input_ended", "입력이 종료됐습니다. 승인하지 않았으며 같은 관리 명령으로 계획을 다시 확인할 수 있습니다.", 3)
-        answer = line.strip()
-        if not answer:
-            return f"Enter (기본값: {'Yes' if default else 'No'})", default
-        if answer.casefold() in ("y", "yes", "n", "no", "q"):
-            return answer, answer.casefold() in ("y", "yes")
-        print("y 또는 n을 입력해 주세요.", file=output)
 
 
 def _changes(context):
@@ -111,7 +96,7 @@ def run(args, release, stream, output):
                 print("소유를 확인한 실행 환경을 제거하며, 사용자 수정/추가 자료와 사용 중인 환경은 남깁니다.", file=output)
                 for path in changes["environments_to_remove"]:
                     print(f"제거할 실행 환경: {path}", file=output)
-            answer, agreed = _confirm(stream, output, args.operation)
+            answer, agreed = confirm(stream, output, "표시한 명령 관리 작업을 진행할까요?", default=args.operation == "install")
             plan, decision = confirm_request(plan.reference(), operation=args.operation,
                                               decision="approved" if agreed else "cancelled",
                                               evidence={"channel": "terminal", "response": answer})

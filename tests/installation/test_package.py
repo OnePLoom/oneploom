@@ -67,6 +67,18 @@ class ReleasePackageTests(unittest.TestCase):
             build_release(self.source, self.wheel, self.root / "one")
         self.assertEqual(first.read_bytes(), before)
 
+    def test_project_templates_are_packaged_but_unrelated_markdown_is_not(self):
+        name = "oneploom/harness/templates/skills/verify.md"
+        self.files[name] = "---\nname: oneploom-verify\ndescription: checks\n---\n"
+        path = self.source / name
+        path.parent.mkdir(parents=True)
+        path.write_text(self.files[name], encoding="utf-8")
+        (self.source / "oneploom/private-notes.md").write_bytes(b"PRIVATE_VALUE")
+        self.make_wheel()
+        with zipfile.ZipFile(build_release(self.source, self.wheel, self.root / "out")) as package:
+            self.assertEqual(package.read("lib/" + name), path.read_bytes())
+            self.assertNotIn("lib/oneploom/private-notes.md", package.namelist())
+
     def test_version_cannot_escape_output_directory(self):
         (self.source / "oneploom/_version.py").write_text('__version__ = "../outside"')
         with self.assertRaises(ValueError):

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from ..errors import Problem
+from .prompts import confirm
 from ..plans.models import PlanDecision
 from ..projects import connect
 from ..projects.config import parse_json
@@ -48,18 +49,6 @@ def _ask(stream, output, message):
     return response.strip()
 
 
-def _confirm(stream, output, message, *, default):
-    """표시한 기본값과 실제 결정, 저장할 확인 증거를 같은 입력에서 만든다."""
-    label = "[y/n, Enter=진행]" if default else "[y/n, Enter=취소]"
-    while True:
-        response = _ask(stream, output, f"{message} {label}: ")
-        if not response:
-            return "Enter (기본값: Yes)" if default else "Enter (기본값: No)", default
-        if response.lower() in ("n", "no", "q", "y", "yes"):
-            return response, response.lower() in ("y", "yes")
-        print("y 또는 n을 입력해 주세요. Enter는 표시된 기본값을 선택합니다.", file=output)
-
-
 def _result(root, stage, status, message, **details):
     return {"operation": "connect", "stage": stage, "status": status,
             "project_root": str(root), "message": message, **details}
@@ -80,7 +69,7 @@ def _cancel_pending(root, interactive, stream, output):
     if "wiki_root" in details:
         print(f"기존 WIKI: {details['previous_wiki_root'] or '없음'}\n계획한 WIKI: {details['wiki_root']}", file=output)
     print("현재 WIKI에 접근하지 않고 저장된 계획을 표시합니다. 취소해도 기존 연결과 기록, 문서는 보존합니다.", file=output)
-    response, agreed = _confirm(stream, output, "이 미확인 연결 계획을 취소할까요?", default=False)
+    response, agreed = confirm(stream, output, "이 미확인 연결 계획을 취소할까요?", default=False)
     if not agreed:
         return result | {"status": "cancelled", "message": "취소 요청을 중단했습니다. 기존 계획은 그대로 보존합니다."}, 4
     connect.apply_request(root, plan.reference(), decision=PlanDecision.CANCELLED,
@@ -133,7 +122,7 @@ def run(root, args, data, stream, output):
     except Problem as error:
         if error.reason != "local_setup_confirmation_required" or not interactive:
             raise
-        _, agreed = _confirm(stream, output, "이 작업 사본에는 로컬 기록이 없습니다. 기존 기록의 유실이 아닌 새 작업 사본의 첫 연결이 맞나요?", default=False)
+        _, agreed = confirm(stream, output, "이 작업 사본에는 로컬 기록이 없습니다. 기존 기록의 유실이 아닌 새 작업 사본의 첫 연결이 맞나요?", default=False)
         if not agreed:
             return _result(root, "plan", "cancelled", "최초 준비를 취소했습니다. 기존 기록을 복구하거나 새 작업 사본인지 확인해 주세요."), 4
         plan = connect.prepare_request(root, wiki, initialize_local=True)
@@ -157,7 +146,7 @@ def run(root, args, data, stream, output):
     print(f"프로젝트: {root}\n기존 WIKI: {previous or '없음'}\n사용할 WIKI: {wiki_root}", file=output)
     print("연결 기록은 이 작업 사본의 로컬 영역에 저장합니다. 기존 문서와 Codex 전역 설정은 변경하지 않습니다.", file=output)
     print(result["resume_policy"], file=output)
-    response, agreed = _confirm(stream, output, "이 연결을 적용할까요?", default=True)
+    response, agreed = confirm(stream, output, "이 연결을 적용할까요?", default=True)
     decision = PlanDecision.APPROVED if agreed else PlanDecision.CANCELLED
     connected = connect.apply_request(root, plan.reference(), decision=decision,
                                       evidence={"channel": "terminal", "response": response})

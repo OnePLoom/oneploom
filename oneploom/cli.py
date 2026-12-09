@@ -10,6 +10,8 @@ from .commands.arguments import parse_args
 from .projects.selection import choose_project
 from .commands import connect as connect_command
 from .commands import documents
+from .commands import initialize
+from .harness import followup
 from .codex.runtime import prepare_launch, run_launch
 from .projects.connect import resume_connection
 from .projects.discovery import read_catalog, resolve_project
@@ -22,9 +24,6 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     argv = sys.argv[1:] if argv is None else argv
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
     args = None
     root = None
     connection = None
@@ -58,8 +57,20 @@ def main(argv=None):
                 result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
             elif args.command == "docs":
                 result, code = documents.run(root, args)
+            elif args.command == "init":
+                result, code = initialize.run(root, args, sys.stdin, sys.stdout)
+            elif args.command == "followup":
+                return followup.run(root, args.mode)
             else:
-                connection = load_connection(root) if args.preview else resume_connection(root)
+                if args.preview:
+                    connection = load_connection(root)
+                else:
+                    connection, setup_code = initialize.ensure_connection(root, sys.stdin, sys.stdout)
+                    if setup_code:
+                        return setup_code
+                    setup_code = initialize.ensure_harness(root, sys.stdin, sys.stdout)
+                    if setup_code:
+                        return setup_code
                 launch = prepare_launch(root, connection, operation=args.command,
                                         session=getattr(args, "session", None), arguments=args.forwarded,
                                         cwd=cwd, codex_path=args.codex)
@@ -75,7 +86,7 @@ def main(argv=None):
                           "project_root": str(root), "wiki_root": str(connection.wiki_root),
                           "codex_path": str(launch.installation.entry_path), "session": launch.session,
                           "permissions": "codex"}
-        if args.command not in ("connect", "docs"):
+        if args.command not in ("connect", "docs", "init"):
             code = 0
     except Problem as error:
         code = error.code
@@ -84,7 +95,7 @@ def main(argv=None):
         elif argv[:2] == ["projects", "list"]:
             operation = "projects.list"
         else:
-            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs") else None
+            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs", "init", "followup") else None
         stage = "apply" if operation == "connect" and args is not None and args.apply else "plan" if operation == "connect" else "prepare"
         result = {"operation": operation, "stage": "catalog" if operation == "projects.list" else stage,
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],
@@ -107,6 +118,10 @@ def main(argv=None):
     # '--' 뒤의 --json은 OnepLoom 옵션이 아니다. 파싱 실패도 해석 가능한 요청만 JSON 처리한다.
     own = list(argv)[:list(argv).index("--")] if "--" in argv else list(argv)
     json_output = args.json if args is not None else ("--json" in own and result["operation"] is not None)
+    if args is not None and args.command == "followup" and args.mode in ("pre-compact", "post-compact", "session-start"):
+        print(json.dumps({"continue": False, "systemMessage": result["message"],
+                          "stopReason": result["reason"]}, ensure_ascii=False))
+        return 0
     if json_output:
         print(json.dumps(result, ensure_ascii=False))
     else:

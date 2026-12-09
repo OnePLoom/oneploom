@@ -16,8 +16,8 @@ CREATE TRIGGER file_edits_owner BEFORE INSERT ON file_edits BEGIN
     SELECT CASE WHEN NOT EXISTS (
         SELECT 1 FROM attempts a JOIN changes c ON c.plan_id=a.plan_id AND c.unit_id=a.unit_id
         WHERE a.id=NEW.attempt_id AND c.change_id=NEW.change_id
-        AND a.kind='apply' AND a.state='prepared' AND c.target='file' AND c.action='modify')
-        THEN RAISE(ABORT, '승인한 기존 파일 변경의 적용 준비가 필요합니다') END;
+        AND a.kind='apply' AND a.state='prepared' AND c.target='file' AND c.action IN ('create','modify'))
+        THEN RAISE(ABORT, '승인한 파일 생성 또는 수정의 적용 준비가 필요합니다') END;
 END;
 CREATE TRIGGER file_edits_immutable BEFORE UPDATE ON file_edits BEGIN
     SELECT CASE WHEN NEW.attempt_id<>OLD.attempt_id OR NEW.change_id<>OLD.change_id

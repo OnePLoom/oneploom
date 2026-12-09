@@ -1,0 +1,248 @@
+"""하네스 한 벌의 준비, 확인, 파일 적용과 재사용. 일상 실행에서는 사용자 편집을 갱신하지 않는다."""
+
+import base64
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+from uuid import uuid4
+
+from .._version import __version__
+from ..errors import Problem
+from ..installation.edit_records import FileEditJournal, observation
+from ..installation.editing import apply_file_edit
+from ..plans.models import DecisionRequest, PlanChange, PlanDecision, PlanReview, PlanUnit, TaskPlan, VerificationPlan
+from ..plans.review import read_review, save_review
+from ..plans.store import prepare_plan, read_current_decision
+from ..plans.validation import validate_decisions
+from ..platforms.windows.files import read_observed_file
+from ..platforms.windows.ownership import directory_ownership
+from ..platforms.windows.security import private_directory
+from ..projects.exclusion import protected_state_exclusion
+from ..projects.loading import find_state_database, load_connection
+from ..projects.store import read_settings
+from ..state.database import SCHEMA_VERSION, inspect_database, transaction
+from . import bundle
+
+
+@dataclass(frozen=True)
+class Installation:
+    state_path: Path
+    review: PlanReview
+    completed: bool
+
+    def reference(self):
+        return {"task_id": self.review.plans[0].task_id, "db_id": self.review.db_id, "sha256": self.review.sha256}
+
+    def scope(self):
+        return json.loads(self.review.scope_json)["plans"][0]
+
+
+def _read(path):
+    try:
+        return read_observed_file(path)
+    except Problem as error:
+        if error.reason == "file_not_found":
+            return None, None
+        raise
+
+
+def _inventory(root):
+    """신규 배포 자산과 기존 파일을 분리한다. 폴더 이름/본문 일치로 소유를 얻지 않는다."""
+    templates = bundle.assets()
+    before = {name: _read(root / name) for name in templates}
+    present = [name for name, (observed, _) in before.items() if observed is not None]
+    if present and len(present) != len(templates):
+        raise Problem("harness_assets_conflict", "하네스 파일의 일부 이름이 이미 사용 중입니다. 기존 파일을 보존하고 "
+                      "배치된 자산의 출처/누락을 확인해 주세요. 다른 파일을 덮거나 자동 삭제하지 않습니다.", 3)
+    # 완전한 기존 적용본은 사용 후보로만 재사용한다. 공식 과거 원본/소유로 편입하지 않는다.
+    candidates = {} if present else templates.copy()
+    preserved = {name: asdict(observed) for name, (observed, _) in before.items() if observed}
+    name = "AGENTS.override.md" if _read(root / "AGENTS.override.md")[0] else "AGENTS.md"
+    before[name] = _read(root / name)
+    generated = bundle.instructions(before[name][1])
+    if generated != before[name][1]:
+        candidates[name] = generated
+    else:
+        preserved[name] = asdict(before[name][0])
+    before[".codex/config.toml"] = _read(root / ".codex/config.toml")
+    config, config_body = before[".codex/config.toml"]
+    preserved[".codex/config.toml"] = asdict(config) if config else None
+    before[".codex/hooks.json"] = _read(root / ".codex/hooks.json")
+    generated = bundle.hooks(before[".codex/hooks.json"][1], config_body)
+    if generated != before[".codex/hooks.json"][1]:
+        candidates[".codex/hooks.json"] = generated
+    else:
+        existing = before[".codex/hooks.json"][0]
+        preserved[".codex/hooks.json"] = asdict(existing) if existing else None
+    return before, candidates, preserved, name
+
+
+def read_installation(root):
+    """현용 DB에 연결된 최초 자산 준비만 읽는다. 실행/승인/보존 파일 갱신은 하지 않는다."""
+    path = find_state_database(root)
+    if path is None:
+        raise Problem("connection_setup_required", "먼저 connect로 이 작업 사본의 WIKI 연결을 준비해 주세요.", 3)
+    with inspect_database(path) as db:
+        read_settings(db, root=root)
+        rows = db.execute("SELECT h.task_id,h.completed_at FROM harness_installations h WHERE NOT EXISTS ("
+                          "SELECT 1 FROM plan_decisions d WHERE d.plan_id=h.plan_id AND d.decision='cancelled' "
+                          "AND NOT EXISTS (SELECT 1 FROM plan_decisions n WHERE n.previous_id=d.id))").fetchall()
+        if not rows:
+            return None
+        if len(rows) != 1:
+            raise Problem("harness_plans_ambiguous", "설치 기준이 여러 개입니다. 현재 기록을 확인해 주세요.", 3)
+        task, completed = rows[0]
+        review = read_review(db, [task], operation="project.install")
+        if json.loads(review.scope_json)["plans"][0]["request"].get("component") != "harness":
+            raise Problem("harness_plan_mismatch", "기록이 프로젝트 하네스 준비를 가리키지 않습니다.", 3)
+    return Installation(path, review, completed is not None)
+
+
+def preview(root):
+    """변경 파일 목록만 반환한다. 원문/개인 설정 본문은 출력 자료에 복사하지 않는다."""
+    load_connection(root)
+    existing = read_installation(root)
+    if existing:
+        scope = existing.scope()
+        return {"status": "ready" if existing.completed else "prepared", "plan_ref": existing.reference(),
+                "changes": [{"path": c["details"]["path"], "action": c["action"]} for c in scope["changes"]],
+                "reused": list(scope["change"]["context"]["preserved"])}
+    before, candidates, preserved, _ = _inventory(root)
+    return {"status": "preview", "changes": [{"path": name, "action": "modify" if before.get(name, (None,))[0] else "create"}
+                                              for name in candidates], "reused": list(preserved)}
+
+
+def prepare(root):
+    if find_state_database(root) is None:
+        raise Problem("connection_setup_required", "먼저 init을 대화형으로 실행하거나 connect로 WIKI 연결을 준비해 주세요.", 3)
+    with directory_ownership(root), protected_state_exclusion(root):
+        existing = read_installation(root)
+        if existing:
+            return existing
+        load_connection(root)
+        path = find_state_database(root)
+        before, candidates, preserved, instructions_path = _inventory(root)
+        identifiers = [str(uuid4()) for _ in range(3)]
+        changes = tuple(PlanChange(name, i, "modify" if before.get(name, (None,))[0] else "create",
+                                   {"path": name, "before": asdict(before[name][0]) if before.get(name, (None,))[0] else None,
+                                    "after_sha256": hashlib.sha256(content).hexdigest(), "after_size": len(content)})
+                        for i, (name, content) in enumerate(candidates.items()))
+        context = {"version": __version__, "candidates": {name: base64.b64encode(body).decode("ascii") for name, body in candidates.items()},
+                   "preserved": preserved, "instructions_path": instructions_path}
+        with inspect_database(path) as db:
+            db_id = db.execute("SELECT db_id FROM metadata").fetchone()[0]
+            project_id = db.execute("SELECT project_id FROM current_connection WHERE singleton=1").fetchone()[0]
+        task = TaskPlan(identifiers[0], identifiers[1], {"project_id": project_id, "project_root": str(root)},
+                        {"operation": "project.install", "component": "harness"}, "조건부 하네스 자산 준비", context, {})
+        checks = VerificationPlan(identifiers[2], "파일 적용/재읽기. 호스트 신뢰와 AI 사용은 별도 확인", {}, {}, ())
+        unit = PlanUnit("harness", "required", "not_required", "not_required",
+                        {"scope": "파일 생성/보존/재읽기", "pending": "Codex 프로젝트/훅 신뢰와 실제 사용"}, changes)
+        with transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as db:
+            prepare_plan(db, task, revision=0, verification=checks, units=(unit,))
+            db.execute("INSERT INTO harness_installations(task_id,plan_id) VALUES(?,?)", (task.task_id, task.plan_id))
+            review = read_review(db, [task.task_id], operation="project.install")
+        return Installation(path, review, False)
+
+
+def _check_preserved(root, preserved):
+    for name, expected in preserved.items():
+        actual, _ = _read(root / name)
+        if (asdict(actual) if actual else None) != expected:
+            raise Problem("harness_inputs_changed", f"확인 뒤 {name}이 달라졌습니다. 현재 파일을 보존합니다. "
+                          "아직 파일 적용을 시작하지 않았다면 init --cancel 후 init으로 새 계획을 확인해 주세요. "
+                          "적용 중이었다면 변경된 파일과 보존 기록을 먼저 대조해 주세요.", 3)
+
+
+def cancel(root, reference, *, evidence):
+    """파일 적용 전의 계획만 취소한다. 원문과 이전 계획/확인 이력은 그대로 둔다."""
+    with directory_ownership(root), protected_state_exclusion(root):
+        current = read_installation(root)
+        if current is None or current.reference() != reference:
+            raise Problem("harness_plan_changed", "현재 미완료 계획이 아닙니다. init --cancel로 상태를 다시 확인해 주세요.", 3)
+        with transaction(current.state_path, db_id=current.review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
+            ref, = current.review.plans
+            if current.completed or db.execute("SELECT 1 FROM attempts WHERE plan_id=? AND kind='apply'",
+                                               (ref.plan_id,)).fetchone():
+                raise Problem("harness_apply_started", "이미 파일 적용을 시작한 계획은 취소로 없애지 않습니다. "
+                              "같은 init으로 남은 적용/복구 상태를 확인해 주세요.", 3)
+            save_review(db, current.review, [DecisionRequest(str(uuid4()), ref.task_id, ref.plan_id, ref.decision_id)],
+                        decision=PlanDecision.CANCELLED, evidence=evidence)
+
+
+def recovery_reference(root):
+    """현재 설치의 미완료 쓰기 하나를 조회한다. 본문을 출력하거나 자동 덮어쓰지 않는다."""
+    current = read_installation(root)
+    if current is None or current.completed:
+        raise Problem("harness_recovery_missing", "복구할 미완료 설치가 없습니다.", 3)
+    with inspect_database(current.state_path) as db:
+        rows = db.execute("SELECT f.change_id,f.intent_json,f.progress_json FROM file_edits f "
+                          "JOIN attempts a ON a.id=f.attempt_id WHERE a.plan_id=? AND f.result_json IS NULL "
+                          "ORDER BY a.sequence", (current.review.plans[0].plan_id,)).fetchall()
+    for change_id, intent, progress in rows:
+        intent, progress = json.loads(intent), json.loads(progress)
+        if progress["phase"] not in ("writing", "restoring"):
+            continue
+        actual, _ = _read(root / intent["path"])
+        original = observation(intent["before"] if intent["before"] else progress["created"])
+        if actual is None or (actual.identity, actual.file_id) != (original.identity, original.file_id):
+            raise Problem("edit_target_changed", "중단 뒤 파일이 삭제되거나 교체됐습니다. 해당 파일을 보존하고 원래 작업 사본인지 확인해 주세요.", 3)
+        return {"change_id": change_id, "path": intent["path"], "current": asdict(actual)}
+    raise Problem("harness_recovery_missing", "확인할 중단 쓰기 기록이 없습니다. 현재 설치 상태를 확인해 주세요.", 3)
+
+
+def apply(root, reference, *, evidence=None, recovery=None, progress=None):
+    """새 선택은 증거를 받아 저장하고, 이미 승인한 같은 범위는 중복 질문 없이 재개한다."""
+    with directory_ownership(root), protected_state_exclusion(root):
+        current = read_installation(root)
+        if current is None or reference != current.reference():
+            raise Problem("harness_plan_changed", "현재 하네스 준비의 plan_ref가 아닙니다. init --preview로 다시 확인해 주세요.", 3)
+        scope = current.scope()
+        if current.completed:
+            return {"status": "ready", "reused": True}
+        if recovery is not None and (evidence is None or recovery != recovery_reference(root)):
+            raise Problem("edit_recovery_changed", "복구 확인의 파일 관측과 현재 상태가 다릅니다. 현재 내용을 다시 확인해 주세요.", 3)
+        _check_preserved(root, scope["change"]["context"]["preserved"])
+        with transaction(current.state_path, db_id=current.review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
+            ref, = current.review.plans
+            decision = read_current_decision(db, ref.plan_id)
+            approved = decision and decision[3] == PlanDecision.APPROVED and decision[4] == current.review.sha256
+            if evidence is not None:
+                validate_decisions([DecisionRequest(str(uuid4()), ref.task_id, ref.plan_id, ref.decision_id)],
+                                   operation=current.review.operation, decision=PlanDecision.APPROVED,
+                                   scope_hash=current.review.sha256, evidence=evidence)
+            if approved:
+                decision_id = decision[0]
+            elif evidence is not None:
+                decision_id = str(uuid4())
+                save_review(db, current.review, [DecisionRequest(decision_id, ref.task_id, ref.plan_id, ref.decision_id)],
+                            decision=PlanDecision.APPROVED, evidence=evidence)
+            else:
+                raise Problem("harness_confirmation_required", "설치할 파일 범위를 확인해야 합니다. init을 대화형으로 실행해 주세요.", 3)
+        candidates = scope["change"]["context"]["candidates"]
+        for completed, change in enumerate(sorted(scope["changes"], key=lambda value: value["position"]), 1):
+            journal = FileEditJournal.start(current.state_path.parent, root, current.review,
+                                            decision_id=decision_id, change_id=change["id"])
+            repair = ({"current": recovery["current"], "evidence": evidence}
+                      if recovery is not None and change["id"] == recovery["change_id"] else None)
+            result = apply_file_edit(journal, base64.b64decode(candidates[change["details"]["path"]], validate=True), recovery=repair)
+            if result["status"] != "applied" or result["cleanup"] != "complete":
+                raise Problem("harness_apply_pending", "파일 적용 또는 작업 사본 정리가 남았습니다. 같은 init으로 상태를 재확인해 주세요.", 3)
+            if progress is not None:
+                progress(completed, len(scope["changes"]))
+        _check_preserved(root, scope["change"]["context"]["preserved"])
+        # 본문은 AI가 필요할 때 작성한다. 설치는 Git 제외된 복구 폴더만 준비한다.
+        folder = root / ".oneploom/followup"
+        with private_directory(folder, create=not folder.exists()):
+            pass
+        for change in scope["changes"]:
+            actual, _ = _read(root / change["details"]["path"])
+            if actual is None or (actual.sha256, actual.size) != (change["details"]["after_sha256"], change["details"]["after_size"]):
+                raise Problem("harness_result_changed", "파일 적용 뒤 내용이 달라졌습니다. 사용자 편집을 덮지 않고 현재 상태를 확인해 주세요.", 3)
+        with transaction(current.state_path, db_id=current.review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
+            db.execute("UPDATE harness_installations SET completed_at=? WHERE task_id=?",
+                       (datetime.now(timezone.utc).isoformat(), ref.task_id))
+            db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE plan_id=? AND kind='apply' AND state='prepared'",
+                       (datetime.now(timezone.utc).isoformat(), ref.plan_id))
+        return {"status": "ready", "reused": False}
