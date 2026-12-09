@@ -65,6 +65,65 @@ class InstallationRecoveryTests(ConnectRequestFixture, unittest.TestCase):
             rows = db.execute("SELECT path FROM artifacts WHERE role='before_image'").fetchall()
         self.assertIn(original, [(self.path.parent / r[0]).read_bytes() for r in rows])
 
+    def resume_partial_copy(self, target):
+        original = b"# Existing team instructions\nKeep the current rules.\n"
+        agents = self.root / "AGENTS.md"
+        agents.write_bytes(original)
+        plan = self.crash(target)
+        self.assertEqual(agents.read_bytes(), original)
+        with self.tx() as db:
+            progress = json.loads(db.execute("SELECT progress_json FROM file_edits WHERE change_id='AGENTS.md'").fetchone()[0])
+        work = self.path.parent / progress["directory"]
+        self.assertEqual((work / target).stat().st_size, 8)
+        installation.apply(self.root, plan.reference())
+        self.assertTrue(installation.read_installation(self.root).completed)
+        self.assertTrue(agents.read_bytes().startswith(original))
+        self.assertEqual((work / "before").read_bytes(), original)
+        self.assertFalse((work / "after").exists())
+        with self.tx() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM plan_decisions WHERE plan_id=?",
+                                        (plan.review.plans[0].plan_id,)).fetchone()[0], 1)
+
+    def test_partial_before_copy_resumes_without_new_confirmation(self):
+        self.resume_partial_copy("before")
+
+    def test_partial_after_copy_resumes_without_new_confirmation(self):
+        self.resume_partial_copy("after")
+
+    def test_changed_partial_internal_copy_is_not_rewritten(self):
+        original = b"# Existing team instructions\nKeep current rules.\n"
+        agents = self.root / "AGENTS.md"
+        agents.write_bytes(original)
+        plan = self.crash("after")
+        with self.tx() as db:
+            progress = json.loads(db.execute("SELECT progress_json FROM file_edits WHERE change_id='AGENTS.md'").fetchone()[0])
+        path = self.path.parent / progress["directory"] / "after"
+        path.write_bytes(b"unrelated later edit")
+        with self.assertRaises(Problem) as caught:
+            installation.apply(self.root, plan.reference())
+        self.assertEqual(caught.exception.reason, "edit_copy_changed")
+        self.assertEqual(path.read_bytes(), b"unrelated later edit")
+        self.assertEqual(agents.read_bytes(), original)
+        self.assertFalse(installation.read_installation(self.root).completed)
+
+    def test_replaced_partial_internal_copy_is_not_reused_even_with_same_content(self):
+        original = b"# Existing team instructions\nKeep current rules.\n"
+        agents = self.root / "AGENTS.md"
+        agents.write_bytes(original)
+        plan = self.crash("before")
+        with self.tx() as db:
+            progress = json.loads(db.execute("SELECT progress_json FROM file_edits WHERE change_id='AGENTS.md'").fetchone()[0])
+        path = self.path.parent / progress["directory"] / "before"
+        moved = path.with_name("retained-copy")
+        path.rename(moved)
+        path.write_bytes(moved.read_bytes())
+        before = self.files()
+        with self.assertRaises(Problem) as caught:
+            installation.apply(self.root, plan.reference())
+        self.assertEqual(caught.exception.reason, "edit_copy_changed")
+        self.assertEqual(self.files(), before)
+        self.assertEqual(agents.read_bytes(), original)
+
     def test_restored_write_failure_retries_with_a_new_attempt_and_same_approval(self):
         original = b"# Existing rules\n"
         (self.root / "AGENTS.md").write_bytes(original)

@@ -84,20 +84,21 @@ def _prepare_copy(journal, progress, work, name, content):
     if saved is not None:
         actual, body = read_observed_file(path)
         expected = observation(saved)
-        if actual != expected:
-            # 완성한 본문 저장 뒤 기록 COMMIT 전에 종료된 경우만 재대조한다.
-            if ((actual.identity, actual.file_id) != (expected.identity, expected.file_id)
-                    or body != content):
-                raise Problem("edit_copy_changed", "작업 사본이 기록과 다릅니다. 현재 자료를 보존하고 복구 상태를 확인해 주세요.", 3)
+        if (actual.identity, actual.file_id) != (expected.identity, expected.file_id):
+            raise Problem("edit_copy_changed", "작업 사본이 다른 파일로 바뀌었습니다. 현재 자료를 보존해 주세요.", 3)
         if body == content:
+            # 본문 저장 뒤 DB 기록 전에 종료된 완성 사본도 재사용한다.
             progress[name] = asdict(actual)
             journal.save(progress)
             return actual
-        if body or expected.size:
-            raise Problem("edit_copy_incomplete", "작업 사본의 일부만 남았습니다. 원문을 보존하고 남은 후보를 확인해 주세요.", 3)
+        if (progress["phase"] != EditPhase.PREPARING or expected.size != 0
+                or expected.sha256 != hashlib.sha256(b"").hexdigest() or not content.startswith(body)):
+            raise Problem("edit_copy_changed", "작업 사본을 준비 중인 본문으로 확인하지 못했습니다. 현재 자료를 보존해 주세요.", 3)
+        # 생성 직후의 식별을 기록한 내부 파일만 재준비한다. 원본 쓰기는 아직 시작 전이며,
+        # 호출자가 잠근 원본/승인 후보와 일치하는 부분 본문인지 확인한 상태다.
         check_private_child(path)
         with protected_file(path, write=True) as stream:
-            if observe_stream(stream, path)[0] != expected:
+            if observe_stream(stream, path)[0] != actual:
                 raise Problem("edit_copy_changed", "작업 사본이 확인 중 변경됐습니다.", 3)
             actual = _write_body(stream, path, content)
     else:
