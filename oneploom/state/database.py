@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+from urllib.parse import quote
 
 from ..errors import Problem
 from ..platforms.windows.files import protected_file, protected_database
@@ -122,8 +123,10 @@ def _check_request(db_id, schema_version, write):
 def _connect(path: Path, *, write: bool):
     """연결의 열기/설정/닫기를 공유한다. 트랜잭션 시작은 사용하는 작업이 담당한다."""
     sqlite3 = _check_runtime()
-    # as_uri가 경로의 #, %와 공백 등을 인코딩한다. URI 옵션을 입력 문자열에 붙이지 않는다.
-    uri = path.as_uri() + ("?mode=rw" if write else "?mode=ro")
+    # 호출자가 검증/확보한 로컬 절대 경로만 Windows 확장 표기로 전달한다.
+    # DB보다 긴 journal도 열 수 있게 하며 사용자 경로 규칙/전역 설정은 바꾸지 않는다.
+    uri = "file:" + quote("\\\\?\\" + str(path), safe="/:")
+    uri += ("?mode=rw" if write else "?mode=ro") + "&vfs=win32-longpath"
     connection = None
     try:
         # 잠금은 즉시 보고한다. 숨은 반복이나 실행 중인 다른 프로세스의 종료는 하지 않는다.
