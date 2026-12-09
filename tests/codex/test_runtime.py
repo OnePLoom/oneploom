@@ -40,6 +40,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("--model=selected", launch.command)
         self.assertIsNone(launch.session)
 
+    def test_internal_state_is_forwarded_once_without_changing_user_policy(self):
+        paths = [self.root / ".oneploom" / name for name in ("state", "followup")]
+        for path in paths:
+            path.mkdir(parents=True)
+        launch = self.prepare(arguments=["--sandbox=read-only", "--add-dir=" + str(paths[0])])
+        self.assertIn("--sandbox=read-only", launch.command)
+        self.assertNotIn("--sandbox=workspace-write", launch.command)
+        for path in paths:
+            self.assertEqual(launch.command.count(str(path)), 1)
+        self.assertEqual([path for path, _ in launch.state_directories], paths)
+
+    def test_internal_folder_replacement_stops_before_launch(self):
+        path = self.root / ".oneploom/followup"
+        path.mkdir(parents=True)
+        launch = self.prepare()
+        path.rename(path.with_name("preserved"))
+        path.mkdir()
+        with patch("oneploom.codex.runtime.load_connection", return_value=self.connection), \
+                patch("oneploom.codex.runtime.run_console") as run, self.assertRaises(Problem) as caught:
+            run_launch(launch)
+        self.assertEqual(caught.exception.reason, "connection_changed")
+        run.assert_not_called()
+
     def test_resume_picker_has_no_forced_last_or_session_query(self):
         with patch("oneploom.codex.runtime.resolve_session") as resolve:
             launch = self.prepare(operation="resume")

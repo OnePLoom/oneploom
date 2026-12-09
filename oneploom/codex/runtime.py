@@ -8,6 +8,7 @@ from ..platforms.windows.files import directory_identity
 from ..platforms.windows.process import run_console
 from ..projects.connection import Connection
 from ..projects.loading import load_connection
+from ..projects.layout import LOCAL_DIRECTORY
 from .discovery import CodexInstallation, discover_codex
 from .metadata import resolve_session
 from .options import parse_options
@@ -23,6 +24,7 @@ class Launch:
     installation: CodexInstallation
     files: tuple
     session: str | None
+    state_directories: tuple
 
 
 def _installation_files(installation):
@@ -42,8 +44,17 @@ def prepare_launch(root, connection, *, operation, session=None, arguments=(), c
     """미리보기와 실제 시작에 같은 인자 검사를 쓴다. 새 대화는 세션 조회가 없다."""
     if operation not in ("start", "resume") or (operation == "start" and session is not None):
         raise Problem("invalid_runtime_request", "Codex 시작 또는 재개의 입력을 확인해 주세요.", 2)
+    state_directories = []
+    for name in ("state", "followup"):
+        path = root / LOCAL_DIRECTORY / name
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        state_directories.append((path, directory_identity(path)))
     options = parse_options(arguments, root=root, wiki_root=connection.wiki_root,
-                            cwd=Path.cwd() if cwd is None else cwd)
+                            cwd=Path.cwd() if cwd is None else cwd,
+                            state_directories=tuple(path for path, _ in state_directories))
     installation = discover_codex(explicit_path=codex_path, saved_path=connection.codex_path)
     project_identity, wiki_identity = directory_identity(root), directory_identity(connection.wiki_root)
     files = _installation_files(installation)
@@ -60,7 +71,7 @@ def prepare_launch(root, connection, *, operation, session=None, arguments=(), c
             command.append(selected)
     command.extend(options.arguments)
     return Launch(tuple(command), root, connection, project_identity, wiki_identity,
-                  installation, files, selected)
+                  installation, files, selected, tuple(state_directories))
 
 
 def run_launch(launch):
@@ -69,6 +80,8 @@ def run_launch(launch):
     if (current != launch.connection or directory_identity(launch.root) != launch.project_identity
             or directory_identity(current.wiki_root) != launch.wiki_identity):
         raise Problem("connection_changed", "실행 준비 뒤 프로젝트 또는 WIKI 연결이 달라졌습니다. 현재 상태로 다시 시작해 주세요.", 3)
+    if any(directory_identity(path) != expected for path, expected in launch.state_directories):
+        raise Problem("connection_changed", "실행 준비 뒤 내부 상태 폴더가 달라졌습니다. 현재 상태로 다시 시작해 주세요.", 3)
     installation = discover_codex(explicit_path=launch.installation.entry_path)
     if installation != launch.installation or _installation_files(installation) != launch.files:
         raise Problem("codex_changed", "실행 준비 중 Codex 설치가 바뀌었습니다. 현재 설치로 다시 확인해 주세요.", 3)

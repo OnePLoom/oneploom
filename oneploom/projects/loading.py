@@ -4,6 +4,7 @@ from pathlib import Path
 import stat
 
 from ..errors import Problem
+from ..platforms.windows.files import protected_root
 from ..state.database import inspect_database
 from .connection import resolve_connection
 from .discovery import resolve_project
@@ -19,7 +20,7 @@ def load_connection(root: Path):
     if path is None:
         raise Problem("connection_setup_required", "이 작업 사본의 상태 DB가 없습니다. 새 작업 사본이면 connect로 첫 연결을 준비하세요. 기존 기록이 유실됐다면 남은 파일을 보존하고 백업과 복구 가능 여부부터 확인하세요. 빈 DB를 자동 생성하지 않습니다.", 3)
 
-    with inspect_database(path) as db:
+    with protected_root(root), inspect_database(path) as db:
         saved = read_settings(db, root=root)
     return resolve_connection(root, saved.values)
 
