@@ -96,7 +96,7 @@ def run(root, args, data, stream, output):
         connected = connect.apply_request(root, data["plan_ref"], decision=data["decision"], evidence=data["evidence"])
         if connected is None:
             return _result(root, "apply", "cancelled", "연결 계획을 취소했습니다. 기존 연결은 보존했습니다."), 4
-        return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. Codex 실행 권한은 시작 단계에서 확인합니다.",
+        return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. 실행 권한은 현재 Codex 설정과 사용자의 선택을 따릅니다.",
                        wiki_root=str(connected.wiki_root)), 0
 
     wiki = data.get("wiki_root")
@@ -163,5 +163,5 @@ def run(root, args, data, stream, output):
                                       evidence={"channel": "terminal", "response": response})
     if connected is None:
         return result | {"stage": "apply", "status": "cancelled", "message": "연결 계획을 취소했습니다. 기존 연결은 보존했습니다."}, 4
-    return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. Codex 실행 권한은 시작 단계에서 확인합니다.",
+    return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. 실행 권한은 현재 Codex 설정과 사용자의 선택을 따릅니다.",
                    wiki_root=str(connected.wiki_root)), 0
