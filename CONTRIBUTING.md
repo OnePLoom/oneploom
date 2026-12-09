@@ -303,6 +303,8 @@ WIKI에서는 요구사항, 설계, 결정, 검증 결과를 구분하고 같은
 
 Codex 전달 옵션은 긴 옵션과 `--name=value` 문법으로 검사하고 일반 옵션의 존재/값/충돌은 현재 Codex가 진단한다. `tests/codex/test_options.py`는 모르는 옵션과 잘못된 호스트 값의 전달, 별도 명령/프롬프트 차단, 연결 대상 충돌과 경로 해석을 구분한다. `tests/codex/test_discovery.py`는 cmd 본문을 읽거나 실행하지 않는 것과 공개 bin 변경의 재발견을 검사한다. 실제 두 공식 설치의 오류 본문/종료 코드 및 Node 인계는 별도 Windows 관측으로 확인한다.
 
+프로젝트 자산의 같은 파일 저장은 `installation/edit_records.py`가 승인된 계획과 파일/사본 관측을 DB에 연결하고, `installation/editing.py`가 백업, 본문 저장, 재읽기와 중단 복구를 조합한다. `tests/installation/test_editing.py`는 실제 Windows 프로세스 종료, 확인 이후 사용자 편집, 접근 거부, 부가 스트림 보존과 정리 재시도를 검사한다. 저장 결과를 전체 설치 완료로 기록하지 않으며, 첫 설치 명령과 자산 이식에 연결한 실사용 검증은 별도로 수행한다.
+
 ### Windows CI
 
 [windows-tests.yml](.github/workflows/windows-tests.yml)의 `Windows tests` job은 위와 같은 스크립트와 Python 실행 옵션으로 `tests` 전체를 검사한다. YAML은 실행 조건, 권한과 Windows Server 2025/Python 3.13 준비를 담당하며 테스트 발견/성공 판정은 복제하지 않는다. Python의 패치 버전과 Git, PowerShell 버전은 실행 로그에 남긴다. 이 환경은 개발 검사 기준이며 제품의 지원 버전을 고정하거나 실제 Windows 11 사용 검증을 대체하지 않는다.

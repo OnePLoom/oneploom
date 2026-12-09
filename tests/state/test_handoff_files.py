@@ -122,7 +122,7 @@ class HandoffFilesTests(unittest.TestCase):
     def test_partial_owned_copy_is_preserved_not_rewritten(self):
         self.prepare()
         with files.candidate_file(self.target_root / "active.md") as stream:
-            observation, _ = files._observe_stream(stream, self.target_root / "active.md")
+            observation, _ = files.observe_stream(stream, self.target_root / "active.md")
             self.remember("active.md", observation.identity, phase=CopyPhase.CREATED)
             stream.write(b"partial")
         self.rejected("handoff_copy_mismatch")
