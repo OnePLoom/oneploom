@@ -80,7 +80,7 @@ def _read_map(wiki, value, observations):
     path = _target(wiki, value)
     observation, body = read_observed_file(path)
     data = parse_json(body.decode("utf-8-sig"))
-    observations.append((path, observation))
+    observations.append((value, path, observation))
     return data, path
 
 
@@ -222,12 +222,13 @@ def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=Fal
             issues.append(_issue("role_not_registered", "map.json",
                                  f"선택 범위에 {role.value} 연결이 없습니다. 문서 자체가 없다는 판정은 아닙니다."))
         result = {"entries": list(documents.values()), "issues": issues}
-    for path, before in observations:
+    for source, path, before in observations:
         try:
-            if observe_file(path) == before:
+            # 원본 파일이 그대로여도 등록한 junction이 다른 위치를 가리킬 수 있다.
+            if observe_file(path) == before and _target(roots["wiki"], source) == path:
                 continue
-        except (Problem, OSError):
+        except (Problem, OSError, ValueError):
             pass
-        result["issues"].append(_issue("map_changed", path.relative_to(roots["wiki"]).as_posix(),
+        result["issues"].append(_issue("map_changed", source,
                                       "조회 중 위치표가 달라졌습니다. 반환 위치를 사용하지 말고 다시 조회하세요."))
     return result

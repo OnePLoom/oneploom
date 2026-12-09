@@ -151,6 +151,47 @@ class MappingTests(unittest.TestCase):
             result = self.locate()
         self.assertIn("map_changed", self.reasons(result))
 
+    def test_registered_junction_is_rechecked_even_when_original_map_is_unchanged(self):
+        old, new = self.wiki / "old", self.wiki / "new"
+        old.mkdir(); new.mkdir()
+        self.save({"entries": [self.entry]}, old / "part.json")
+        self.save({"entries": [self.entry | {"role": "contract"}]}, new / "part.json")
+        (self.base / "part.json").write_text("PRIVATE_OUTSIDE_MAP", encoding="utf8")
+        alias = self.wiki / "maps"
+        alias.mkdir(); set_junction(alias, old)
+        self.addCleanup(lambda: alias.rmdir() if alias.exists() else None)
+        self.save({"maps": ["maps/part.json"]})
+        original_body = (old / "part.json").read_bytes()
+        real = files.observe_file
+
+        for destination in (new, self.base, None):
+            with self.subTest(destination=destination):
+                if alias.exists():
+                    alias.rmdir()
+                alias.mkdir(); set_junction(alias, old)
+                switched = False
+
+                def retarget(path):
+                    nonlocal switched
+                    if not switched:
+                        alias.rmdir()
+                        if destination is not None:
+                            alias.mkdir(); set_junction(alias, destination)
+                        switched = True
+                    return real(path)
+
+                with patch("oneploom.wiki.mapping.observe_file", side_effect=retarget):
+                    result = self.locate()
+                changed = [issue for issue in result["issues"] if issue["reason"] == "map_changed"]
+                self.assertEqual([issue["source"] for issue in changed], ["maps/part.json"])
+                self.assertEqual((old / "part.json").read_bytes(), original_body)
+                self.assertNotIn("PRIVATE_OUTSIDE_MAP", json.dumps(result))
+
+        alias.mkdir(); set_junction(alias, new)
+        refreshed = self.locate(roles=["contract"])
+        self.assertEqual(refreshed["issues"], [])
+        self.assertEqual(refreshed["entries"][0]["references"][0]["role"], "contract")
+
     def test_read_permission_error_is_distinct_and_private_exception_text_is_hidden(self):
         with patch("oneploom.wiki.mapping._read_map", side_effect=PermissionError("PRIVATE_VALUE")):
             result = self.locate()

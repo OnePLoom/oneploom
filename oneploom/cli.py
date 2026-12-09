@@ -129,7 +129,7 @@ def main(argv=None):
         if "projects" in result:
             for value in result["projects"]:
                 print(value)
-        if result["operation"] == "docs":
+        if result["operation"] == "docs" and "roots" in result:
             documents.print_result(result)
     return code
 
