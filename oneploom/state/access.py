@@ -43,12 +43,22 @@ def validate_location(value):
     return value
 
 
-def connection_location(db):
-    """열린 DB 경로의 현재 파일/부모 식별을 확인한다. 본문 전체를 읽거나 복사하지 않는다."""
+def connection_path(db):
+    """SQLite 내부의 확장 경로 표기를 기존 기록과 비교하는 로컬 절대 경로로 돌린다."""
     paths = [path for _, name, path in db.execute("PRAGMA database_list") if name == "main"]
     if len(paths) != 1 or not paths[0]:
         raise Problem("handoff_wrong_database", "실제 상태 DB 연결 위치가 필요합니다.", 3)
-    path = Path(paths[0])
+    value = paths[0].removeprefix("\\\\?\\")
+    try:
+        windows_path(value, absolute=True)
+    except ValueError as error:
+        raise Problem("handoff_wrong_database", "실제 상태 DB의 로컬 절대 경로를 확인하지 못했습니다.", 3) from error
+    return Path(value)
+
+
+def connection_location(db):
+    """열린 DB 경로의 현재 파일/부모 식별을 확인한다. 본문 전체를 읽거나 복사하지 않는다."""
+    path = connection_path(db)
     with protected_database(path) as identity:
         return HandoffLocation(str(path), directory_identity(path.parent), identity)
 

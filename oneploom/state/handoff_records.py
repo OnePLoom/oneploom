@@ -16,7 +16,8 @@ from ..errors import Problem
 from ..plans.validation import is_identifier, json_object
 from ..platforms.windows.files import FileObservation
 from .database import SCHEMA_VERSION, _validated_transaction
-from .access import HandoffPhase, HandoffLocation, connection_location, same_location, validate_location
+from .access import (HandoffPhase, HandoffLocation, connection_location, connection_path,
+                     same_location, validate_location)
 from .handoff import HandoffFileObservation, database_fingerprint, read_handoff_references
 from .inventory import HandoffInventory
 from .handoff_manifest import build_file_manifest
@@ -46,8 +47,7 @@ def _at_location(db, expected, observed):
     validate_location(observed)
     if not same_location(expected, observed):
         raise Problem("handoff_location_changed", "현재 확인한 폴더/DB 식별이 인계 준비와 다릅니다.", 3)
-    rows = [path for _, name, path in db.execute("PRAGMA database_list") if name == "main"]
-    if len(rows) != 1 or PureWindowsPath(rows[0]) != PureWindowsPath(expected.path):
+    if connection_path(db) != PureWindowsPath(expected.path):
         raise Problem("handoff_wrong_database", "인계 단계에 맞는 실제 DB 연결이 아닙니다.", 3)
 
 
