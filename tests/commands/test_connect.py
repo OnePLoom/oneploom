@@ -26,13 +26,13 @@ class ConnectParsingTests(unittest.TestCase):
                 parse_args(["connect", *args])
 
     def test_confirmation_display_is_lowercase_and_responses_ignore_case(self):
-        from oneploom.commands.connect import _confirm
+        from oneploom.commands.prompts import confirm
         for default, label in ((True, "진행"), (False, "취소")):
             for answer, expected in (("y", True), ("Y", True), ("yes", True), ("YES", True),
                                      ("n", False), ("N", False), ("No", False), ("", default)):
                 with self.subTest(default=default, answer=answer):
                     output = io.StringIO()
-                    _, approved = _confirm(Terminal(answer + "\n"), output, "확인", default=default)
+                    _, approved = confirm(Terminal(answer + "\n"), output, "확인", default=default)
                     self.assertEqual(approved, expected)
                     self.assertIn("[y/n, Enter=" + label + "]", output.getvalue())
 
@@ -213,7 +213,7 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
     def test_eof_at_confirmation_preserves_prepared_plan_and_old_connection(self):
         code, text, _ = self.invoke(terminal=str(self.wiki) + "\n")
         self.assertEqual(code, 3)
-        self.assertIn("connect를 다시 실행", text)
+        self.assertIn("같은 명령으로 상태를 다시 확인", text)
         self.assertEqual(load_connection(self.root).wiki_root, self.old)
         with self.tx() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM plan_decisions").fetchone()[0], 0)
@@ -337,7 +337,7 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         def decide(*args, **kwargs):
             self.apply(prepared)
             return "y", True
-        with patch("oneploom.commands.connect._confirm", side_effect=decide):
+        with patch("oneploom.commands.connect.confirm", side_effect=decide):
             self.assertEqual(self.invoke(["--cancel"], terminal="y\n")[0], 3)
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
 

@@ -100,10 +100,10 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
             for answer, agreed in (("\n", default), ("Y\n", True), ("N\n", False), ("YES\n", True), ("no\n", False), ("q\n", False)):
                 with self.subTest(operation=operation, answer=answer):
                     output = Terminal()
-                    self.assertEqual(management._confirm(Terminal(answer), output, operation)[1], agreed)
+                    self.assertEqual(management.confirm(Terminal(answer), output, "확인", default=operation == "install")[1], agreed)
                     self.assertIn("[y/n, Enter=진행]" if default else "[y/n, Enter=취소]", output.getvalue())
             with self.assertRaises(Problem) as caught:
-                management._confirm(Terminal(), Terminal(), operation)
+                management.confirm(Terminal(), Terminal(), "확인", default=operation == "install")
             self.assertEqual(caught.exception.reason, "input_ended")
 
     def test_terminal_enter_installs_but_cannot_remove(self):

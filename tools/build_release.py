@@ -19,7 +19,8 @@ def build_release(source: Path, wheel: Path, output: Path) -> Path:
     for path in sorted((source / "oneploom").rglob("*")):
         relative = path.relative_to(source)
         if (any(part.startswith(".") or part == "__pycache__" for part in relative.parts)
-                or path.suffix not in (".py", ".sql")):
+                or not (path.suffix in (".py", ".sql")
+                        or path.suffix == ".md" and path.is_relative_to(source / "oneploom/harness/templates"))):
             continue
         runtime[relative.as_posix()] = path
     files.update({f"lib/{name}": path for name, path in runtime.items()})

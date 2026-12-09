@@ -197,7 +197,9 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [projects/store.py](oneploom/projects/store.py) | 확인한 DB의 현용 연결/작업 폴더 대조와 단일 연결 변경 계획의 해석 |
 | [projects/recovery.py](oneploom/projects/recovery.py) | 아직 실행/인계하지 않은 유일한 최초 기록의 읽기 전용 재조회 |
 
-공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. 제품 내부의 동기 준비 함수를 받으면 같은 트랜잭션에서 기능별 준비까지 수행하며, 프로젝트 업무를 state에 직접 넣지 않는다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 발견, 실제 WIKI 확인과 DB 조회는 `projects/config.py`의 JSON/값 해석을 사용한다. config가 discovery나 connection을 역으로 불러오지 않는다. 등록 목록의 번호 선택은 CLI가 담당하며 `projects/store.py`는 새 DB를 열지 않고 호출자가 제공한 트랜잭션을 사용한다. `projects/changes.py`도 받은 트랜잭션을 사용하고 DB를 새로 열지 않는다. 계획의 대상은 파일과 DB 연결로 구분해 그에 맞는 관측을 요구하며, DB 기반에 프로젝트 업무 코드를 역으로 넣지 않는다. 배포 패키지의 SQL 포함 검증은 남아 있다.
+프로젝트 조건부 자산은 [harness](oneploom/harness)에 둔다. `bundle.py`는 배포 템플릿과 기존 지침/hook 설정의 결합, `installation.py`는 승인 계획과 파일 적용/재개, `followup.py`는 프로젝트의 편집 가능한 복구 처리기 호출을 맡는다. `templates`는 소비 프로젝트에 배치할 제품 자산이며 이 저장소 개발에 쓰는 개인 skill/hook을 패키지에 복사하지 않는다. 명령 입력은 `commands/initialize.py`, 공통 확인 입력은 `commands/prompts.py`가 담당한다. 실제 생성/수정/중단 복구는 기존 `installation/editing.py`와 같은 DB 기록을 사용한다.
+
+공통 오류는 프로젝트 발견이나 OS 구현을 참조하지 않는다. Windows 패키지도 프로젝트 발견, 계획과 DB를 불러오지 않는다. 계획 자료형과 입력 검증은 DB나 Windows 구현 없이 사용할 수 있다. 호출자가 이 기능을 조합하며 `__init__.py`에서 사용하지 않는 하위 구현을 일괄 로드하지 않는다. DB 기반은 계획 저장이나 초기화 조합을 불러오지 않는다. 최초 생성기는 DB 기반과 계획 저장을 조합하며 Windows의 `reserve_database`로 새 파일을 보호한다. 제품 내부의 동기 준비 함수를 받으면 같은 트랜잭션에서 기능별 준비까지 수행하며, 프로젝트 업무를 state에 직접 넣지 않는다. SQL은 `state/sql/`에 두고 표준 `importlib.resources`로 읽는다. 현재 작업 폴더에 의존하지 않으며, SQL 파일의 누락/접근/해독 오류는 DB 생성 전에 보고한다. 프로젝트 발견, 실제 WIKI 확인과 DB 조회는 `projects/config.py`의 JSON/값 해석을 사용한다. config가 discovery나 connection을 역으로 불러오지 않는다. 등록 목록의 번호 선택은 CLI가 담당하며 `projects/store.py`는 새 DB를 열지 않고 호출자가 제공한 트랜잭션을 사용한다. `projects/changes.py`도 받은 트랜잭션을 사용하고 DB를 새로 열지 않는다. 계획의 대상은 파일과 DB 연결로 구분해 그에 맞는 관측을 요구하며, DB 기반에 프로젝트 업무 코드를 역으로 넣지 않는다. SQL과 제품 템플릿은 wheel/소스 패키지의 현재 파일 대조로 확인하며, 실제 설치 명령의 검증과 구분한다.
 
 DB를 사용하는 다른 기능은 `state.database.transaction` 또는 최초 생성용 `state.initialization.initialize_database`를 호출한다. 경로/식별/실행 조건 검사와 저수준 연결은 `_`로 표시한 state 내부 보조 함수다. 초기화 조합은 같은 하위 기능 안에서 이를 재사용하며, 접두어를 실행 시 접근 차단으로 취급하지 않는다. 일반 명명 기준과 비교 근거는 개발 WIKI의 `development/standards.md`와 `discussions/development/package-layout.md`가 소유한다.
 
@@ -303,7 +305,7 @@ WIKI에서는 요구사항, 설계, 결정, 검증 결과를 구분하고 같은
 
 Codex 전달 옵션은 긴 옵션과 `--name=value` 문법으로 검사하고 일반 옵션의 존재/값/충돌은 현재 Codex가 진단한다. `tests/codex/test_options.py`는 모르는 옵션과 잘못된 호스트 값의 전달, 별도 명령/프롬프트 차단, 연결 대상 충돌과 경로 해석을 구분한다. `tests/codex/test_discovery.py`는 cmd 본문을 읽거나 실행하지 않는 것과 공개 bin 변경의 재발견을 검사한다. 실제 두 공식 설치의 오류 본문/종료 코드 및 Node 인계는 별도 Windows 관측으로 확인한다.
 
-프로젝트 자산의 같은 파일 저장은 `installation/edit_records.py`가 승인된 계획과 파일/사본 관측을 DB에 연결하고, `installation/editing.py`가 백업, 본문 저장, 재읽기와 중단 복구를 조합한다. `tests/installation/test_editing.py`는 실제 Windows 프로세스 종료, 확인 이후 사용자 편집, 접근 거부, 부가 스트림 보존과 정리 재시도를 검사한다. 저장 결과를 전체 설치 완료로 기록하지 않으며, 첫 설치 명령과 자산 이식에 연결한 실사용 검증은 별도로 수행한다.
+프로젝트 자산의 같은 파일 저장은 `installation/edit_records.py`가 승인된 계획과 파일/사본 관측을 DB에 연결하고, `installation/editing.py`가 백업, 본문 저장, 재읽기와 중단 복구를 조합한다. `tests/installation/test_editing.py`는 실제 Windows 프로세스 종료, 확인 이후 사용자 편집, 접근 거부, 부가 스트림 보존과 정리 재시도를 검사한다. 저장 결과를 전체 설치 완료로 기록하지 않으며, `tests/harness`에서 첫 설치 명령과 자산 이식, 부분 저장 확인/재개를 함께 검사한다. 실제 Codex의 신뢰/모델 사용은 설치된 패키지로 별도 확인한다.
 
 ### Windows CI
 

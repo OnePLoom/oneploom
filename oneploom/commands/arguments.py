@@ -50,6 +50,20 @@ def parse_args(argv):
     documents.add_argument("--scope", action="append", metavar="NAME", help="공통 자료에 더할 정확한 기능/흐름 이름")
     documents.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     documents.set_defaults(select=False)
+    initialize = commands.add_parser("init", help="WIKI 연결과 프로젝트 하네스의 최초 준비", allow_abbrev=False)
+    initialize.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
+    initialize.add_argument("--input", metavar="FILE", help="확인한 plan_ref/evidence의 JSON 파일 또는 표준 입력(-)")
+    mode = initialize.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true", help="파일 변경 없이 범위 조회")
+    mode.add_argument("--prepare", action="store_true", help="확인할 계획만 저장")
+    mode.add_argument("--apply", action="store_true", help="준비한 범위와 사용자 확인 적용")
+    mode.add_argument("--cancel", action="store_true", help="파일 적용 전의 계획을 확인하고 취소")
+    initialize.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
+    initialize.set_defaults(select=False)
+    followup = commands.add_parser("followup", help="프로젝트 복구 표시와 Codex 이벤트 처리", allow_abbrev=False)
+    followup.add_argument("mode", choices=("status", "mark", "pre-compact", "post-compact", "session-start"))
+    followup.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
+    followup.set_defaults(select=False, json=True)
     projects = commands.add_parser("projects", help="등록된 프로젝트 조회", allow_abbrev=False)
     actions = projects.add_subparsers(dest="action")
     listing = actions.add_parser("list", help="등록 목록 조회", allow_abbrev=False)
@@ -67,7 +81,7 @@ def parse_args(argv):
     if args.command == "projects" and args.action is None:
         projects.print_help()
         return None
-    if args.command in ("start", "resume", "connect", "docs"):
+    if args.command in ("start", "resume", "connect", "docs", "init", "followup"):
         if args.project is not None:
             if len(args.project) != 1 or not args.project[0].strip():
                 parser.error("project")
@@ -80,6 +94,8 @@ def parse_args(argv):
             args.codex = args.codex[0]
         if args.command == "connect" and args.apply and args.input is None:
             parser.error("apply requires input")
+        if args.command == "init" and (args.apply != (args.input is not None)):
+            parser.error("init input requires apply")
         if args.command == "resume" and args.session is not None and not args.session.strip():
             parser.error("session")
         if args.command == "docs" and args.list and args.scope:

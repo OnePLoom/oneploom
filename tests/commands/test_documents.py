@@ -66,6 +66,17 @@ class DocumentCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertIn("map.json 항목 1", body)
         self.assertIn("document_not_found", body)
 
+    def test_missing_map_returns_registered_roots_for_first_setup_without_creating_files(self):
+        self.mapping.unlink()
+        before = self.files()
+        code, body, errors = self.invoke("--list", "--json")
+        self.assertEqual((code, errors), (3, ""))
+        result = json.loads(body)
+        self.assertEqual(result["roots"], {"code": str(self.root), "wiki": str(self.wiki)})
+        self.assertIn("map_not_found", [issue["reason"] for issue in result["issues"]])
+        self.assertNotIn("PRIVATE_DOCUMENT_BODY", body)
+        self.assertEqual(self.files(), before)
+
     def test_no_connection_does_not_initialize_or_start_codex(self):
         self.path.unlink()
         before = self.files()

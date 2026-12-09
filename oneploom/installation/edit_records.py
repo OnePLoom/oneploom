@@ -45,7 +45,7 @@ def observation(value):
 
 def _relative(value):
     path = PureWindowsPath(value) if isinstance(value, str) else None
-    if (path is None or not path.parts or path.is_absolute() or path.drive
+    if (path is None or not path.parts or path.is_absolute() or path.drive or path.root
             or any(p in (".", "..") or ":" in p for p in path.parts)
             or any(p.casefold() in (".git", ".oneploom") for p in path.parts)):
         raise Problem("invalid_edit_target", "프로젝트 자산의 상대 경로가 필요합니다. Git과 개인 상태는 편집 대상이 아닙니다.", 2)
@@ -89,25 +89,35 @@ class FileEditJournal:
                 raise Problem("project_mismatch", "계획과 실제 프로젝트의 연결이 다릅니다. 기존 파일을 보존합니다.", 3)
             change = db.execute("SELECT unit_id,action,target,details_json FROM changes WHERE plan_id=? AND change_id=?",
                                 (ref.plan_id, change_id)).fetchone()
-            if change is None or change[1:3] != ("modify", "file"):
-                raise Problem("invalid_edit_request", "기존 파일의 수정 계획만 같은 파일 저장으로 처리합니다.", 2)
+            if change is None or change[1] not in ("create", "modify") or change[2] != "file":
+                raise Problem("invalid_edit_request", "프로젝트 파일의 생성 또는 수정 계획이 필요합니다.", 2)
             details = json.loads(change[3])
             if set(details) != {"path", "before", "after_sha256", "after_size"}:
                 raise Problem("invalid_edit_request", "파일 변경에는 원래 관측과 완성할 본문의 해시/크기가 필요합니다.", 2)
-            before = observation(details["before"])
+            creating = change[1] == "create"
+            if creating and details["before"] is not None:
+                raise Problem("invalid_edit_request", "생성 계획은 기존 파일이 없는 범위만 지정해야 합니다.", 2)
+            before = None if creating else observation(details["before"])
             # 완성본 해시/크기도 같은 관측 값 검사로 검증한다.
-            observation({**asdict(before), "sha256": details["after_sha256"], "size": details["after_size"]})
+            observation({"identity": "0" * 64, "file_id": "0" * 64,
+                         "sha256": details["after_sha256"], "size": details["after_size"]})
             relative = _relative(details["path"])
             intent = {"project_root": str(root), "project_identity": connection[2],
-                      "path": str(relative), "before": asdict(before),
+                      "path": str(relative), "before": asdict(before) if before else None,
                       "after_sha256": details["after_sha256"], "after_size": details["after_size"]}
-            rows = db.execute("SELECT f.attempt_id,f.intent_json FROM file_edits f JOIN attempts a ON a.id=f.attempt_id "
-                              "WHERE a.plan_id=? AND f.change_id=?", (ref.plan_id, change_id)).fetchall()
+            rows = db.execute("SELECT f.attempt_id,f.intent_json,f.result_json FROM file_edits f JOIN attempts a ON a.id=f.attempt_id "
+                              "WHERE a.plan_id=? AND f.change_id=? ORDER BY a.sequence DESC", (ref.plan_id, change_id)).fetchall()
+            retry = False
             if rows:
-                if len(rows) != 1 or json.loads(rows[0][1]) != intent:
+                if any(json.loads(row[1]) != intent for row in rows):
                     raise Problem("edit_record_conflict", "같은 파일 변경의 기존 기록이 다릅니다. 새 사본을 늘리지 않습니다.", 3)
-                return cls(state_root, review.db_id, rows[0][0], change_id)
-            existing = db.execute("SELECT id,state FROM attempts WHERE plan_id=? AND unit_id=? AND kind='apply'",
+                result = json.loads(rows[0][2]) if rows[0][2] else None
+                retry = result is not None and result["status"] == EditPhase.RESTORED
+                if not retry:
+                    return cls(state_root, review.db_id, rows[0][0], change_id)
+                db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE id=? AND state='prepared'",
+                           (datetime.now(timezone.utc).isoformat(), rows[0][0]))
+            existing = db.execute("SELECT id,state FROM attempts WHERE plan_id=? AND unit_id=? AND kind='apply' AND state='prepared'",
                                   (ref.plan_id, change[0])).fetchall()
             if existing:
                 if len(existing) != 1 or existing[0][1] != "prepared":
@@ -122,9 +132,16 @@ class FileEditJournal:
                            (attempt_id, ref.task_id, ref.plan_id, change[0], sequence,
                             json_object({"scope_hash": review.sha256, "decision_id": decision_id}), now))
             db.execute("INSERT INTO attempt_changes VALUES(?,?,?,?)", (attempt_id, ref.plan_id, change[0], change_id))
-            progress = {"phase": EditPhase.PREPARING.value, "directory": "edit-" + str(uuid4())}
+            progress = {"phase": EditPhase.PREPARING.value}
+            if not creating:
+                progress["directory"] = "edit-" + str(uuid4())
             db.execute("INSERT INTO file_edits VALUES(?,?,?,?,NULL)",
                        (attempt_id, change_id, json_object(intent), json_object(progress)))
+            if creating:
+                order = db.execute("SELECT coalesce(max(write_order),0)+1 FROM attempt_files WHERE task_id=?", (ref.task_id,)).fetchone()[0]
+                db.execute("INSERT INTO attempt_files(attempt_id,change_id,slot,task_id,write_order,root,path,before_presence,"
+                           "after_presence,after_sha256,observation) VALUES(?,?,'target',?,?,'code',?,'missing','file',?,'pending')",
+                           (attempt_id, change_id, ref.task_id, order, str(relative), intent["after_sha256"]))
         return cls(state_root, review.db_id, attempt_id, change_id)
 
     def record(self):
