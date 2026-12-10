@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
+from tests.harness.fixtures import prepare
+
 from oneploom.harness import bundle, installation
 from oneploom.installation import editing
 from tests.projects.fixtures import ConnectionFixture
@@ -22,16 +24,16 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
         self.evidence = {"channel": "terminal", "response": "y"}
 
     def install(self):
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         installation.apply(self.root, plan.reference(), evidence=self.evidence)
         return plan
 
     def test_preview_is_read_only_and_unapproved_plan_does_not_create_assets(self):
         before = self.files()
         view = installation.preview(self.root)
-        self.assertEqual(view["status"], "preview")
+        self.assertEqual(view["status"], "analysis_required")
         self.assertEqual(self.files(), before)
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         with self.assertRaises(Problem) as caught:
             installation.apply(self.root, plan.reference())
         self.assertEqual(caught.exception.reason, "harness_confirmation_required")
@@ -46,7 +48,7 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
         skill = self.root / ".agents/skills/oneploom-verify/SKILL.md"
         skill.write_bytes(skill.read_bytes() + "\n팀 추가 정책\n".encode())
         before = self.files()
-        same = installation.prepare(self.root)
+        same = prepare(self.root)
         self.assertEqual(same.reference(), plan.reference())
         self.assertTrue(installation.apply(self.root, plan.reference())["reused"])
         self.assertEqual(self.files(), before)
@@ -100,10 +102,10 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
         target = self.root / "oneploom/followup.py"
         target.parent.mkdir()
         target.write_bytes(b"user content")
-        self.assert_rejected("harness_assets_conflict", lambda: installation.prepare(self.root))
+        self.assert_rejected("harness_assets_conflict", lambda: prepare(self.root))
 
     def test_changed_existing_config_stops_before_any_asset_write(self):
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         path = self.root / ".codex/config.toml"
         path.parent.mkdir()
         path.write_bytes(b'model = "changed"')
@@ -111,12 +113,12 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
         self.assertFalse((self.root / "oneploom").exists())
 
     def test_cancelled_plan_keeps_history_and_new_plan_uses_changed_files(self):
-        first = installation.prepare(self.root)
+        first = prepare(self.root)
         agents = self.root / "AGENTS.md"
         agents.write_bytes(b"new user instructions")
         installation.cancel(self.root, first.reference(), evidence=self.evidence)
         self.assertIsNone(installation.read_installation(self.root))
-        second = installation.prepare(self.root)
+        second = prepare(self.root)
         self.assertNotEqual(first.reference(), second.reference())
         installation.apply(self.root, second.reference(), evidence=self.evidence)
         self.assertTrue(agents.read_bytes().startswith(b"new user instructions"))
@@ -126,7 +128,7 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
             installation.apply(self.root, first.reference(), evidence=self.evidence)
 
     def test_cancel_does_not_discard_started_file_application(self):
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         with patch.object(editing, "_write_body", side_effect=RuntimeError("interrupted")), self.assertRaises(RuntimeError):
             installation.apply(self.root, plan.reference(), evidence=self.evidence)
         self.assert_rejected("harness_apply_started", lambda: installation.cancel(self.root, plan.reference(), evidence=self.evidence))
@@ -137,7 +139,7 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
         self.assert_rejected("harness_apply_started", lambda: installation.cancel(self.root, plan.reference(), evidence=self.evidence))
 
     def test_interruption_after_a_file_write_resumes_same_plan_without_duplicate_assets(self):
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         write = editing._write_body
         stopped = False
         def interrupt(stream, path, content):
@@ -150,12 +152,12 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
         with patch.object(editing, "_write_body", interrupt), self.assertRaises(RuntimeError):
             installation.apply(self.root, plan.reference(), evidence=self.evidence)
         self.assertFalse(installation.read_installation(self.root).completed)
-        self.assertEqual(installation.prepare(self.root).reference(), plan.reference())
+        self.assertEqual(prepare(self.root).reference(), plan.reference())
         installation.apply(self.root, plan.reference())
         self.assertTrue(installation.read_installation(self.root).completed)
 
     def test_partial_file_from_interruption_is_not_overwritten_as_empty_or_finished(self):
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         def partial(stream, path, content):
             stream.write(content[:8])
             stream.flush()
@@ -170,7 +172,7 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(self.files(), before)
 
     def test_existing_file_inserted_after_approval_is_preserved(self):
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         name = plan.scope()["changes"][0]["details"]["path"]
         target = self.root / name
         target.parent.mkdir(parents=True)

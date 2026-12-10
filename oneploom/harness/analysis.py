@@ -1,0 +1,89 @@
+"""최초 통합에만 설치된 Codex를 사용한다. 분석 결과와 실제 파일 적용은 분리한다."""
+
+from importlib.resources import files
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import tomllib
+
+from ..codex.discovery import discover_codex
+from ..codex.options import parse_options
+from ..errors import Problem
+from ..platforms.windows.process import run_console
+from ..projects.config import parse_json
+from ..projects.loading import load_connection
+from . import bundle, integration
+from .installation import inspect_assets
+
+
+_ANALYSIS_SETTINGS = {"--model", "--profile", "--config", "--enable", "--disable", "--strict-config", "--oss", "--local-provider"}
+
+
+def settings_key(arguments):
+    """미적용 후보에 다른 프로필/설정 옵션을 섞지 않는다. 옵션 원문은 기록에 복제하지 않는다."""
+    values = [value for value in arguments if value.partition("=")[0] in _ANALYSIS_SETTINGS]
+    return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _instruction_options(arguments):
+    """파일에 없는 이번 호출의 지침 옵션만 분석에 전달한다. 다른 config 원문은 복사하지 않는다."""
+    result = {}
+    for argument in arguments:
+        name, separator, value = argument.partition("=")
+        if name == "--profile" and separator:
+            result["profile"] = value
+        elif name == "--config" and separator:
+            try:
+                data = tomllib.loads(value)
+            except ValueError:
+                continue  # 옵션 진단은 실제 Codex가 수행한다.
+            for key in ("project_doc_fallback_filenames", "project_doc_max_bytes"):
+                if key in data:
+                    result[key] = data[key]
+    return result
+
+
+def analyze(root, *, codex_path=None, arguments=()):
+    """모델/프로필은 상속한다. 분석의 셸은 읽기 전용이고 결과는 비공개 임시 위치로 받는다."""
+    connection = load_connection(root)
+    parse_options(arguments, root=root, wiki_root=connection.wiki_root, cwd=Path.cwd())
+    # 형식/이름 충돌처럼 모델이 필요 없는 실패는 사용량이 생기기 전에 확인한다.
+    inspect_assets(root)
+    executable = discover_codex(explicit_path=codex_path, saved_path=connection.codex_path)
+    settings = [value for value in arguments if value.partition("=")[0] in _ANALYSIS_SETTINGS]
+    guards = {name: integration.read_source(root, name)[0]
+              for name in ("AGENTS.override.md", "AGENTS.md", ".codex/config.toml", ".codex/hooks.json", *bundle.assets())}
+    source = files(__package__) / "templates"
+    prompt = (source / "integration.md").read_text(encoding="utf-8")
+    instruction_options = _instruction_options(arguments)
+    prompt += "\n<explicit_instruction_options>\n" + json.dumps(instruction_options, ensure_ascii=False) + "\n</explicit_instruction_options>\n"
+    prompt += "\n<observed_sources>\n" + json.dumps(
+        [{"path": name, "exists": before is not None} for name, before in guards.items()],
+        ensure_ascii=False) + "\n</observed_sources>\n"
+    prompt += "\n<oneploom_contract>\n" + (source / "instructions.md").read_text(encoding="utf-8") + "\n</oneploom_contract>\n"
+    prompt += "\n<available_assets>\n" + json.dumps({name: body.decode("utf-8") for name, body in bundle.assets().items()}, ensure_ascii=False) + "\n</available_assets>\n"
+    # .oneploom 전체의 쓰기 권한을 분석 모델에 추가하지 않는다. 파일은 Codex 실행기가 쓴다.
+    with tempfile.TemporaryDirectory(prefix="integration-", dir=root / ".oneploom/state") as folder:
+        schema_path, result_path = Path(folder) / "schema.json", Path(folder) / "result.json"
+        schema_path.write_text(json.dumps(integration.schema(), ensure_ascii=False), encoding="utf-8")
+        command = (*executable.command, "exec", *settings, "--cd", str(root), "--sandbox=read-only",
+                   "--ephemeral", "--output-schema", str(schema_path), "--output-last-message", str(result_path), "-")
+        try:
+            code = run_console(command, root, input_text=prompt, stdout=subprocess.DEVNULL)
+        except OSError as error:
+            raise Problem("harness_analysis_start_failed", "Codex 분석을 시작하지 못했습니다. 현재 설치와 실행 권한을 확인하고 init을 다시 실행해 주세요.", 3) from error
+        if code:
+            raise Problem("harness_analysis_failed", "Codex 분석이 완료되지 않았습니다. 앞선 Codex 안내에서 인증, 사용량 또는 옵션 오류를 확인하고 init을 다시 실행해 주세요. 파일 적용은 시작하지 않았습니다.", 3)
+        try:
+            proposal = parse_json(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError, RecursionError) as error:
+            raise Problem("harness_analysis_invalid", "Codex의 완전한 분석 결과를 읽지 못했습니다. 원본은 적용하지 않았으며 init으로 다시 분석할 수 있습니다.", 3) from error
+        reviewed = integration.validate(root, proposal, observed_sources=guards)
+        if ("project_doc_fallback_filenames" in instruction_options
+                and proposal["fallback_names"] != instruction_options["project_doc_fallback_filenames"]):
+            raise Problem("harness_analysis_invalid", "Codex의 후보가 이번 호출에서 지정한 대체 지침 이름과 다릅니다. "
+                          "원본은 적용하지 않았습니다. 같은 옵션으로 init을 다시 검토해 주세요.", 3)
+        return replace(reviewed, settings_key=settings_key(arguments))

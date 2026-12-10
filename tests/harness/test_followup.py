@@ -5,6 +5,8 @@ import os
 import unittest
 
 from oneploom.errors import Problem
+from tests.harness.fixtures import prepare
+
 from oneploom.harness import followup, installation
 from tests.projects.fixtures import ConnectionFixture
 
@@ -15,7 +17,7 @@ class FollowupTests(ConnectionFixture, unittest.TestCase):
         super().setUp()
         self.old.mkdir()
         (self.root / ".gitignore").write_text("/.oneploom/\n", encoding="utf-8")
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         installation.apply(self.root, plan.reference(), evidence={"channel": "terminal", "response": "y"})
         self.folder = self.root / ".oneploom/followup"
 

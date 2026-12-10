@@ -11,9 +11,9 @@ from ..installation.planning import confirm_request, inspect_request, prepare_re
 from ..installation.release import load_release
 from ..plans.store import read_current_decision
 from ..platforms.windows.environment import notify_environment
-from ..projects.config import parse_json
 from .arguments import Parser
 from .prompts import confirm
+from .inputs import read_json
 
 
 def parse_args(argv):
@@ -44,8 +44,7 @@ def parse_args(argv):
 
 def read_confirmation(args, stream):
     try:
-        body = stream.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
-        value = parse_json(body)
+        value = read_json(args.input, stream)
         if (not isinstance(value, dict) or set(value) != {"plan_ref", "decision", "evidence"}
                 or not isinstance(value["plan_ref"], dict)):
             raise ValueError("confirmation fields")

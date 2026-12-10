@@ -48,7 +48,7 @@ def _read(path):
         raise
 
 
-def _inventory(root):
+def inspect_assets(root):
     """신규 배포 자산과 기존 파일을 분리한다. 폴더 이름/본문 일치로 소유를 얻지 않는다."""
     templates = bundle.assets()
     before = {name: _read(root / name) for name in templates}
@@ -59,13 +59,6 @@ def _inventory(root):
     # 완전한 기존 적용본은 사용 후보로만 재사용한다. 공식 과거 원본/소유로 편입하지 않는다.
     candidates = {} if present else templates.copy()
     preserved = {name: asdict(observed) for name, (observed, _) in before.items() if observed}
-    name = "AGENTS.override.md" if _read(root / "AGENTS.override.md")[0] else "AGENTS.md"
-    before[name] = _read(root / name)
-    generated = bundle.instructions(before[name][1])
-    if generated != before[name][1]:
-        candidates[name] = generated
-    else:
-        preserved[name] = asdict(before[name][0])
     before[".codex/config.toml"] = _read(root / ".codex/config.toml")
     config, config_body = before[".codex/config.toml"]
     preserved[".codex/config.toml"] = asdict(config) if config else None
@@ -76,7 +69,9 @@ def _inventory(root):
     else:
         existing = before[".codex/hooks.json"][0]
         preserved[".codex/hooks.json"] = asdict(existing) if existing else None
-    return before, candidates, preserved, name
+    for source in candidates:
+        preserved.pop(source, None)
+    return before, candidates, preserved
 
 
 def read_installation(root):
@@ -109,28 +104,40 @@ def preview(root):
         return {"status": "ready" if existing.completed else "prepared", "plan_ref": existing.reference(),
                 "changes": [{"path": c["details"]["path"], "action": c["action"]} for c in scope["changes"]],
                 "reused": list(scope["change"]["context"]["preserved"])}
-    before, candidates, preserved, _ = _inventory(root)
-    return {"status": "preview", "changes": [{"path": name, "action": "modify" if before.get(name, (None,))[0] else "create"}
-                                              for name in candidates], "reused": list(preserved)}
+    return {"status": "analysis_required", "changes": [], "reused": [],
+            "message": "최초 통합은 Codex가 기존 규칙을 분석한 뒤 변경 후보를 만듭니다. init으로 분석과 적용 전 검토를 진행해 주세요."}
 
 
-def prepare(root):
+def prepare(root, *, reviewed=None):
     if find_state_database(root) is None:
         raise Problem("connection_setup_required", "먼저 init을 대화형으로 실행하거나 connect로 WIKI 연결을 준비해 주세요.", 3)
     with directory_ownership(root), protected_state_exclusion(root):
         existing = read_installation(root)
         if existing:
             return existing
+        if reviewed is None:
+            raise Problem("harness_analysis_required", "최초 통합의 Codex 분석이 필요합니다. init 또는 init --prepare로 후보를 먼저 확인해 주세요.", 3)
         load_connection(root)
         path = find_state_database(root)
-        before, candidates, preserved, instructions_path = _inventory(root)
+        before, candidates, preserved = inspect_assets(root)
+        for source, expected in reviewed.sources.items():
+            before[source] = _read(root / source)
+            actual = before[source][0]
+            if (asdict(actual) if actual else None) != expected:
+                raise Problem("harness_inputs_changed", "분석한 원문이 계획 저장 전에 달라졌습니다. init으로 현재 파일을 다시 확인해 주세요.", 3)
+            preserved[source] = expected
+        candidates.update(reviewed.candidates)
+        for source in candidates:
+            preserved.pop(source, None)
+        instructions_path = reviewed.instructions_path
         identifiers = [str(uuid4()) for _ in range(3)]
         changes = tuple(PlanChange(name, i, "modify" if before.get(name, (None,))[0] else "create",
                                    {"path": name, "before": asdict(before[name][0]) if before.get(name, (None,))[0] else None,
                                     "after_sha256": hashlib.sha256(content).hexdigest(), "after_size": len(content)})
                         for i, (name, content) in enumerate(candidates.items()))
         context = {"version": __version__, "candidates": {name: base64.b64encode(body).decode("ascii") for name, body in candidates.items()},
-                   "preserved": preserved, "instructions_path": instructions_path}
+                   "preserved": preserved, "instructions_path": instructions_path, "analysis": reviewed.review,
+                   "analysis_settings_key": reviewed.settings_key}
         with inspect_database(path) as db:
             db_id = db.execute("SELECT db_id FROM metadata").fetchone()[0]
             project_id = db.execute("SELECT project_id FROM current_connection WHERE singleton=1").fetchone()[0]
@@ -206,6 +213,9 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None):
         _check_preserved(root, scope["change"]["context"]["preserved"])
         with transaction(current.state_path, db_id=current.review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
             ref, = current.review.plans
+            if not db.execute("SELECT 1 FROM attempts WHERE plan_id=? AND kind='apply'", (ref.plan_id,)).fetchone():
+                # 첫 쓰기 전에 전체 원문을 확인한다. 뒤쪽 파일의 변경을 앞쪽 파일 저장 후 발견하지 않는다.
+                _check_preserved(root, {c["details"]["path"]: c["details"]["before"] for c in scope["changes"]})
             decision = read_current_decision(db, ref.plan_id)
             approved = decision and decision[3] == PlanDecision.APPROVED and decision[4] == current.review.sha256
             if evidence is not None:

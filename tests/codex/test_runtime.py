@@ -12,6 +12,7 @@ from oneploom.codex.discovery import CodexInstallation, InstallationKind
 from oneploom.codex.runtime import prepare_launch, run_launch
 from oneploom.errors import Problem
 from oneploom.projects.connection import Connection
+from oneploom.platforms.windows.process import run_console
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 대화 실행 인계")
@@ -157,8 +158,20 @@ class RuntimeTests(unittest.TestCase):
         with patch("oneploom.codex.runtime.load_connection", return_value=self.connection), patch("subprocess.Popen") as start:
             start.return_value.wait.return_value = 0
             self.assertEqual(run_launch(launch), 0)
-        start.assert_called_once_with(launch.command, cwd=self.root)
+        self.assertEqual(start.call_count, 1)
+        self.assertEqual(start.call_args.args, (launch.command,))
+        self.assertEqual(start.call_args.kwargs["cwd"], self.root)
+        for name in ("env", "stdin", "stdout", "stderr"):
+            self.assertIsNone(start.call_args.kwargs.get(name))
         start.return_value.wait.assert_called_once_with()
+
+    def test_analysis_child_receives_large_utf8_input_and_keeps_exit_status(self):
+        target = self.root / "received.txt"
+        body = "한글 입력 보존\n" * 5000
+        command = (sys.executable, "-B", "-X", "utf8", "-c",
+                   "import sys; from pathlib import Path; Path(sys.argv[1]).write_text(sys.stdin.read(),encoding='utf-8'); sys.exit(17)", str(target))
+        self.assertEqual(run_console(command, self.root, input_text=body, stdout=subprocess.DEVNULL), 17)
+        self.assertEqual(target.read_text(encoding="utf-8"), body)
 
     def test_start_failure_is_sanitized(self):
         launch = self.prepare()

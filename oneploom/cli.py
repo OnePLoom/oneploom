@@ -13,6 +13,7 @@ from .commands import documents
 from .commands import initialize
 from .harness import followup
 from .codex.runtime import prepare_launch, run_launch
+from .codex.options import parse_options
 from .projects.connect import resume_connection
 from .projects.discovery import read_catalog, resolve_project
 from .projects.loading import load_connection
@@ -68,7 +69,8 @@ def main(argv=None):
                     connection, setup_code = initialize.ensure_connection(root, sys.stdin, sys.stdout)
                     if setup_code:
                         return setup_code
-                    setup_code = initialize.ensure_harness(root, sys.stdin, sys.stdout)
+                    parse_options(args.forwarded, root=root, wiki_root=connection.wiki_root, cwd=cwd)
+                    setup_code = initialize.ensure_harness(root, sys.stdin, sys.stdout, codex_path=args.codex, arguments=args.forwarded)
                     if setup_code:
                         return setup_code
                 launch = prepare_launch(root, connection, operation=args.command,

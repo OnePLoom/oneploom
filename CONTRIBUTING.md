@@ -305,7 +305,7 @@ WIKI에서는 요구사항, 설계, 결정, 검증 결과를 구분하고 같은
 
 Codex 전달 옵션은 긴 옵션과 `--name=value` 문법으로 검사하고 일반 옵션의 존재/값/충돌은 현재 Codex가 진단한다. `tests/codex/test_options.py`는 모르는 옵션과 잘못된 호스트 값의 전달, 별도 명령/프롬프트 차단, 연결 대상 충돌과 경로 해석을 구분한다. `tests/codex/test_discovery.py`는 cmd 본문을 읽거나 실행하지 않는 것과 공개 bin 변경의 재발견을 검사한다. 실제 두 공식 설치의 오류 본문/종료 코드 및 Node 인계는 별도 Windows 관측으로 확인한다.
 
-프로젝트 자산의 같은 파일 저장은 `installation/edit_records.py`가 승인된 계획과 파일/사본 관측을 DB에 연결하고, `installation/editing.py`가 백업, 본문 저장, 재읽기와 중단 복구를 조합한다. `tests/installation/test_editing.py`는 실제 Windows 프로세스 종료, 확인 이후 사용자 편집, 접근 거부, 부가 스트림 보존과 정리 재시도를 검사한다. 저장 결과를 전체 설치 완료로 기록하지 않으며, `tests/harness`에서 첫 설치 명령과 자산 이식, 부분 저장 확인/재개를 함께 검사한다. 실제 Codex의 신뢰/모델 사용은 설치된 패키지로 별도 확인한다.
+프로젝트 자산의 같은 파일 저장은 `installation/edit_records.py`가 승인된 계획과 파일/사본 관측을 DB에 연결하고, `installation/editing.py`가 백업, 본문 저장, 재읽기와 중단 복구를 조합한다. `tests/installation/test_editing.py`는 실제 Windows 프로세스 종료, 확인 이후 사용자 편집, 접근 거부, 부가 스트림 보존과 정리 재시도를 검사한다. 저장 결과를 전체 설치 완료로 기록하지 않으며, `tests/harness`에서 첫 설치 명령과 자산 이식, 부분 저장 확인/재개를 함께 검사한다. 실제 Codex의 신뢰/모델 사용은 설치된 패키지로 별도 확인한다. `tests/harness/test_integration.py`는 분석 원문과 승인 후보, 지침 우선순위와 계획 전후 변경을 검사한다. `tests/commands/test_inputs.py`는 최초 준비·연결·명령 관리의 UTF-8 JSON을 파일과 파이프로 대조하며, 단위 검사에서 대신 만든 AI 응답을 의미 분석의 성공으로 계산하지 않는다.
 
 ### Windows CI
 
