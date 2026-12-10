@@ -6,19 +6,6 @@ from oneploom.harness import bundle
 
 
 class BundleTests(unittest.TestCase):
-    def test_instructions_preserve_original_bytes_and_user_edits(self):
-        before = b"\xef\xbb\xbf# Team\r\nPreserve this line\r\n"
-        generated = bundle.instructions(before)
-        self.assertTrue(generated.startswith(before))
-        edited = generated.replace(b"## OnepLoom", b"## Custom OnepLoom")
-        self.assertEqual(bundle.instructions(edited), edited)
-        self.assertNotIn(b"\n", generated.replace(b"\r\n", b""))
-
-    def test_incomplete_and_duplicate_managed_regions_are_not_appended(self):
-        for body in (bundle.BEGIN, bundle.END, bundle.END + bundle.BEGIN, bundle.BEGIN * 2 + bundle.END):
-            with self.subTest(body=body), self.assertRaises(Problem):
-                bundle.instructions(body.encode())
-
     def test_hooks_preserve_unrelated_handlers_and_reuse_inline_registration(self):
         original = {"description": "existing", "future": {"x": 4}, "hooks": {"PreToolUse": [
             {"matcher": "Edit", "hooks": [{"type": "command", "command": "team-check"}]}]}}

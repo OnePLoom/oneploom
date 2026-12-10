@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
+from tests.harness.fixtures import prepare
+
 from oneploom.harness import bundle, installation
 from oneploom.installation import editing
 from tests.projects.fixtures import ConnectRequestFixture
@@ -16,7 +18,7 @@ from tests.projects.fixtures import ConnectRequestFixture
 @unittest.skipUnless(os.name == "nt", "Windows 최초 설치의 실제 프로세스 중단")
 class InstallationRecoveryTests(ConnectRequestFixture, unittest.TestCase):
     def crash(self, target="SKILL.md", phase="partial"):
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", "tests.harness.crash_worker",
                                  str(self.root), target, phase], capture_output=True,
                                 cwd=Path(__file__).resolve().parents[2], timeout=60)
@@ -127,7 +129,7 @@ class InstallationRecoveryTests(ConnectRequestFixture, unittest.TestCase):
     def test_restored_write_failure_retries_with_a_new_attempt_and_same_approval(self):
         original = b"# Existing rules\n"
         (self.root / "AGENTS.md").write_bytes(original)
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         write = editing._write_body
         stopped = False
 

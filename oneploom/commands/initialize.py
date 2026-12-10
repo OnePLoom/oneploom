@@ -2,22 +2,20 @@
 
 from argparse import Namespace
 import json
-from pathlib import Path
 
 from ..errors import Problem
-from ..harness import installation
-from ..projects.config import parse_json
+from ..harness import analysis, installation, integration
 from ..projects.connect import resume_connection
 from .connect import run as connect_run
 from .prompts import confirm
+from .inputs import read_json
 
 
 def read_request(args, stream):
     if args.input is None:
         return {}
     try:
-        raw = stream.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
-        value = parse_json(raw)
+        value = read_json(args.input, stream)
         if not isinstance(value, dict) or (set(value) - {"plan_ref", "evidence", "recovery_ref", "decision"} or not {"plan_ref", "evidence"} <= set(value)):
             raise ValueError("input fields")
         if value.get("decision", "approved") not in ("approved", "cancelled") or (value.get("decision") == "cancelled" and "recovery_ref" in value):
@@ -42,8 +40,8 @@ def ensure_connection(root, stream, output):
 def run(root, args, stream, output, *, connected=False):
     if args.preview:
         result = installation.preview(root)
-        return {"operation": "init", "stage": "plan", **result,
-                "message": "하네스 자산의 준비 범위를 조회했습니다. 파일과 설정은 수정하지 않았습니다."}, 0
+        return {"operation": "init", "stage": "plan",
+                "message": "하네스 자산의 준비 범위를 조회했습니다. 파일과 설정은 수정하지 않았습니다.", **result}, 0
     data = read_request(args, stream)
     if getattr(args, "cancel", False) or data.get("decision") == "cancelled":
         current = installation.read_installation(root)
@@ -68,11 +66,26 @@ def run(root, args, stream, output, *, connected=False):
         _, code = ensure_connection(root, stream, output)
         if code:
             return {"operation": "init", "stage": "connection", "status": "cancelled", "message": "최초 연결을 중단했습니다."}, code
-    plan = installation.prepare(root)
+    plan = installation.read_installation(root)
+    if plan is None:
+        if args.apply:
+            raise Problem("harness_plan_changed", "적용할 기존 계획이 없습니다. init --prepare로 먼저 후보를 확인해 주세요.", 3)
+        if (args.json or not stream.isatty()) and not args.prepare:
+            raise Problem("harness_analysis_required", "최초 통합에는 Codex 분석이 필요합니다. AI 사용을 허용할 때 init --prepare로 후보를 준비해 주세요.", 3)
+        if not args.json:
+            print("현재 Codex의 모델/프로필로 기존 규칙을 분석합니다. AI 사용량이 발생하며, 이번 분석의 셸은 읽기 전용입니다. "
+                  "분석 뒤 변경 전후를 확인받고 적용합니다. 이후 일반 시작에서는 이 분석을 반복하지 않습니다.", file=output, flush=True)
+        reviewed = analysis.analyze(root, codex_path=getattr(args, "codex", None), arguments=getattr(args, "forwarded", ()))
+        plan = installation.prepare(root, reviewed=reviewed)
     scope = plan.scope()
+    expected_settings = scope["change"]["context"].get("analysis_settings_key")
+    if not plan.completed and expected_settings is not None and expected_settings != analysis.settings_key(getattr(args, "forwarded", ())):
+        raise Problem("harness_analysis_settings_changed", "후보를 분석할 때와 Codex 설정 옵션이 다릅니다. 같은 옵션으로 다시 실행하거나, "
+                      "파일 적용 전이면 init --cancel 후 새 옵션으로 후보를 준비해 주세요.", 3)
     result = {"operation": "init", "stage": "assets", "plan_ref": plan.reference(),
               "changes": [{"path": c["details"]["path"], "action": c["action"]} for c in scope["changes"]],
-              "reused": list(scope["change"]["context"]["preserved"]), "status": "prepared"}
+              "reused": list(scope["change"]["context"]["preserved"]), "status": "prepared",
+              "review": scope["change"]["context"].get("analysis")}
     if args.apply and data["plan_ref"] != plan.reference():
         raise Problem("harness_plan_changed", "현재 프로젝트의 준비한 plan_ref와 입력이 다릅니다. init --preview로 확인해 주세요.", 3)
     if plan.completed:
@@ -114,8 +127,18 @@ def run(root, args, stream, output, *, connected=False):
                       "진행하면 현재 본문을 로컬 DB에 보존한 뒤, 처음 확인한 설치 내용으로 다시 저장합니다.", file=output)
                 question = "이 파일을 보존하고 준비한 내용으로 다시 저장할까요?"
             else:
+                review = result["review"]
+                if review:
+                    print(f"검토한 프로젝트 지침: {review['instructions_path']}", file=output)
+                    descriptions = {"reuse": "기존 규칙 사용", "add": "부족한 연결 추가", "conflict": "충돌하는 부분 변경"}
+                    for finding in review["findings"]:
+                        print(f"  {integration.REQUIREMENTS[finding['requirement']]} ({descriptions[finding['disposition']]}): "
+                              f"{finding['reason']}", file=output)
+                    for change in review["edits"]:
+                        print(f"\n파일: {change['path']}\n변경 전:\n{change['before'] or '(하단 추가)'}"
+                              f"\n변경 후:\n{change['after']}\n이유: {change['reason']}\n영향: {change['impact']}", file=output)
                 for change in result["changes"]:
-                    print(f"  {'추가' if change['action'] == 'create' else '기존 내용 보존 후 연결 추가'}: {change['path']}", file=output)
+                    print(f"  {'추가' if change['action'] == 'create' else '검토한 범위 변경'}: {change['path']}", file=output)
                 print("기존 개인 자산과 설정은 보존합니다. 기기별 경로와 설치 기준은 Git에서 제외한 로컬 DB에 저장합니다.", file=output)
                 question = "이 하네스 준비를 적용할까요?"
             response, agreed = confirm(stream, output, question, default=False)
@@ -126,8 +149,8 @@ def run(root, args, stream, output, *, connected=False):
                      "Codex에서 프로젝트 신뢰와 /hooks의 OnepLoom 항목을 확인해 주세요. 호스트 승인과 실제 AI 사용은 아직 확인하지 않았습니다."}, 0
 
 
-def ensure_harness(root, stream, output):
-    options = Namespace(input=None, json=False, preview=False, prepare=False, apply=False)
+def ensure_harness(root, stream, output, *, codex_path=None, arguments=()):
+    options = Namespace(input=None, json=False, preview=False, prepare=False, apply=False, codex=codex_path, forwarded=arguments)
     result, code = run(root, options, stream, output, connected=True)
     print(result["message"], file=output)
     return code

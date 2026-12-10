@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+from dataclasses import replace
 import io
 import json
 import os
@@ -8,7 +9,10 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.cli import main
+from tests.harness.fixtures import prepare, reviewed
+
 from oneploom.harness import installation
+from oneploom.harness import analysis
 from oneploom.installation import editing
 from tests.projects.fixtures import ConnectRequestFixture
 
@@ -20,6 +24,12 @@ class Terminal(io.StringIO):
 
 @unittest.skipUnless(os.name == "nt", "Windows 최초 준비 명령")
 class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        analysis = patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed)
+        analysis.start()
+        self.addCleanup(analysis.stop)
+
     def invoke(self, args, response="", *, terminal=False):
         stream = Terminal(response) if terminal else io.StringIO(response)
         output = Terminal() if terminal else io.StringIO()
@@ -75,8 +85,34 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertIn("systemMessage", result)
         self.assertNotIn(str(self.root), out)
 
+    def test_pending_candidate_requires_the_same_analysis_settings_and_completed_install_does_not(self):
+        def analyze(root, **options):
+            return replace(reviewed(root), settings_key=analysis.settings_key(options["arguments"]))
+        with patch("oneploom.commands.initialize.analysis.analyze", side_effect=analyze) as called:
+            code, out = self.invoke(["init", "--prepare", "--json", "--", "--profile=team"])
+            self.assertEqual(code, 0, out)
+            reference = json.loads(out)["plan_ref"]
+            data = json.dumps({"plan_ref": reference, "evidence": self.evidence})
+            args = ["init", "--apply", "--input", "-", "--json", "--"]
+            code, out = self.invoke(args + ["--profile=other"], data)
+            self.assertEqual(code, 3, out)
+            self.assertEqual(json.loads(out)["reason"], "harness_analysis_settings_changed")
+            self.assertFalse((self.root / "AGENTS.md").exists())
+            code, out = self.invoke(args + ["--profile=team"], data)
+            self.assertEqual(code, 0, out)
+            code, out = self.invoke(["init", "--json", "--", "--profile=other"])
+            self.assertEqual(code, 0, out)
+            self.assertEqual(called.call_count, 1)
+
+    def test_invalid_forwarded_target_does_not_start_analysis_or_install_assets(self):
+        with patch("oneploom.commands.initialize.analysis.analyze") as called:
+            code, out = self.invoke(["start", "--", "--remote=other"], "y\n", terminal=True)
+        self.assertEqual(code, 5, out)
+        called.assert_not_called()
+        self.assertFalse((self.root / "AGENTS.md").exists())
+
     def test_unknown_apply_reference_is_rejected_even_after_installation(self):
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         installation.apply(self.root, plan.reference(), evidence={"channel": "terminal", "response": "y"})
         code, out = self.invoke(["init", "--apply", "--input", "-", "--json"],
                                 json.dumps({"plan_ref": {}, "evidence": {}}))
@@ -84,7 +120,7 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(json.loads(out)["reason"], "harness_plan_changed")
 
     def test_cancel_preview_and_negative_answer_keep_plan_until_explicit_apply(self):
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
         code, out = self.invoke(["init", "--cancel"], "\n", terminal=True)
         self.assertEqual(code, 4, out)
         self.assertEqual(installation.read_installation(self.root).reference(), plan.reference())
@@ -101,7 +137,7 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(json.loads(out)["reason"], "harness_plan_changed")
 
     def test_partial_write_is_explained_then_recovered_with_exact_current_reference(self):
-        plan = installation.prepare(self.root)
+        plan = prepare(self.root)
 
         def partial(stream, path, body):
             stream.write(body[:8])

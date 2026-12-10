@@ -12,11 +12,15 @@ from oneploom.cli import main
 from oneploom.harness import bundle, installation
 from oneploom.projects.loading import load_connection
 from tests.harness.test_commands import Terminal
+from tests.harness.fixtures import reviewed
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 새 작업 사본의 최초 진입")
 class FirstUseTests(unittest.TestCase):
     def setUp(self):
+        analysis = patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed)
+        analysis.start()
+        self.addCleanup(analysis.stop)
         temp = tempfile.TemporaryDirectory(prefix="oneploom-first-use-")
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name).resolve()

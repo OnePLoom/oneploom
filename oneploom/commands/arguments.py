@@ -52,10 +52,11 @@ def parse_args(argv):
     documents.set_defaults(select=False)
     initialize = commands.add_parser("init", help="WIKI 연결과 프로젝트 하네스의 최초 준비", allow_abbrev=False)
     initialize.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
+    initialize.add_argument("--codex", action="append", metavar="PATH", help="최초 의미 분석에 사용할 공식 Codex 경로")
     initialize.add_argument("--input", metavar="FILE", help="확인한 plan_ref/evidence의 JSON 파일 또는 표준 입력(-)")
     mode = initialize.add_mutually_exclusive_group()
     mode.add_argument("--preview", action="store_true", help="파일 변경 없이 범위 조회")
-    mode.add_argument("--prepare", action="store_true", help="확인할 계획만 저장")
+    mode.add_argument("--prepare", action="store_true", help="Codex 분석으로 확인할 계획만 저장. AI 사용량 발생")
     mode.add_argument("--apply", action="store_true", help="준비한 범위와 사용자 확인 적용")
     mode.add_argument("--cancel", action="store_true", help="파일 적용 전의 계획을 확인하고 취소")
     initialize.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
@@ -74,7 +75,7 @@ def parse_args(argv):
         index = tokens.index("--")
         forwarded = tokens[index + 1:]
         tokens = tokens[:index]
-        if not tokens or tokens[0] not in ("start", "resume"):
+        if not tokens or tokens[0] not in ("start", "resume", "init"):
             parser.error("separator")
     args = parser.parse_args(tokens)
     args.forwarded = forwarded
@@ -88,7 +89,7 @@ def parse_args(argv):
             args.project = args.project[0]
         if args.command in ("start", "resume") and args.json and not args.preview:
             parser.error("json requires preview")
-        if args.command in ("start", "resume") and args.codex is not None:
+        if args.command in ("start", "resume", "init") and args.codex is not None:
             if len(args.codex) != 1 or not args.codex[0].strip():
                 parser.error("codex")
             args.codex = args.codex[0]

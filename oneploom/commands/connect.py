@@ -5,9 +5,9 @@ from pathlib import Path
 
 from ..errors import Problem
 from .prompts import confirm
+from .inputs import read_json
 from ..plans.models import PlanDecision
 from ..projects import connect
-from ..projects.config import parse_json
 from ..projects.loading import load_connection
 from ..projects.planning import connection_values
 from ..projects.store import parse_connection_change
@@ -18,8 +18,7 @@ def read_request(args, stream):
         data = {}
     else:
         try:
-            text = stream.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
-            data = parse_json(text)
+            data = read_json(args.input, stream)
         except (OSError, UnicodeError, ValueError, RecursionError) as error:
             raise Problem("invalid_connection_input", "연결 입력을 UTF-8 JSON 객체로 전달해 주세요. 입력 원문은 출력하지 않습니다.", 2) from error
     allowed = {"project_root", "plan_ref", "decision", "evidence"} if args.apply else {

@@ -23,25 +23,6 @@ def assets():
     return result
 
 
-def instructions(before):
-    """기존 본문을 바이트 그대로 앞에 보존한다. 이미 연결된 사용자 구역은 수정하지 않는다."""
-    try:
-        text = before.decode("utf-8-sig") if before is not None else ""
-    except UnicodeError as error:
-        raise Problem("instructions_encoding", "기존 AGENTS의 UTF-8 형식을 확인해 주세요. 인코딩을 자동 변경하지 않습니다.", 3) from error
-    if BEGIN in text or END in text:
-        if text.count(BEGIN) != 1 or text.count(END) != 1 or text.index(BEGIN) > text.index(END):
-            raise Problem("instructions_conflict", "AGENTS의 OnepLoom 구역이 중복되거나 불완전합니다. 기존 내용을 확인해 주세요.", 3)
-        return before
-    block = (files(__package__) / "templates/instructions.md").read_bytes()
-    if before is None or not before:
-        return block
-    newline = b"\r\n" if b"\r\n" in before else b"\n"
-    if newline == b"\r\n":
-        block = block.replace(b"\n", newline)
-    return before + (newline if before.endswith(newline) else newline * 2) + block
-
-
 def hooks(before, config):
     """공식 JSON에 누락된 전용 이벤트만 더한다. 기존 TOML/JSON 등록은 중복 실행하지 않는다."""
     try:
