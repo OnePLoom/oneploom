@@ -377,4 +377,7 @@ wheel/관리 ZIP에는 프로젝트별 경로·DB·개발용 skill/hook/원시 �
 
 [tests/installation](tests/installation)은 격리한 Windows 프로그램 폴더와 레지스트리에서 설치·복구·제거·프로세스 중단 재개, 사용자 자료/PATH 보존을 확인한다. `test_entry.py`는 실제 설치 exe로 두 프로젝트의 내부/외부 WIKI 분리, 프로젝트 코드 비실행, stdin·상대 입력·Git 제외를 확인한다. `test_package.py`는 배포 목록과 내용 일치, 다른 명령 진입 차단, 재현 빌드와 기존 출력 보존을 검사한다. [tests/projects](tests/projects)의 DB 소유/승인/원자적 반영과 실제 자식 중단 검사도 유지한다.
 
+내부 자료의 자동 정리는 `installation/maintenance.py`의 완료 등록/이전 환경과 `state/handoff_cleanup.py`의 활성화된 최초 사본으로 나뉜다. 현재 결과와 파일 소유를 대조한 뒤 제거하며 사용자 복원본/변경 파일은 보존한다. `tests/installation/test_maintenance.py`, `tests/state/test_handoff_cleanup.py`와 실제 자식 종료 검사는 정리 실패·재시도, 현재 DB/환경과 새 사용자 파일 보존을 확인한다. 자동 수명 종료 기록을 사용자 삭제 동의로 대신하지 않는다.
+
+
 새 배치의 전체 회귀와 실제 Hatch 빌드/ZIP/CMD/PowerShell 결과는 [사용자 공통 런타임 관측](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-09-user-runtime.md)에 구분한다. 기존 공식 Codex의 읽기/수정과 대화 재개 관측은 [설치된 명령의 실제 사용](https://github.com/OnePLoom/oneploom-wiki/blob/main/evidence/experiments/runtime/2026-12-08-installed-command-flow.md)이며 새 배치에서 AI 요청을 다시 실행한 근거로 바꾸지 않는다.

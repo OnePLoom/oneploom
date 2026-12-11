@@ -9,7 +9,7 @@ import threading
 from unittest.mock import patch
 import winreg
 
-from oneploom.installation import execution
+from oneploom.installation import execution, maintenance
 from oneploom.installation.planning import pending_plan
 from oneploom.installation.store import RegistrationJournal
 from tests.installation.fixtures import isolated_locations, redirected_registry
@@ -35,6 +35,8 @@ def main():
                 stack.enter_context(patch.object(execution, "write_user_path", stop_after(execution.write_user_path)))
             elif config["boundary"] == "complete":
                 stack.enter_context(patch.object(RegistrationJournal, "complete", stop_after(RegistrationJournal.complete)))
+            elif config["boundary"] == "cleanup":
+                stack.enter_context(patch.object(maintenance, "_remove_before", stop_after(maintenance._remove_before)))
             else:
                 raise ValueError("unknown crash boundary")
             plan = pending_plan(area / "Programs" / "OnepLoom")

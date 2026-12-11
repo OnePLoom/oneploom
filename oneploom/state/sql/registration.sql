@@ -36,6 +36,33 @@ CREATE TABLE command_path_effects (
     CHECK (after_value IS NULL OR typeof(after_value) = 'text')
 );
 
+-- 완료된 내부 등록 자료의 수명 종료 관측. 사용자 삭제 승인 기록과 구분한다.
+CREATE TABLE command_cleanup_observations (
+    id INTEGER PRIMARY KEY,
+    effect_id TEXT NOT NULL REFERENCES command_effects(id),
+    part TEXT NOT NULL CHECK (part IN ('before', 'environment')),
+    state TEXT NOT NULL CHECK (state IN ('removed', 'retained')),
+    reason TEXT,
+    recorded_at TEXT NOT NULL,
+    CHECK ((state='removed' AND reason IS NULL) OR (state='retained' AND reason IS NOT NULL AND length(reason)>0))
+);
+CREATE INDEX command_cleanup_latest ON command_cleanup_observations(effect_id,part,id);
+CREATE TRIGGER command_cleanup_insert BEFORE INSERT ON command_cleanup_observations BEGIN
+    SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM command_effects e JOIN command_registrations r ON r.task_id=e.task_id
+        WHERE e.id=NEW.effect_id AND e.result_json IS NOT NULL AND r.detached_at IS NOT NULL
+        AND ((NEW.part='before' AND e.kind IN ('file','detach')) OR (NEW.part='environment' AND e.kind='environment')))
+        THEN RAISE(ABORT, '완료한 등록의 내부 자료만 정리합니다') END;
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM command_cleanup_observations
+        WHERE effect_id=NEW.effect_id AND part=NEW.part AND state='removed')
+        THEN RAISE(ABORT, '정리가 끝난 경로를 다시 정리하지 않습니다') END;
+END;
+CREATE TRIGGER command_cleanup_update BEFORE UPDATE ON command_cleanup_observations BEGIN
+    SELECT RAISE(ABORT, '정리 관측은 새 결과로 이어 기록합니다');
+END;
+CREATE TRIGGER command_cleanup_preserve BEFORE DELETE ON command_cleanup_observations BEGIN
+    SELECT RAISE(ABORT, '정리 관측을 삭제하지 않습니다');
+END;
+
 CREATE TRIGGER command_registration_plan BEFORE INSERT ON command_registrations BEGIN
     SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM tasks t JOIN plans p ON p.task_id=t.id
         JOIN changes c ON c.plan_id=p.id WHERE t.id=NEW.task_id AND p.id=NEW.plan_id

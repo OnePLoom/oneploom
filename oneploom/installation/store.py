@@ -34,6 +34,18 @@ class EffectKind(StrEnum):
     DETACH = "detach"
 
 
+@unique
+class CleanupPart(StrEnum):
+    BEFORE = "before"
+    ENVIRONMENT = "environment"
+
+
+@unique
+class CleanupState(StrEnum):
+    REMOVED = "removed"
+    RETAINED = "retained"
+
+
 def timestamp():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
@@ -177,3 +189,22 @@ class RegistrationJournal:
 
     def pending(self):
         return {"state_root": str(self.state_root), "db_id": self.db_id, "task_id": self.task_id}
+
+    def cleanup_result(self, effect_id, part):
+        with self.transaction() as db:
+            return db.execute("SELECT state,reason FROM command_cleanup_observations "
+                              "WHERE effect_id=? AND part=? ORDER BY id DESC LIMIT 1",
+                              (effect_id, CleanupPart(part).value)).fetchone()
+
+    def record_cleanup(self, effect_id, part, state, reason=None):
+        """같은 보존 결과를 반복 저장하지 않고, 제거 확인 뒤 경로를 재사용하지 않는다."""
+        part, state = CleanupPart(part), CleanupState(state)
+        with self.transaction(write=True) as db:
+            if not db.execute("SELECT 1 FROM command_effects WHERE id=? AND task_id=?", (effect_id, self.task_id)).fetchone():
+                raise Problem("registration_record_missing", "같은 등록 작업의 정리 대상 기록이 없습니다.", 3)
+            previous = db.execute("SELECT state,reason FROM command_cleanup_observations "
+                                  "WHERE effect_id=? AND part=? ORDER BY id DESC LIMIT 1", (effect_id, part.value)).fetchone()
+            if previous == (state.value, reason):
+                return
+            db.execute("INSERT INTO command_cleanup_observations(effect_id,part,state,reason,recorded_at) VALUES(?,?,?,?,?)",
+                       (effect_id, part.value, state.value, reason, timestamp()))

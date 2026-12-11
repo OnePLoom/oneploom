@@ -19,6 +19,7 @@ from ..platforms.windows.paths import windows_path
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 from ..state.access import HandoffPhase
 from ..state.handoff_execution import handoff_state
+from ..state.handoff_cleanup import cleanup_handoff
 from ..state.handoff_records import read_handoff_record
 from ..state.setup import find_setup_records, reserve_setup_record
 from .changes import apply_connection
@@ -81,9 +82,6 @@ def _locate(root, reference):
     local = find_state_database(root)
     if local == requested:
         return local
-    records = find_setup_records(root)
-    if len(records) == 1 and records[0] / "state.db" == requested:
-        return requested
     # 원본이 정리된 뒤에도 현용 DB의 동일 인계 근거로 원래 참조를 확인할 수 있다.
     if local is not None:
         with inspect_database(local) as db:
@@ -93,6 +91,9 @@ def _locate(root, reference):
                 if Path(record.source.path) == requested and record.phase is HandoffPhase.ACTIVE:
                     read_settings(db, root=root)
                     return local
+    records = find_setup_records(root)
+    if len(records) == 1 and records[0] / "state.db" == requested:
+        return requested
     raise Problem("plan_location_mismatch", "계획의 저장 위치를 이 작업 사본의 기록과 연결하지 못했습니다. 임의 DB를 읽지 않습니다.", 3)
 
 
@@ -352,3 +353,16 @@ def resume_connection(root: Path):
     check_project(root)
     with directory_ownership(root):
         return _resume(root, require_connection=True)
+
+
+def cleanup_request(root: Path):
+    """연결 완료/관리 재개에서 현재 작업 사본에 기록된 최초 중복 사본만 정리한다."""
+    try:
+        with directory_ownership(root), protected_state_exclusion(root):
+            target = root / LOCAL_DIRECTORY / "state/state.db"
+            with inspect_database(target) as db:
+                _check_owner(db, root)
+            return cleanup_handoff(target)
+    except (Problem, OSError) as error:
+        reason = error.reason if isinstance(error, Problem) else "cleanup_access_failed"
+        return {"status": "pending", "removed": 0, "retained": [{"reason": reason}]}

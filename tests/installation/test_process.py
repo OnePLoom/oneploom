@@ -56,6 +56,19 @@ class ProcessRecoveryTests(RegistrationFixture, unittest.TestCase):
         self.assertEqual(read_user_path().value.count(str(self.root / "bin")), 1)
         self.assertIsNone(pending_plan(self.root))
 
+    def test_killed_after_cleanup_delete_retries_only_cleanup(self):
+        plan = self.approve("install")
+        self.interrupt_worker("cleanup")
+        self.assertIsNone(pending_plan(self.root))
+        effects = plan.journal.effects()
+        environments = list((self.root / "envs").iterdir())
+        result = execute_registration(plan)
+        self.assertTrue(result["previously_completed"])
+        self.assertEqual(result["cleanup"]["status"], "complete", result)
+        self.assertEqual(plan.journal.effects(), effects)
+        self.assertEqual(list((self.root / "envs").iterdir()), environments)
+        self.assertEqual(list(self.root.glob("*.before")), [])
+
     def test_killed_after_removal_commit_finishes_detach_and_keeps_retained_report(self):
         execute_registration(self.approve("install"))
         registered, _ = read_registration(self.root)

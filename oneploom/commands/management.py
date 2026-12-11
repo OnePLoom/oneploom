@@ -9,10 +9,11 @@ from ..errors import Problem
 from ..installation.execution import execute_registration
 from ..installation.planning import confirm_request, inspect_request, prepare_request
 from ..installation.release import load_release
+from ..installation.maintenance import cleanup_registration
 from ..plans.store import read_current_decision
 from ..platforms.windows.environment import notify_environment
 from .arguments import Parser
-from .prompts import confirm
+from .prompts import cleanup_notice, confirm
 from .inputs import read_json
 from .progress import Progress
 
@@ -78,7 +79,11 @@ def run(args, release, stream, output):
     else:
         plan = prepare_request(args.operation, release.wheel, **release.options)
         if isinstance(plan, dict):
-            return base | {"status": "ready", "message": "변경할 명령 등록이 없습니다.", "reason": plan["reason"], "registration_root": plan["root"]}, 0
+            result = base | {"status": "ready", "message": "변경할 명령 등록이 없습니다.", "reason": plan["reason"], "registration_root": plan["root"]}
+            if not args.prepare:
+                with Progress(output, enabled=not args.json) as progress:
+                    result["cleanup"] = cleanup_registration(Path(plan["root"]), progress=None if args.json else progress.update)
+            return result, 0
         record = plan.journal.record()
         changes = _changes(record["context"])
         with plan.journal.transaction() as db:
@@ -149,8 +154,9 @@ def main(argv=None, *, release_root=None):
         print(result["message"], file=sys.stderr if code in (1, 2) else sys.stdout)
         if result.get("command"):
             print(f"명령: {result['command']}")
-        for item in result.get("retained_environments", []):
-            print(f"보존한 실행 환경: {Path(result['root']) / item['environment']} ({item['reason']})")
+        notice = cleanup_notice(result.get("cleanup", {}), root=result.get("root", result.get("registration_root")))
+        if notice:
+            print("\n" + notice)
     return code
 
 
