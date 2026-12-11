@@ -1,0 +1,146 @@
+{
+  "type": "object",
+  "properties": {
+    "fallback_names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "instructions_path": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "sha256"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "requirement": {
+            "type": "string",
+            "enum": [
+              "routing",
+              "documents",
+              "verification",
+              "retry",
+              "runbook",
+              "recovery",
+              "preservation"
+            ]
+          },
+          "disposition": {
+            "type": "string",
+            "enum": [
+              "reuse",
+              "add",
+              "conflict"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "quote": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "quote"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "edit_indexes": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          }
+        },
+        "required": [
+          "requirement",
+          "disposition",
+          "reason",
+          "evidence",
+          "edit_indexes"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "edits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
+          },
+          "after": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "impact": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "before",
+          "after",
+          "reason",
+          "impact"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "fallback_names",
+    "instructions_path",
+    "sources",
+    "findings",
+    "edits",
+    "unresolved"
+  ],
+  "additionalProperties": false
+}

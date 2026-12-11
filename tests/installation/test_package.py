@@ -79,6 +79,18 @@ class ReleasePackageTests(unittest.TestCase):
             self.assertEqual(package.read("lib/" + name), path.read_bytes())
             self.assertNotIn("lib/oneploom/private-notes.md", package.namelist())
 
+    def test_only_public_integration_schema_is_included_with_the_runtime(self):
+        name = "oneploom/harness/templates/integration.schema.json"
+        self.files[name] = '{"type":"object"}'
+        path = self.source / name
+        path.parent.mkdir(parents=True)
+        path.write_text(self.files[name], encoding="utf-8")
+        (path.parent / "private-result.json").write_bytes(b"PRIVATE_VALUE")
+        self.make_wheel()
+        with zipfile.ZipFile(build_release(self.source, self.wheel, self.root / "out")) as package:
+            self.assertEqual(package.read("lib/" + name), path.read_bytes())
+            self.assertNotIn("lib/oneploom/harness/templates/private-result.json", package.namelist())
+
     def test_version_cannot_escape_output_directory(self):
         (self.source / "oneploom/_version.py").write_text('__version__ = "../outside"')
         with self.assertRaises(ValueError):

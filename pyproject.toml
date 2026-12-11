@@ -22,9 +22,9 @@ path = "oneploom/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["oneploom"]
-include = ["oneploom/**/*.py", "oneploom/**/*.sql", "oneploom/harness/templates/**/*.md"]
+include = ["oneploom/**/*.py", "oneploom/**/*.sql", "oneploom/harness/templates/**/*.md", "oneploom/harness/templates/integration.schema.json"]
 exclude = ["**/.*", "**/__pycache__/**"]
 
 [tool.hatch.build.targets.sdist]
-include = ["pyproject.toml", "LICENSE", "oneploom/**/*.py", "oneploom/**/*.sql", "oneploom/harness/templates/**/*.md"]
+include = ["pyproject.toml", "LICENSE", "oneploom/**/*.py", "oneploom/**/*.sql", "oneploom/harness/templates/**/*.md", "oneploom/harness/templates/integration.schema.json"]
 exclude = ["**/.*", "**/__pycache__/**"]
