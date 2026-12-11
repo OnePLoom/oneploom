@@ -309,14 +309,16 @@ Codex 전달 옵션은 긴 옵션과 `--name=value` 문법으로 검사하고 �
 
 ### Windows CI
 
-[windows-tests.yml](.github/workflows/windows-tests.yml)은 변경 선택 → Windows 검사 → 필수 결과 판정 순서로 실행한다. 제품 검사는 Windows Server 2025/Python 3.13에서, 변경 분류와 결과 대조는 Ubuntu의 Python으로 처리한다. 이 환경은 개발 검사 기준이며 제품의 지원 버전이나 실제 Windows 11 사용 검증을 대신하지 않는다.
+[windows-tests.yml](.github/workflows/windows-tests.yml)은 변경 선택 → Windows 검사 → 필수 결과 판정 순서로 실행한다. 제품 검사는 Windows Server 2025/Python 3.13에서 수행한다. PR의 변경 분류는 `dorny/paths-filter`, 결과 대조는 GitHub의 job 상태 표현식으로 처리한다. 이 환경은 개발 검사 기준이며 제품의 지원 버전이나 실제 Windows 11 사용 검증을 대신하지 않는다.
 
-PR 생성/변경과 main push에서 workflow를 실행한다. 작업 브랜치 push에는 별도 실행하지 않으며 같은 PR 또는 같은 이벤트/참조의 이전 실행은 취소한다. PR workflow 자체에는 경로 필터를 두지 않아 필수 결과가 계속 대기하는 문제를 피한다.
+PR 생성/변경에는 항상 workflow를 시작하고, main push는 아래 검사 대상 경로가 바뀔 때만 시작한다. 작업 브랜치 push에는 별도 실행하지 않으며 같은 PR 또는 같은 이벤트/참조의 이전 실행은 취소한다. PR workflow 자체에는 경로 필터를 두지 않아 필수 결과가 계속 대기하는 문제를 피한다.
 
-- PR에서 루트 `README.md`, `CONTRIBUTING.md`, PR 본문 양식과 `.github/ISSUE_TEMPLATE/` 바로 아래의 Markdown 양식만 바뀌면 Windows 제품 검사를 생략한다. 변경 분류/결과 판정 검사는 계속 실행한다.
-- 제품의 Markdown 지침, SQL, 검사 코드, workflow, 새 경로나 판별할 수 없는 변경은 전체 Windows 검사를 수행한다. 파일 이동은 이전·새 경로 모두 확인한다. main에서는 실제 통합 상태의 전체 검사를 수행한다.
+- 검사 대상은 `oneploom/**`, `assets/**`, `tools/**`, `tests/**`, `pyproject.toml`, 현재 Windows workflow, `.gitattributes`, `.gitignore`다. 제품 안의 Markdown 지침과 SQL도 포함한다.
+- PR에서는 `dorny/paths-filter`가 PR 전체의 변경 파일을 API로 조회하고 위 경로의 변경 여부를 반환한다. 이동은 이전/새 경로를 모두 확인한다. 대상이 없으면 Windows 검사를 생략하고 가벼운 선택/최종 판정만 실행한다. 조회 실패나 예상 밖 결과를 문서 변경으로 간주하지 않는다.
+- main에서는 GitHub의 `on.push.paths`가 같은 경로를 선택한다. 루트 안내와 이슈/PR 양식 등 대상 밖 파일만 바뀌면 workflow 자체를 실행하지 않는다. 대상 변경에는 실제 통합 상태의 전체 Windows 검사를 실행하며 별도 선택/최종 판정 job은 실행하지 않는다.
+- 두 경로 목록은 같은 workflow 안에서 함께 관리한다. 새 최상위 실행 코드나 검사 입력을 추가할 때 두 목록을 함께 갱신한다. 현재 범위 아래 새 파일은 자동 포함된다. `*.md` 전체 제외는 사용하지 않는다.
 - 전체 검사는 **모듈 단위로 네 개의 독립된 Windows job**에 나눈다. 모듈 이름의 SHA-256 나머지 값으로 한 곳에만 배정하며 같은 모듈과 클래스의 준비·정리 순서를 보존한다. 한 job 실패가 다른 job의 검사를 취소하지 않도록 `fail-fast: false`를 사용한다.
-- 필수 검사 이름 `Windows tests`는 마지막 결과 판정 job이 유지한다. 선택 단계의 성공과 필요한 모든 분할의 성공을 요구하며, 실패·취소·예상 밖 생략은 통과로 처리하지 않는다. 문서 전용 생략과 전체 검사 통과를 로그에서 구분한다.
+- PR의 필수 검사 이름 `Windows tests`는 마지막 결과 판정 job이 유지한다. 선택 단계의 성공과 필요한 모든 분할의 성공을 요구하며, 실패·취소·예상 밖 생략은 통과로 처리하지 않는다. 대상 밖 변경의 생략과 전체 검사 통과는 job 상태에서 구분한다.
 
 로컬 기본 명령은 계속 전체를 한 번에 실행한다. CI의 한 분할을 재현하거나 목록을 대조할 때는 다음 명령을 사용한다. 일부 분할의 성공을 전체 성공으로 보고하지 않는다.
 
@@ -329,17 +331,17 @@ py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py --shard 1/4 --l
 
 현재 시간 상한은 Windows 분할마다 25분, 선택/결과 판정은 각각 5분이다. 상한은 목표 시간이 아니라 멈춘 실행의 제한이며 실제 측정으로 조정한다. 별도 수동 시작 이벤트는 두지 않는다. 일시적 준비 실패는 기존 실행의 Re-run jobs로 재시도하고 코드가 바뀌면 새 커밋의 결과를 확인한다.
 
-workflow의 기본 토큰 권한은 비워 두고 검사 job에만 `contents: read`를 부여한다. 이는 GitHub 저장소 API의 권한이며 실행기 안의 임시 파일 쓰기를 막는 설정이 아니다. checkout 자격증명을 후속 Git 명령에 남기지 않고, 외부 PR 코드를 높은 권한으로 실행하는 `pull_request_target`은 사용하지 않는다.
+workflow의 기본 토큰 권한은 비워 둔다. PR 변경 선택에는 `pull-requests: read`, Windows 검사에는 `contents: read`만 부여하고 최종 판정에는 저장소 권한을 주지 않는다. 이는 GitHub 저장소 API의 권한이며 실행기 안의 임시 파일 쓰기를 막는 설정이 아니다. checkout 자격증명을 후속 Git 명령에 남기지 않고, 외부 PR 코드를 높은 권한으로 실행하는 `pull_request_target`은 사용하지 않는다.
 
-공식 `actions/checkout`과 `actions/setup-python`은 메이저 버전 태그 `@v7`로 지정한다. 같은 메이저의 호환되는 수정 사항을 받으며, 새 메이저로 바꿀 때는 변경 내용과 CI를 검토한다. 같은 메이저에서도 회귀 오류가 생길 수 있으므로 실패 원인을 확인하고, 필요한 경우 정상 동작을 확인한 릴리스나 SHA로 일시 고정한다. 이 선택은 현재 공식 Action 두 개를 사용하는 테스트 CI에 적용하며, 배포나 외부 Action 추가 시에는 권한과 실행 코드 고정 필요성을 다시 평가한다. [공식 Actions 버전 운영 안내](https://github.com/actions/toolkit/blob/main/docs/action-versioning.md)를 참고한다.
+공식 `actions/checkout`과 `actions/setup-python`은 메이저 버전 태그 `@v7`로 지정한다. 같은 메이저의 호환되는 수정 사항을 받으며, 새 메이저로 바꿀 때는 변경 내용과 CI를 검토한다. 같은 메이저에서도 회귀 오류가 생길 수 있으므로 실패 원인을 확인하고, 필요한 경우 정상 동작을 확인한 릴리스나 SHA로 일시 고정한다. 이 선택은 공식 Action 두 개에 적용한다. 외부 변경 분류 Action은 확인한 `dorny/paths-filter@v4.0.3` 릴리스로 지정하고, 업데이트 시 변경 내용과 권한을 검토한다. 태그는 변경 가능한 참조이며 불변 코드 고정과 같지 않다. 배포처럼 쓰기 권한이 필요한 CI는 별도로 평가한다. [공식 Actions 버전 운영 안내](https://github.com/actions/toolkit/blob/main/docs/action-versioning.md)를 참고한다.
 
-두 도구의 라이선스는 MIT이며 확인한 버전의 [checkout 고지](https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/LICENSE), [setup-python 고지](https://github.com/actions/setup-python/blob/6d4fd22b20465ccc0f7354476588e8df7c9ca0e0/LICENSE)를 따른다. CI에서 내려받으며 제품에 포함하지 않는다.
+세 Action의 라이선스는 MIT이며 확인한 버전의 [checkout 고지](https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/LICENSE), [setup-python 고지](https://github.com/actions/setup-python/blob/6d4fd22b20465ccc0f7354476588e8df7c9ca0e0/LICENSE), [paths-filter 고지](https://github.com/dorny/paths-filter/blob/v4.0.3/LICENSE)를 따른다. CI에서 내려받으며 제품에 포함하지 않는다.
 
 실제 GitHub 실행 성공과 필수 검사 등록은 별도로 확인한다. workflow 파일이 있다는 사실만으로 원격 실행 성공이나 main 보호 설정 완료를 판단하지 않는다. 실패 시 Actions 로그에서 준비 실패, 테스트 실패, 누락/skip, 시간 초과를 구분하고 원인을 수정한 뒤 같은 검사를 다시 실행한다.
 
 ### CI의 비밀값 관리
 
-현재 Windows 검사에는 사용자가 등록할 Secret이나 개인 액세스 토큰이 없다. checkout은 GitHub가 실행마다 제공하는 `GITHUB_TOKEN`을 사용한다. 실행 버전, 공개 커밋 SHA와 테스트 옵션은 비밀값이 아니다. 저장소나 로그에 실제 토큰, 비밀번호와 개인키를 넣지 않는다.
+현재 Windows 검사에는 사용자가 등록할 Secret이나 개인 액세스 토큰이 없다. checkout과 PR 변경 조회는 GitHub가 실행마다 제공하는 `GITHUB_TOKEN`을 사용한다. `paths-filter`는 기본 `list-files: none`을 유지하고 파일명 목록을 실행할 명령에 삽입하지 않는다. 실행 버전, 공개 커밋 SHA와 테스트 옵션은 비밀값이 아니다. 저장소나 로그에 실제 토큰, 비밀번호와 개인키를 넣지 않는다.
 
 이후 실제 비밀값이 필요한 작업을 추가하면 해당 저장소의 Settings → Secrets and variables → Actions → Secrets에서 등록하고, 필요한 job/step에만 주입한다. 배포용 비밀값을 외부 PR 검사에 전달하지 않는다. 공개해도 되는 설정은 일반 설정이나 Variables를 사용한다. [GitHub의 Secret 등록과 사용 안내](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)를 따른다.
 
