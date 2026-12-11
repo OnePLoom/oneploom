@@ -177,7 +177,7 @@ def _result(journal, record, *, replayed=False):
             "retained": "이전 파일 사본과 작업 기록은 별도의 명시적 정리 전까지 보존합니다."}
 
 
-def execute_registration(plan):
+def execute_registration(plan, *, progress=None):
     journal = plan.journal
     with directory_ownership(local_app_data()):
         record = journal.record()
@@ -213,6 +213,8 @@ def execute_registration(plan):
                     or (asdict(current) if current else None) != context["command"]):
                 raise Problem("registration_changed", "확인 뒤 기존 명령/등록이 바뀌었습니다. 원래 계획으로 덮지 않습니다.", 3)
         attempt = journal.start(plan.review)
+        if progress is not None:
+            progress("등록 위치 준비")
         # Windows가 정한 Programs의 부모는 존재해야 한다. 상위 임의 경로를 재귀 생성하지 않는다.
         _directory(journal, attempt, root.parent)
         _directory(journal, attempt, root, private=True)
@@ -226,18 +228,30 @@ def execute_registration(plan):
             _directory(journal, attempt, root / "envs")
             before = FileObservation(**context["command"]) if context["command"] else None
             if record["operation"] == "remove":
+                if progress is not None:
+                    progress("시작 명령 제거")
                 _publish(journal, attempt, "command", root / "bin" / "oneploom.exe", before=before)
                 current = None
             else:
+                if progress is not None:
+                    progress("실행 환경 준비와 확인")
                 environment, command = _environment(journal, attempt, root, context)
+                if progress is not None:
+                    progress("시작 명령 배치")
                 _publish(journal, attempt, "command", root / "bin" / "oneploom.exe", before=before,
                          source=environment / "Scripts" / "oneploom.exe")
                 current = {"environment": environment.relative_to(root).as_posix(), "command_sha256": command.sha256,
                            "path": {"entry": str(root / "bin"), "added": context["path_added"]}}
+            if progress is not None:
+                progress("사용자 PATH 적용")
             path_after, added = _path(journal, attempt, context)
             if current is not None:
                 current["path"]["added"] = added
+            if progress is not None and context["cleanup"]:
+                progress("승인한 실행 환경 정리")
             _cleanup(journal, attempt, root, context)
+            if progress is not None:
+                progress("등록 결과 확인")
             active_value = {"current": current, "pending": journal.pending()}
             active_receipt = _publish(journal, attempt, "current", root / "registration.json",
                                       before=pending_receipt, body=_body(active_value))

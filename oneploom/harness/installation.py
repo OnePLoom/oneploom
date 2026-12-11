@@ -231,6 +231,8 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None):
             else:
                 raise Problem("harness_confirmation_required", "설치할 파일 범위를 확인해야 합니다. init을 대화형으로 실행해 주세요.", 3)
         candidates = scope["change"]["context"]["candidates"]
+        if progress is not None:
+            progress("하네스 파일 준비", 0, len(scope["changes"]))
         for completed, change in enumerate(sorted(scope["changes"], key=lambda value: value["position"]), 1):
             journal = FileEditJournal.start(current.state_path.parent, root, current.review,
                                             decision_id=decision_id, change_id=change["id"])
@@ -240,7 +242,9 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None):
             if result["status"] != "applied" or result["cleanup"] != "complete":
                 raise Problem("harness_apply_pending", "파일 적용 또는 작업 사본 정리가 남았습니다. 같은 init으로 상태를 재확인해 주세요.", 3)
             if progress is not None:
-                progress(completed, len(scope["changes"]))
+                progress("하네스 파일 준비", completed, len(scope["changes"]))
+        if progress is not None:
+            progress("하네스 적용 확인")
         _check_preserved(root, scope["change"]["context"]["preserved"])
         # 본문은 AI가 필요할 때 작성한다. 설치는 Git 제외된 복구 폴더만 준비한다.
         folder = root / ".oneploom/followup"

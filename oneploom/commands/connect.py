@@ -97,8 +97,9 @@ def run(root, args, data, stream, output):
             current = None
         if interactive:
             default = f"Enter: {current.wiki_root}" if current else "필수 입력, 기본값 없음"
+            print("\nWIKI 폴더 선택\n\n상대 경로와 절대 경로를 사용할 수 있습니다. 상대 경로는 프로젝트 루트 기준입니다.", file=output)
             while True:
-                wiki = _ask(stream, output, f"연결할 WIKI 폴더 ({default}; n/q: 취소): ")
+                wiki = _ask(stream, output, f"\n연결할 WIKI 폴더 ({default}; n/q: 취소): ")
                 if wiki.lower() in ("n", "no", "q"):
                     return _result(root, "plan", "cancelled", "경로 입력을 취소했습니다. 기존 연결과 저장된 계획은 유지합니다."), 4
                 if wiki or current:

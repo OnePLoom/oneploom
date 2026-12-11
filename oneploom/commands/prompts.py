@@ -6,7 +6,7 @@ from ..errors import Problem
 def confirm(stream, output, message, *, default):
     label = "[y/n, Enter=진행]" if default else "[y/n, Enter=취소]"
     while True:
-        print(f"{message} {label}: ", end="", file=output, flush=True)
+        print(f"\n{message}\n{label}: ", end="", file=output, flush=True)
         line = stream.readline()
         if line == "":
             raise Problem("input_ended", "입력이 종료됐습니다. 새 승인은 저장하지 않았습니다. 같은 명령으로 상태를 다시 확인해 주세요.", 3)

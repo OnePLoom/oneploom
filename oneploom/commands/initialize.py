@@ -9,6 +9,7 @@ from ..projects.connect import resume_connection
 from .connect import run as connect_run
 from .prompts import confirm
 from .inputs import read_json
+from .progress import Progress
 
 
 def read_request(args, stream):
@@ -31,7 +32,7 @@ def ensure_connection(root, stream, output):
     except Problem as error:
         if error.reason not in ("connection_setup_required", "wiki_not_connected") or not stream.isatty():
             raise
-    print("이 작업 사본의 WIKI를 먼저 연결합니다.", file=output)
+    print("\nWIKI 연결\n\n이 작업 사본의 WIKI를 먼저 연결합니다.", file=output)
     options = Namespace(input=None, json=False, cancel=False, apply=False, preview=False, prepare=False)
     _, code = connect_run(root, options, {}, stream, output)
     return (resume_connection(root), 0) if code == 0 else (None, code)
@@ -73,7 +74,7 @@ def run(root, args, stream, output, *, connected=False):
         if (args.json or not stream.isatty()) and not args.prepare:
             raise Problem("harness_analysis_required", "최초 통합에는 Codex 분석이 필요합니다. AI 사용을 허용할 때 init --prepare로 후보를 준비해 주세요.", 3)
         if not args.json:
-            print("현재 Codex의 모델/프로필로 기존 규칙을 분석합니다. AI 사용량이 발생하며, 이번 분석의 셸은 읽기 전용입니다. "
+            print("\n기존 규칙 분석\n\n현재 Codex의 모델/프로필로 기존 규칙을 분석합니다. AI 사용량이 발생하며, 이번 분석의 셸은 읽기 전용입니다. "
                   "분석 뒤 변경 전후를 확인받고 적용합니다. 이후 일반 시작에서는 이 분석을 반복하지 않습니다.", file=output, flush=True)
         reviewed = analysis.analyze(root, codex_path=getattr(args, "codex", None), arguments=getattr(args, "forwarded", ()))
         plan = installation.prepare(root, reviewed=reviewed)
@@ -98,14 +99,11 @@ def run(root, args, stream, output, *, connected=False):
     evidence = data.get("evidence")
     recovery = data.get("recovery_ref")
 
-    def report(completed, total):
-        filled = completed * 20 // total
-        print(f"하네스 파일 준비 [{'#' * filled}{'-' * (20 - filled)}] {completed}/{total}개", file=output, flush=True)
-
     while True:
         try:
-            installation.apply(root, plan.reference(), evidence=evidence, recovery=recovery,
-                               progress=None if args.json else report)
+            with Progress(output, enabled=not args.json) as progress:
+                installation.apply(root, plan.reference(), evidence=evidence, recovery=recovery,
+                                   progress=None if args.json else progress.update)
             break
         except Problem as error:
             if error.reason == "file_edit_restored":
@@ -120,7 +118,7 @@ def run(root, args, stream, output, *, connected=False):
                 return result | {"status": "needs_input", "reason": error.reason,
                                  "message": "init으로 현재 범위를 확인해 주세요. 자동화에서는 plan_ref와 실제 확인 evidence, "
                                             "중단 파일이 있으면 recovery_ref도 init --apply --input으로 전달합니다."}, 3
-            print(f"프로젝트: {root}", file=output)
+            print(f"\n{'중단 작업 확인' if needs_recovery else '설치 내용 확인'}\n\n프로젝트: {root}", file=output)
             if needs_recovery:
                 print(f"중단된 파일: {recovery['path']}", file=output)
                 print("부분 저장과 이후 사용자 편집은 자동으로 구분할 수 없습니다. 현재 파일을 먼저 확인해 주세요. "
