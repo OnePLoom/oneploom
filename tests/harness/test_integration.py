@@ -270,14 +270,19 @@ class IntegrationTests(ConnectionFixture, unittest.TestCase):
             self.assertIn("--model=user-model", command)
             self.assertIn("--profile=team", command)
             self.assertIn("--sandbox=read-only", command)
+            self.assertNotIn("--output-last-message", command)
+            schema_path = Path(command[command.index("--output-schema") + 1])
+            self.assertEqual(schema_path.name, "integration.schema.json")
+            schema = json.loads(schema_path.read_text(encoding="utf-8"))
+            requirements = schema["properties"]["findings"]["items"]["properties"]["requirement"]["enum"]
+            self.assertEqual(set(requirements), set(integration.REQUIREMENTS))
             self.assertNotIn("--sandbox=workspace-write", command)
             self.assertNotIn("--trust", command)
             self.assertNotIn("--ignore-user-config", command)
             self.assertIn("oneploom_contract", options["input_text"])
             self.assertIn('"project_doc_fallback_filenames": ["TEAM_GUIDE.md"]', options["input_text"])
             self.assertNotIn("DO_NOT_COPY_CONFIG_VALUE", options["input_text"])
-            Path(command[command.index("--output-last-message") + 1]).write_text(
-                json.dumps(proposal(self.root, fallback=("TEAM_GUIDE.md",))), encoding="utf-8")
+            options["stdout"].write(json.dumps(proposal(self.root, fallback=("TEAM_GUIDE.md",))).encode("utf-8"))
             return 0
         result = self.analyze(run, arguments=("--model=user-model", "--profile=team", "--sandbox=workspace-write",
                                               '--config=project_doc_fallback_filenames=["TEAM_GUIDE.md"]',
@@ -290,7 +295,7 @@ class IntegrationTests(ConnectionFixture, unittest.TestCase):
         def run(command, *_, **options):
             data = proposal(self.root)
             data["sources"] = []
-            Path(command[command.index("--output-last-message") + 1]).write_text(json.dumps(data), encoding="utf-8")
+            options["stdout"].write(json.dumps(data).encode("utf-8"))
             return 0
         reviewed = self.analyze(run)
         self.assertEqual(reviewed.sources["AGENTS.md"], integration.read_source(self.root, "AGENTS.md")[0])
@@ -322,8 +327,8 @@ class IntegrationTests(ConnectionFixture, unittest.TestCase):
         self.assertIsNone(installation.read_installation(self.root))
 
     def test_analysis_cannot_omit_explicit_instruction_filename(self):
-        def run(command, *_, **__):
-            Path(command[command.index("--output-last-message") + 1]).write_text(json.dumps(proposal(self.root)), encoding="utf-8")
+        def run(command, *_, **options):
+            options["stdout"].write(json.dumps(proposal(self.root)).encode("utf-8"))
             return 0
         with self.assertRaises(Problem) as caught:
             self.analyze(run, arguments=('--config=project_doc_fallback_filenames=["TEAM_GUIDE.md"]',))
@@ -339,11 +344,11 @@ class IntegrationTests(ConnectionFixture, unittest.TestCase):
 
     def test_rejected_model_candidate_reports_check_and_cleans_temporary_response(self):
         calls = []
-        def run(command, *_, **__):
+        def run(command, *_, **options):
             calls.append(command)
             data = proposal(self.root)
             data["instructions_path"] = "DO_NOT_ECHO_MODEL_INPUT"
-            Path(command[command.index("--output-last-message") + 1]).write_text(json.dumps(data), encoding="utf-8")
+            options["stdout"].write(json.dumps(data).encode("utf-8"))
             return 0
         with self.assertRaises(Problem) as caught:
             self.analyze(run)
@@ -355,9 +360,9 @@ class IntegrationTests(ConnectionFixture, unittest.TestCase):
         self.assertIsNone(installation.read_installation(self.root))
 
     def test_source_changed_during_analysis_is_rejected_even_if_result_uses_new_hash(self):
-        def run(command, *_, **__):
+        def run(command, *_, **options):
             (self.root / "AGENTS.md").write_bytes(b"concurrent write")
-            Path(command[command.index("--output-last-message") + 1]).write_text(json.dumps(proposal(self.root)), encoding="utf-8")
+            options["stdout"].write(json.dumps(proposal(self.root)).encode("utf-8"))
             return 0
         with self.assertRaises(Problem) as caught:
             self.analyze(run)
@@ -365,8 +370,8 @@ class IntegrationTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual((self.root / "AGENTS.md").read_bytes(), b"concurrent write")
 
     def test_settings_change_between_analysis_and_plan_cannot_use_the_old_review(self):
-        def run(command, *_, **__):
-            Path(command[command.index("--output-last-message") + 1]).write_text(json.dumps(proposal(self.root)), encoding="utf-8")
+        def run(command, *_, **options):
+            options["stdout"].write(json.dumps(proposal(self.root)).encode("utf-8"))
             return 0
         reviewed = self.analyze(run)
         config = self.root / ".codex/config.toml"

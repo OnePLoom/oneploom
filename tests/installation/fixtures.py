@@ -87,7 +87,8 @@ def make_wheel(directory):
     files = {path.relative_to(source).as_posix(): path.read_bytes()
              for path in (source / "oneploom").rglob("*")
              if path.is_file() and (path.suffix in (".py", ".sql")
-                                   or path.suffix == ".md" and path.is_relative_to(source / "oneploom/harness/templates"))
+                                   or path.suffix == ".md" and path.is_relative_to(source / "oneploom/harness/templates")
+                                   or path == source / "oneploom/harness/templates/integration.schema.json")
              and not any(part.startswith(".") or part == "__pycache__" for part in path.relative_to(source).parts)}
     info = f"oneploom-{__version__}.dist-info"
     files[f"{info}/METADATA"] = f"Metadata-Version: 2.3\nName: oneploom\nVersion: {__version__}\nRequires-Python: >=3.13\n\n".encode()

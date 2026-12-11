@@ -5,7 +5,6 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 import tempfile
 import tomllib
 
@@ -65,20 +64,21 @@ def analyze(root, *, codex_path=None, arguments=()):
         ensure_ascii=False) + "\n</observed_sources>\n"
     prompt += "\n<oneploom_contract>\n" + (source / "instructions.md").read_text(encoding="utf-8") + "\n</oneploom_contract>\n"
     prompt += "\n<available_assets>\n" + json.dumps({name: body.decode("utf-8") for name, body in bundle.assets().items()}, ensure_ascii=False) + "\n</available_assets>\n"
-    # .oneploom 전체의 쓰기 권한을 분석 모델에 추가하지 않는다. 파일은 Codex 실행기가 쓴다.
-    with tempfile.TemporaryDirectory(prefix="integration-", dir=root / ".oneploom/state") as folder:
-        schema_path, result_path = Path(folder) / "schema.json", Path(folder) / "result.json"
-        schema_path.write_text(json.dumps(integration.schema(), ensure_ascii=False), encoding="utf-8")
+    # 고정 스키마는 배포 자산을 읽고, 결과는 공식 stdout으로 받는다.
+    # Windows 임시 핸들은 부모/자식이 모두 닫히면 강제 종료 뒤에도 제거된다.
+    schema_path = source / "integration.schema.json"
+    with tempfile.TemporaryFile(mode="w+b", prefix="integration-", dir=root / ".oneploom/state") as output:
         command = (*executable.command, "exec", *settings, "--cd", str(root), "--sandbox=read-only",
-                   "--ephemeral", "--output-schema", str(schema_path), "--output-last-message", str(result_path), "-")
+                   "--ephemeral", "--output-schema", str(schema_path), "-")
         try:
-            code = run_console(command, root, input_text=prompt, stdout=subprocess.DEVNULL)
+            code = run_console(command, root, input_text=prompt, stdout=output)
         except OSError as error:
             raise Problem("harness_analysis_start_failed", "Codex 분석을 시작하지 못했습니다. 현재 설치와 실행 권한을 확인하고 init을 다시 실행해 주세요.", 3) from error
         if code:
             raise Problem("harness_analysis_failed", "Codex 분석이 완료되지 않았습니다. 앞선 Codex 안내에서 인증, 사용량 또는 옵션 오류를 확인하고 init을 다시 실행해 주세요. 파일 적용은 시작하지 않았습니다.", 3)
         try:
-            proposal = parse_json(result_path.read_text(encoding="utf-8"))
+            output.seek(0)
+            proposal = parse_json(output.read().decode("utf-8"))
         except (OSError, ValueError, UnicodeError, RecursionError) as error:
             raise Problem("harness_analysis_invalid", "Codex의 완전한 분석 결과를 읽지 못했습니다. 원본은 적용하지 않았으며 init으로 다시 분석할 수 있습니다.", 3) from error
         reviewed = integration.validate(root, proposal, observed_sources=guards)

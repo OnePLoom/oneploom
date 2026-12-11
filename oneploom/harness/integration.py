@@ -198,22 +198,3 @@ def validate(root, proposal, *, observed_sources=None):
         raise Problem("harness_analysis_invalid", f"Codex 통합 후보 검사: {detail} "
                       "원본은 적용하지 않았습니다. init으로 다시 준비할 수 있지만 추가 AI 사용량이 발생합니다. "
                       "반복되면 이 검사 안내와 오류 코드를 OnepLoom 이슈에 알려 주세요. 원문과 개인 경로는 보내지 마세요.", 3) from error
-
-
-def schema():
-    """Codex의 공식 구조화 반환용 스키마. 소비 단계의 원문/범위 검사는 validate가 수행한다."""
-    def obj(properties):
-        return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
-
-    def array(item):
-        return {"type": "array", "items": item}
-
-    string = {"type": "string"}
-    return obj({"fallback_names": array(string), "instructions_path": string,
-                "sources": array(obj({"path": string, "sha256": {"type": ["string", "null"]}})),
-                "findings": array(obj({"requirement": {"type": "string", "enum": list(REQUIREMENTS)},
-                                       "disposition": {"type": "string", "enum": ["reuse", "add", "conflict"]},
-                                       "reason": string, "evidence": array(obj({"path": string, "quote": string})),
-                                       "edit_indexes": array({"type": "integer"})})),
-                "edits": array(obj({"path": string, "before": string, "after": string, "reason": string, "impact": string})),
-                "unresolved": array(string)})
