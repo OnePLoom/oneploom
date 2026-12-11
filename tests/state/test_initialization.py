@@ -97,7 +97,8 @@ class DatabaseInitializationTests(unittest.TestCase):
         with self.tx() as db:
             objects = db.execute("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'view')").fetchall()
             tables = {name for kind, name in objects if kind == "table"}
-            self.assertEqual(len(tables), 41)
+            self.assertEqual(len(tables), 44)
+            self.assertTrue({"command_cleanup_observations", "handoff_cleanup", "handoff_cleanup_observations"} <= tables)
             self.assertTrue({"backup_repairs", "repair_candidates", "repair_observations", "file_edits"} <= tables)
             for kind, name in objects:
                 with self.subTest(name=name):
@@ -127,7 +128,7 @@ class DatabaseInitializationTests(unittest.TestCase):
         read = Path.read_text
         failures = (FileNotFoundError("missing resource"), PermissionError("denied resource"),
                     UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid resource"))
-        for name in ("schema.sql", "connection.sql", "plan_decisions.sql", "repair.sql", "registration.sql", "file_edits.sql"):
+        for name in ("schema.sql", "connection.sql", "plan_decisions.sql", "repair.sql", "registration.sql", "file_edits.sql", "harness.sql", "handoff_cleanup.sql"):
             for failure in failures:
                 with self.subTest(name=name, failure=type(failure).__name__):
                     def unavailable(path, *args, **kwargs):
@@ -142,7 +143,7 @@ class DatabaseInitializationTests(unittest.TestCase):
     def test_schema_resources_are_resolved_from_the_package_not_working_directory(self):
         source = Path(__file__).resolve().parents[2]
         # 현재 작업 폴더에 같은 이름의 잘못된 SQL이 있어도 제품 정의만 읽어야 한다.
-        for name in ("schema.sql", "connection.sql", "plan_decisions.sql", "repair.sql", "registration.sql", "file_edits.sql"):
+        for name in ("schema.sql", "connection.sql", "plan_decisions.sql", "repair.sql", "registration.sql", "file_edits.sql", "harness.sql", "handoff_cleanup.sql"):
             (self.root / name).write_text("INVALID SQL;", encoding="utf-8")
         script = """
 import sys

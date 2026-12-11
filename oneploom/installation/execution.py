@@ -20,6 +20,7 @@ from .files import observation, prepare_publication, publish_file
 from .registration import read_registration, registration_root
 from .planning import find_records
 from .store import EffectKind
+from .maintenance import cleanup_registration
 
 
 def _body(value):
@@ -174,10 +175,16 @@ def _result(journal, record, *, replayed=False):
     return {"status": "completed", "operation": record["operation"], "root": record["root"],
             "command": str(Path(record["root"]) / "bin" / "oneploom.exe") if current and not replayed else None,
             "previously_completed": replayed, "retained_environments": retained,
-            "retained": "이전 파일 사본과 작업 기록은 별도의 명시적 정리 전까지 보존합니다."}
+            "retained": "사용자 복원본과 필요한 작업 기록은 보존합니다."}
 
 
 def execute_registration(plan, *, progress=None):
+    result = _apply_registration(plan, progress=progress)
+    # 적용 잠금을 놓은 뒤 현재 등록을 다시 대조한다. 정리 실패로 적용을 되풀이하지 않는다.
+    return result | {"cleanup": cleanup_registration(Path(result["root"]), progress=progress)}
+
+
+def _apply_registration(plan, *, progress=None):
     journal = plan.journal
     with directory_ownership(local_app_data()):
         record = journal.record()

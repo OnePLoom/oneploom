@@ -22,6 +22,7 @@ def isolated_locations(data, programs):
     with ExitStack() as stack:
         for target, value in (("oneploom.installation.registration.user_program_files", programs),
                               ("oneploom.installation.planning.local_app_data", data),
+                              ("oneploom.installation.maintenance.local_app_data", data),
                               ("oneploom.installation.execution.local_app_data", data)):
             stack.enter_context(patch(target, return_value=value))
         yield

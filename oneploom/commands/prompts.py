@@ -3,6 +3,21 @@
 from ..errors import Problem
 
 
+def cleanup_notice(cleanup, *, root=None):
+    """완료한 본 작업과 남은 후처리를 구별하고 실제 보존 위치와 다음 행동을 안내한다."""
+    if cleanup.get("status") != "pending":
+        return ""
+    lines = ["요청한 설정은 유지되며 내부 자료 정리가 남았습니다."]
+    location = cleanup.get("source_root") or root
+    if location:
+        lines.append(f"보존 위치: {location}")
+    for item in cleanup["retained"]:
+        lines.append(f"  - {item.get('path', '정리 기록')}: {item['reason']}")
+    lines.append("사용 중인 실행을 마친 뒤 같은 관리 명령을 다시 실행하면 남은 정리만 확인합니다. "
+                 "직접 추가하거나 수정한 자료는 자동 삭제하지 않습니다. 같은 오류가 계속되면 원본을 보존하고 오류 코드를 알려 주세요.")
+    return "\n".join(lines)
+
+
 def confirm(stream, output, message, *, default):
     label = "[y/n, Enter=진행]" if default else "[y/n, Enter=취소]"
     while True:

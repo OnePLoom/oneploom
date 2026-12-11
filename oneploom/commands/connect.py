@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from ..errors import Problem
-from .prompts import confirm
+from .prompts import cleanup_notice, confirm
 from .inputs import read_json
 from ..plans.models import PlanDecision
 from ..projects import connect
@@ -53,6 +53,16 @@ def _result(root, stage, status, message, **details):
             "project_root": str(root), "message": message, **details}
 
 
+def _ready(root, connected, message, *, cleanup=True):
+    result = _result(root, "connection", "ready", message, wiki_root=str(connected.wiki_root))
+    if cleanup:
+        result["cleanup"] = connect.cleanup_request(root)
+        notice = cleanup_notice(result["cleanup"])
+        if notice:
+            result["message"] += "\n\n" + notice
+    return result, 0
+
+
 def _cancel_pending(root, interactive, stream, output):
     plan = connect.read_pending_request(root)
     if plan is None:
@@ -84,8 +94,7 @@ def run(root, args, data, stream, output):
         connected = connect.apply_request(root, data["plan_ref"], decision=data["decision"], evidence=data["evidence"])
         if connected is None:
             return _result(root, "apply", "cancelled", "연결 계획을 취소했습니다. 기존 연결은 보존했습니다."), 4
-        return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. 실행 권한은 현재 Codex 설정과 사용자의 선택을 따릅니다.",
-                       wiki_root=str(connected.wiki_root)), 0
+        return _ready(root, connected, "WIKI 연결을 저장하고 다시 확인했습니다. 실행 권한은 현재 Codex 설정과 사용자의 선택을 따릅니다.")
 
     wiki = data.get("wiki_root")
     if wiki is None:
@@ -128,8 +137,7 @@ def run(root, args, data, stream, output):
         plan = connect.prepare_request(root, wiki, initialize_local=True)
     if plan is None:
         current = load_connection(root)
-        return _result(root, "connection", "ready", "이미 같은 WIKI를 사용하고 있습니다. 새 계획과 확인을 만들지 않았습니다.",
-                       wiki_root=str(current.wiki_root)), 0
+        return _ready(root, current, "이미 같은 WIKI를 사용하고 있습니다. 새 계획과 확인을 만들지 않았습니다.", cleanup=not args.prepare)
     _, before, after, *_ = parse_connection_change(plan.review.scope_json)
     previous, wiki_root = before.get("wiki_path"), after["wiki_path"]
     result = _result(root, "plan", "ready", "연결 계획을 준비했습니다. 확인 전에는 새 연결을 적용하지 않습니다.",
@@ -152,5 +160,4 @@ def run(root, args, data, stream, output):
                                       evidence={"channel": "terminal", "response": response})
     if connected is None:
         return result | {"stage": "apply", "status": "cancelled", "message": "연결 계획을 취소했습니다. 기존 연결은 보존했습니다."}, 4
-    return _result(root, "connection", "ready", "WIKI 연결을 저장하고 다시 확인했습니다. 실행 권한은 현재 Codex 설정과 사용자의 선택을 따릅니다.",
-                   wiki_root=str(connected.wiki_root)), 0
+    return _ready(root, connected, "WIKI 연결을 저장하고 다시 확인했습니다. 실행 권한은 현재 Codex 설정과 사용자의 선택을 따릅니다.")

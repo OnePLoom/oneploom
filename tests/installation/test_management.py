@@ -51,12 +51,18 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         self.assertEqual(prepared["changes"]["path_action"], "add")
         self.assertEqual(prepared["changes"]["environments_to_remove"], [])
         value = {"plan_ref": prepared["plan_ref"], "decision": "approved", "evidence": {"channel": "terminal", "response": "y"}}
-        code, applied = self.call(["command", "install", "--apply", "--input", "-", "--json"], value)
+        with patch("oneploom.installation.maintenance._remove_before", side_effect=PermissionError()):
+            code, applied = self.call(["command", "install", "--apply", "--input", "-", "--json"], value)
         self.assertEqual(code, 0, applied)
         self.assertEqual(applied["operation"], "command.install")
+        self.assertEqual(applied["cleanup"]["status"], "pending")
         self.assertTrue(Path(applied["command"]).is_file())
+        with patch.object(management, "cleanup_registration", side_effect=AssertionError("preview must not clean")):
+            self.assertEqual(self.call(["command", "install", "--preview", "--json"])[0], 0)
+            self.assertEqual(self.call(["command", "install", "--prepare", "--json"])[0], 0)
         code, unchanged = self.call(["command", "install", "--json"])
         self.assertEqual((code, unchanged["reason"]), (0, "command_ready"))
+        self.assertEqual(unchanged["cleanup"]["status"], "complete")
         _, prepared = self.call(["command", "remove", "--prepare", "--json"])
         self.assertEqual(prepared["changes"]["path_action"], "remove")
         self.assertEqual(len(prepared["changes"]["environments_to_remove"]), 1)
@@ -121,5 +127,6 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         output = Terminal()
         with patch("sys.stdin", Terminal("Y\n")), redirect_stdout(output), patch.object(management, "notify_environment", return_value=True):
             self.assertEqual(management.main(["command", "remove"], release_root=self.release), 0)
-        self.assertIn(f"보존한 실행 환경: {environment}", output.getvalue())
+        self.assertIn(f"보존 위치: {self.root}", output.getvalue())
+        self.assertIn(f"envs/{environment.name}: environment_changed", output.getvalue())
         self.assertEqual(note.read_text(encoding="utf-8"), "keep")

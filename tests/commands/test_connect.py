@@ -196,6 +196,25 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertIn("승인 뒤 중단되면", text)
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
 
+    def test_cleanup_failure_keeps_connection_and_same_reference_retries_after_source_removal(self):
+        prepared = self.initial()
+        data = {"plan_ref": prepared.reference(), "decision": "approved", "evidence": self.evidence}
+        with patch("oneploom.state.handoff_cleanup._remove", side_effect=PermissionError()):
+            code, applied = self.request(["--apply"], data)
+        self.assertEqual(code, 0)
+        self.assertEqual(applied["cleanup"]["status"], "pending")
+        self.assertTrue(prepared.state_path.exists())
+        self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
+        before = self.files()
+        self.assertEqual(self.request(["--prepare"], {"wiki_root": str(self.wiki)})[0], 0)
+        self.assertEqual(self.files(), before)
+        code, ready = self.request(data={"wiki_root": str(self.wiki)})
+        self.assertEqual((code, ready["cleanup"]["status"]), (0, "complete"))
+        self.assertFalse(prepared.state_path.parent.exists())
+        before = self.files()
+        self.assertEqual(self.request(["--apply"], data)[0], 0)
+        self.assertEqual(self.files(), before)
+
     def test_first_setup_does_not_start_without_explicit_creation_input(self):
         self.path.unlink()
         before = self.files()

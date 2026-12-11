@@ -28,6 +28,12 @@ class HandoffPresence(StrEnum):
 
 
 @unique
+class HandoffCleanupState(StrEnum):
+    REMOVED = "removed"
+    RETAINED = "retained"
+
+
+@unique
 class ReferenceKind(StrEnum):
     ARTIFACT = "artifact"
     BACKUP = "backup"
