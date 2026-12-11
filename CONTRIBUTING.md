@@ -309,11 +309,25 @@ Codex 전달 옵션은 긴 옵션과 `--name=value` 문법으로 검사하고 �
 
 ### Windows CI
 
-[windows-tests.yml](.github/workflows/windows-tests.yml)의 `Windows tests` job은 위와 같은 스크립트와 Python 실행 옵션으로 `tests` 전체를 검사한다. YAML은 실행 조건, 권한과 Windows Server 2025/Python 3.13 준비를 담당하며 테스트 발견/성공 판정은 복제하지 않는다. Python의 패치 버전과 Git, PowerShell 버전은 실행 로그에 남긴다. 이 환경은 개발 검사 기준이며 제품의 지원 버전을 고정하거나 실제 Windows 11 사용 검증을 대체하지 않는다.
+[windows-tests.yml](.github/workflows/windows-tests.yml)은 변경 선택 → Windows 검사 → 필수 결과 판정 순서로 실행한다. 제품 검사는 Windows Server 2025/Python 3.13에서, 변경 분류와 결과 대조는 Ubuntu의 Python으로 처리한다. 이 환경은 개발 검사 기준이며 제품의 지원 버전이나 실제 Windows 11 사용 검증을 대신하지 않는다.
 
-PR 생성/변경과 main push에서 실행한다. PR에는 파일 경로 필터를 두지 않고, 작업 브랜치 push에는 별도 실행하지 않아 동일 제출의 중복 검사를 줄인다. 같은 PR 또는 같은 이벤트/참조에 새 실행이 생기면 이전 실행을 취소하고 최신 결과를 확인한다. 별도 수동 시작 이벤트는 두지 않는다. 일시적인 준비 실패는 Actions의 기존 실행에서 Re-run jobs로 재시도하고, 코드를 수정했다면 새 커밋의 검사를 확인한다.
+PR 생성/변경과 main push에서 workflow를 실행한다. 작업 브랜치 push에는 별도 실행하지 않으며 같은 PR 또는 같은 이벤트/참조의 이전 실행은 취소한다. PR workflow 자체에는 경로 필터를 두지 않아 필수 결과가 계속 대기하는 문제를 피한다.
 
-준비 단계나 테스트가 실패하면 검사도 실패한다. 이후 의도적인 선택 검사가 필요하면 실행 조건과 필수 검사의 범위를 함께 검토한다. job 상한은 25분이다. 명령 설치 검사가 늘어난 뒤 [정상 원격 실행](https://github.com/OnePLoom/oneploom/actions/runs/48071137198)이 14분 1초 걸려 기존 15분에서 여유를 늘렸다. 예상 소요 시간이나 실측 최적값은 아니며, 여러 실행의 준비/검사 시간과 시간 초과 원인을 확인해 다시 조정한다. 상한 조정과 검사 속도 개선은 별도다. 시간 초과는 성공으로 처리하지 않고 제품 명령의 실행 시간 제한으로도 사용하지 않는다.
+- PR에서 루트 `README.md`, `CONTRIBUTING.md`, PR 본문 양식과 `.github/ISSUE_TEMPLATE/` 바로 아래의 Markdown 양식만 바뀌면 Windows 제품 검사를 생략한다. 변경 분류/결과 판정 검사는 계속 실행한다.
+- 제품의 Markdown 지침, SQL, 검사 코드, workflow, 새 경로나 판별할 수 없는 변경은 전체 Windows 검사를 수행한다. 파일 이동은 이전·새 경로 모두 확인한다. main에서는 실제 통합 상태의 전체 검사를 수행한다.
+- 전체 검사는 **모듈 단위로 네 개의 독립된 Windows job**에 나눈다. 모듈 이름의 SHA-256 나머지 값으로 한 곳에만 배정하며 같은 모듈과 클래스의 준비·정리 순서를 보존한다. 한 job 실패가 다른 job의 검사를 취소하지 않도록 `fail-fast: false`를 사용한다.
+- 필수 검사 이름 `Windows tests`는 마지막 결과 판정 job이 유지한다. 선택 단계의 성공과 필요한 모든 분할의 성공을 요구하며, 실패·취소·예상 밖 생략은 통과로 처리하지 않는다. 문서 전용 생략과 전체 검사 통과를 로그에서 구분한다.
+
+로컬 기본 명령은 계속 전체를 한 번에 실행한다. CI의 한 분할을 재현하거나 목록을 대조할 때는 다음 명령을 사용한다. 일부 분할의 성공을 전체 성공으로 보고하지 않는다.
+
+```powershell
+py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py --shard 1/4
+py -3 -B -X utf8 -W error::DeprecationWarning tools/run_tests.py --shard 1/4 --list
+```
+
+검사는 미발견, 중복 식별자, import 오류, 실패, 건너뜀과 중단을 성공으로 처리하지 않는다. 발견 오류는 해당 모듈이 다른 분할에 속해도 실패다. 실행 뒤 오래 걸린 테스트 10개를 보여 주며, 전체/분할 목록의 합집합과 중복 여부는 실행기 회귀 검사로 확인한다.
+
+현재 시간 상한은 Windows 분할마다 25분, 선택/결과 판정은 각각 5분이다. 상한은 목표 시간이 아니라 멈춘 실행의 제한이며 실제 측정으로 조정한다. 별도 수동 시작 이벤트는 두지 않는다. 일시적 준비 실패는 기존 실행의 Re-run jobs로 재시도하고 코드가 바뀌면 새 커밋의 결과를 확인한다.
 
 workflow의 기본 토큰 권한은 비워 두고 검사 job에만 `contents: read`를 부여한다. 이는 GitHub 저장소 API의 권한이며 실행기 안의 임시 파일 쓰기를 막는 설정이 아니다. checkout 자격증명을 후속 Git 명령에 남기지 않고, 외부 PR 코드를 높은 권한으로 실행하는 `pull_request_target`은 사용하지 않는다.
 
