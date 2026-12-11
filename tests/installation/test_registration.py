@@ -92,7 +92,8 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
         output = io.StringIO()
         with Progress(output) as progress:
             removed = execution.execute_registration(removal, progress=progress.update)
-        self.assertIn("80% 승인한 실행 환경 정리: 완료", output.getvalue())
+        self.assertIn("승인한 실행 환경 정리: 미완료", output.getvalue())
+        self.assertNotIn("100% 승인한 실행 환경 정리", output.getvalue())
         self.assertIn("100% 등록 결과 확인: 완료", output.getvalue())
         self.assertFalse(command.exists())
         self.assertIsNone(read_registration(self.root)[0])
@@ -123,14 +124,15 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 with Progress(interrupted_output) as progress:
                     execution.execute_registration(plan, progress=progress.update)
-        self.assertIn("77% 사용자 PATH 적용: 중단", interrupted_output.getvalue())
-        self.assertNotIn("100%", interrupted_output.getvalue())
+        self.assertIn("사용자 PATH 적용: 중단", interrupted_output.getvalue())
+        self.assertNotIn("100% 사용자 PATH 적용", interrupted_output.getvalue())
+        self.assertNotIn("등록 결과 확인: 완료", interrupted_output.getvalue())
         environments = list((self.root / "envs").iterdir())
         self.assertIsNotNone(pending_plan(self.root))
         resumed_output = io.StringIO()
         with Progress(resumed_output) as progress:
             self.assertEqual(execution.execute_registration(plan, progress=progress.update)["status"], "completed")
-        self.assertIn("66% 기존 실행 환경 확인: 완료", resumed_output.getvalue())
+        self.assertIn("100% 기존 실행 환경 확인: 완료", resumed_output.getvalue())
         self.assertIn("100% 등록 결과 확인: 완료", resumed_output.getvalue())
         self.assertNotIn("Python 실행 환경 생성", resumed_output.getvalue())
         self.assertEqual(list((self.root / "envs").iterdir()), environments)

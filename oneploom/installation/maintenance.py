@@ -90,6 +90,7 @@ def _sweep(root, journals, progress):
     records = [(journal, journal.record(), journal.effects()) for journal in journals]
     completed, active, produced = _current(root, records)
     retained, removed = [], 0
+    started = False
     for journal, _, effects in completed:
         for effect in effects:
             expected = None
@@ -114,6 +115,7 @@ def _sweep(root, journals, progress):
                 continue  # 같은 이름에 이후 만들어진 사용자 파일을 다시 지우지 않는다.
             if progress is not None:
                 progress("용도가 끝난 내부 자료 정리")
+                started = True
             result = _remove(root, effect, part, target, expected)
             state = CleanupState.REMOVED if result["removed"] else CleanupState.RETAINED
             journal.record_cleanup(effect["id"], part, state, result.get("reason"))
@@ -121,6 +123,8 @@ def _sweep(root, journals, progress):
                 removed += 1
             else:
                 retained.append({"path": target, "reason": result["reason"]})
+    if started and not retained:
+        progress("용도가 끝난 내부 자료 정리", finished=True)
     return {"status": "pending" if retained else "complete", "removed": removed, "retained": retained}
 
 

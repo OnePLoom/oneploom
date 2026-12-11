@@ -1,13 +1,9 @@
-"""설치 작업이 확인한 단계 완료를 모은다. 시간이나 함수 호출 수를 추정하지 않는다."""
+"""현재 작업의 처리량과 확인된 완료를 전달한다. 서로 다른 작업의 비율은 합산하지 않는다."""
 
 
-class StepProgress:
-    def __init__(self, callback, total):
-        if total <= 0:
-            raise ValueError("Installation steps must be positive.")
+class TaskProgress:
+    def __init__(self, callback):
         self._callback = callback
-        self._total = total
-        self._completed = 0
         self._label = None
         self._counts = (None, None)
 
@@ -15,16 +11,15 @@ class StepProgress:
         self._label = label
         self._counts = (completed, total)
         if self._callback is not None:
-            self._callback(label, completed, total, steps=(self._completed, self._total))
+            self._callback(label, completed, total)
 
-    def complete(self, count=1):
-        """실행 또는 재사용 검증이 끝난 단계만 집계한다."""
-        if self._label is None or not 1 <= count <= self._total - self._completed:
-            raise ValueError("Invalid completed installation steps.")
+    def complete(self):
+        """실행 또는 재사용 검증이 끝난 현재 작업만 완료한다."""
+        if self._label is None:
+            raise ValueError("No installation task to complete.")
         if self._counts[0] != self._counts[1]:
             raise ValueError("Installation step has unfinished items.")
-        self._completed += count
         if self._callback is not None:
-            self._callback(self._label, *self._counts, steps=(self._completed, self._total), finished=True)
+            self._callback(self._label, *self._counts, finished=True)
         self._label = None
         self._counts = (None, None)

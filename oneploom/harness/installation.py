@@ -244,6 +244,7 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None):
             if progress is not None:
                 progress("하네스 파일 준비", completed, len(scope["changes"]))
         if progress is not None:
+            progress("하네스 파일 준비", len(scope["changes"]), len(scope["changes"]), finished=True)
             progress("하네스 적용 확인")
         _check_preserved(root, scope["change"]["context"]["preserved"])
         # 본문은 AI가 필요할 때 작성한다. 설치는 Git 제외된 복구 폴더만 준비한다.
@@ -260,4 +261,6 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None):
                        (datetime.now(timezone.utc).isoformat(), ref.task_id))
             db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE plan_id=? AND kind='apply' AND state='prepared'",
                        (datetime.now(timezone.utc).isoformat(), ref.plan_id))
+        if progress is not None:
+            progress("하네스 적용 확인", finished=True)
         return {"status": "ready", "reused": False}
