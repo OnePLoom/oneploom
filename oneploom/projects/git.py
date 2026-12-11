@@ -7,6 +7,24 @@ import subprocess
 from ..errors import Problem
 
 
+class GitQuery:
+    """선택한 폴더의 읽기 조회에 같은 Git 환경을 재사용한다. 인자는 제품 코드가 구성한다."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.git, self.environment = _git_environment(directory)
+
+    def run(self, *arguments, allowed=(0,), input=None):
+        try:
+            result = subprocess.run([self.git, *arguments], cwd=self.directory, env=self.environment,
+                                    input=input, capture_output=True, check=False)
+        except OSError as error:
+            raise Problem("source_git_failed", "선택한 범위의 Git 자료를 조회하지 못했습니다. Git 실행과 접근 상태를 확인해 주세요.", 3) from error
+        if result.returncode not in allowed:
+            raise Problem("source_git_failed", "선택한 범위의 Git 조회가 실패했습니다. 저장소와 지정한 이력을 확인해 주세요. 원본은 변경하지 않았습니다.", 3)
+        return result
+
+
 def _command_safe_directories(git, directory, environment):
     """호스트가 이번 프로세스에 넘긴 신뢰 목록만 Git의 형식으로 읽는다."""
     if not any(name in environment for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")):

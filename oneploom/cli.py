@@ -11,6 +11,7 @@ from .projects.selection import choose_project
 from .commands import connect as connect_command
 from .commands import documents
 from .commands import initialize
+from .commands import reconstruct
 from .harness import followup
 from .codex.runtime import prepare_launch, run_launch
 from .codex.options import parse_options
@@ -60,6 +61,8 @@ def main(argv=None):
                 result, code = documents.run(root, args)
             elif args.command == "init":
                 result, code = initialize.run(root, args, sys.stdin, sys.stdout)
+            elif args.command == "reconstruct":
+                result, code = reconstruct.run(root, args)
             elif args.command == "followup":
                 return followup.run(root, args.mode)
             else:
@@ -88,7 +91,7 @@ def main(argv=None):
                           "project_root": str(root), "wiki_root": str(connection.wiki_root),
                           "codex_path": str(launch.installation.entry_path), "session": launch.session,
                           "permissions": "codex"}
-        if args.command not in ("connect", "docs", "init"):
+        if args.command not in ("connect", "docs", "init", "reconstruct"):
             code = 0
     except Problem as error:
         code = error.code
@@ -97,7 +100,7 @@ def main(argv=None):
         elif argv[:2] == ["projects", "list"]:
             operation = "projects.list"
         else:
-            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs", "init", "followup") else None
+            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct") else None
         stage = "apply" if operation == "connect" and args is not None and args.apply else "plan" if operation == "connect" else "prepare"
         result = {"operation": operation, "stage": "catalog" if operation == "projects.list" else stage,
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],
@@ -133,6 +136,8 @@ def main(argv=None):
                 print(value)
         if result["operation"] == "docs" and "roots" in result:
             documents.print_result(result)
+        if result["operation"] == "wiki.reconstruct":
+            reconstruct.print_result(result)
     return code
 
 
