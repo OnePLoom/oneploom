@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import threading
 import time
 import unittest
@@ -11,6 +12,8 @@ from oneploom.installation.progress import TaskProgress
 
 
 class Terminal(io.StringIO):
+    encoding = "utf-8"
+
     def __init__(self):
         super().__init__()
         self.refreshed = threading.Event()
@@ -57,7 +60,7 @@ class ProgressTests(unittest.TestCase):
             progress.update("파일 준비", 1, 4)
             self.assertTrue(output.refreshed.wait(2))
             self.assertIn("1/4개", output.getvalue())
-            self.assertIn("[=====               ]", output.getvalue())
+            self.assertIn("[█████░░░░░░░░░░░░░░░]", output.getvalue())
             progress.update("파일 준비", 4, 4, finished=True)
             progress.update("실행 환경 확인")
             output.refreshed.clear()
@@ -71,7 +74,7 @@ class ProgressTests(unittest.TestCase):
         self.assertIn("100%", saved)
         self.assertIn("파일 준비: 4/4개 완료", saved)
 
-    def test_unknown_total_pulses_without_claiming_fraction_or_remaining_time(self):
+    def test_unknown_total_spins_without_claiming_fraction_or_remaining_time(self):
         output = Terminal()
         with Progress(output) as progress:
             progress.update("환경 생성")
@@ -79,11 +82,63 @@ class ProgressTests(unittest.TestCase):
             first = output.getvalue()
             output.refreshed.clear()
             self.assertTrue(output.refreshed.wait(2))
-            self.assertIn("[==>                 ]", first)
-            self.assertIn("[ ==>                ]", output.getvalue())
+            self.assertIn("⠋    환경 생성", first)
+            self.assertIn("⠙    환경 생성", output.getvalue())
+            self.assertNotIn("[", output.getvalue())
         self.assertIn("환경 생성: 미완료", output.getvalue())
         self.assertNotIn("%", output.getvalue())
         self.assertNotIn("남은", output.getvalue())
+
+    def test_fractional_blocks_change_at_each_percent_without_false_completion(self):
+        output = Terminal()
+        with patch("threading.Thread"), Progress(output) as progress:
+            for percent in range(100):
+                progress.update("파일 확인", percent, 100)
+                progress._write()
+            bars = re.findall(r"\[([^]]+)\]", output.getvalue())
+            self.assertEqual(len(set(bars)), 100)
+            self.assertTrue(all(len(bar) == 20 for bar in bars))
+            self.assertEqual(bars[0], "░" * 20)
+            self.assertEqual(bars[1], "▏" + "░" * 19)
+            self.assertEqual(bars[5], "█" + "░" * 19)
+            self.assertNotEqual(bars[-1], "█" * 20)
+            progress.update("파일 확인", 100, 100)
+            progress._write()
+            self.assertNotIn("[" + "█" * 20 + "]", output.getvalue())
+            progress.update("파일 확인", 100, 100, finished=True)
+        self.assertIn("[" + "█" * 20 + "]", output.getvalue())
+
+    def test_known_total_uses_actual_fraction_inside_the_integer_percentage(self):
+        output = Terminal()
+        with patch("threading.Thread"), Progress(output) as progress:
+            progress.update("파일 확인", 100, 1000)
+            progress._write()
+            progress.update("파일 확인", 109, 1000)
+            progress._write()
+            bars = re.findall(r"\[([^]]+)\]", output.getvalue())
+            self.assertNotEqual(bars[0], bars[1])
+            self.assertEqual(output.getvalue().count("10%"), 2)
+            progress.update("파일 확인", 1000, 1000, finished=True)
+
+    def test_legacy_encoding_uses_ascii_without_reconfiguring_the_stream(self):
+        for encoding in ("cp949", "ascii", None, "unknown-codec"):
+            with self.subTest(encoding=encoding):
+                output = Terminal()
+                output.encoding = encoding
+                with patch("threading.Thread"), Progress(output) as progress:
+                    progress.update("파일 확인", 1, 4)
+                    progress._write()
+                    self.assertIn("[=====               ]", output.getvalue())
+                    progress.update("파일 확인", 4, 4, finished=True)
+                    progress.update("환경 생성")
+                    progress._write()
+                    progress._write()
+                    self.assertIn("|    환경 생성", output.getvalue())
+                    self.assertIn("/    환경 생성", output.getvalue())
+                    progress.update("환경 생성", finished=True)
+                self.assertEqual(output.encoding, encoding)
+                self.assertFalse(any(char in output.getvalue() for char in "█░▏⠋⠙"))
+                self.assertNotIn("\x1b", output.getvalue())
 
     def test_zero_fast_disabled_and_never_started_do_not_delay_or_invent_work(self):
         for enabled, total in ((True, 0), (False, 4)):

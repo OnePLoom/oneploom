@@ -10,7 +10,16 @@ from ..errors import Problem
 
 REFRESH_SECONDS = 0.2
 BAR_WIDTH = 20
-PULSE = "==>"
+BLOCKS = " ▏▎▍▌▋▊▉█"
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+
+def _supports_unicode(output):
+    try:
+        (BLOCKS + SPINNER + "░").encode(getattr(output, "encoding", None) or "ascii")
+    except (UnicodeError, LookupError):
+        return False
+    return True
 
 
 def _fit(text, width):
@@ -34,6 +43,7 @@ class Progress:
         self.output = output
         self.enabled = enabled
         self.interactive = output.isatty() and os.environ.get("TERM") != "dumb" and not os.environ.get("CI")
+        self._unicode = self.interactive and _supports_unicode(output)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
@@ -121,6 +131,21 @@ class Progress:
             return min(self._counts[0] * 100 // self._counts[1], 99)
         return None
 
+    def _bar(self, width):
+        # 정수 퍼센트 대신 실제 수량으로 부분 칸을 채우되 완료 통지 전에는 99%까지만 표시한다.
+        steps = len(BLOCKS) - 1 if self._unicode else 1
+        capacity = width * steps
+        if self._finished:
+            units = capacity
+        else:
+            completed, total = self._counts
+            units = min(completed * capacity // total, capacity * 99 // 100)
+        full, partial = divmod(units, steps)
+        filled = ("█" if self._unicode else "=") * full
+        if partial:
+            filled += BLOCKS[partial]
+        return filled + ("░" if self._unicode else " ") * (width - len(filled))
+
     def _write(self, status=None):
         elapsed = int(time.monotonic() - self._started)
         counts = ""
@@ -134,6 +159,9 @@ class Progress:
         timing = f" ({duration})" if elapsed else ""
         percentage = self._percentage()
         prefix = f"{percentage:3d}% " if percentage is not None else ""
+        if self.interactive and percentage is None and not status:
+            frames = SPINNER if self._unicode else "|/-\\"
+            prefix = f"{frames[self._frame % len(frames)]}    "
         text = f"  {prefix}{self._label}:{counts} {status or '진행 중'}{timing}"
         if self.interactive:
             try:
@@ -141,18 +169,8 @@ class Progress:
             except (OSError, ValueError):
                 width = 79
             bar_size = max(0, min(BAR_WIDTH, width - _fit(text, width * 2)[1] - 3))
-            if bar_size and (percentage is not None or self._counts is not None or not status):
-                if percentage is not None or self._counts is not None:
-                    filled = (percentage or 0) * bar_size // 100
-                    bar = "=" * filled + " " * (bar_size - filled)
-                else:
-                    # 전체량이 없는 구간은 좌우로 왕복한다. 시간에 비례해 채우지 않는다.
-                    pulse = PULSE[:bar_size]
-                    distance = bar_size - len(pulse)
-                    offset = self._frame % (2 * distance or 1)
-                    offset = min(offset, 2 * distance - offset)
-                    bar = " " * offset + pulse + " " * (distance - offset)
-                text += f" [{bar}]"
+            if bar_size and percentage is not None:
+                text += f" [{self._bar(bar_size)}]"
             self._frame += 1
             if status:
                 # 진행 줄을 지운 뒤 최종 결과를 줄바꿈한다. 긴 결과와 오류는 생략하지 않는다.
