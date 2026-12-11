@@ -9,7 +9,8 @@ from ..errors import Problem
 
 
 REFRESH_SECONDS = 0.2
-SPINNER = "|/-\\"
+BAR_WIDTH = 20
+PULSE = "==>"
 
 
 def _fit(text, width):
@@ -110,26 +111,36 @@ class Progress:
             counts = f" {completed}/{total}개"
             if status == "완료" and completed != total:
                 status = "미완료"
-        text = f"{self._label}:{counts} {status or SPINNER[self._frame % len(SPINNER)]} ({elapsed}초)"
-        self._frame += 1
+        timing = f" ({elapsed}초)" if elapsed else ""
+        text = f"  {self._label}:{counts} {status or '진행 중'}{timing}"
         if self.interactive:
             try:
                 width = max(1, os.get_terminal_size(self.output.fileno()).columns - 1)
             except (OSError, ValueError):
                 width = 79
-            if self._counts is not None and not status:
-                completed, total = self._counts
-                bar_size = max(0, min(20, width - _fit(text, width * 2)[1] - 3))
-                if bar_size and total:
-                    filled = completed * bar_size // total
-                    text += f" [{'#' * filled}{'-' * (bar_size - filled)}]"
-            line, size = _fit(text, width)
-            self.output.write("\r" + line + " " * max(0, min(self._width, width) - size))
-            self._width = size
+            bar_size = max(0, min(BAR_WIDTH, width - _fit(text, width * 2)[1] - 3))
+            if bar_size and (self._counts is not None or not status):
+                if self._counts is not None:
+                    completed, total = self._counts
+                    filled = completed * bar_size // total if total else 0
+                    bar = "=" * filled + " " * (bar_size - filled)
+                else:
+                    # 전체량이 없는 구간은 좌우로 왕복한다. 시간에 비례해 채우지 않는다.
+                    pulse = PULSE[:bar_size]
+                    distance = bar_size - len(pulse)
+                    offset = self._frame % (2 * distance or 1)
+                    offset = min(offset, 2 * distance - offset)
+                    bar = " " * offset + pulse + " " * (distance - offset)
+                text += f" [{bar}]"
+            self._frame += 1
             if status:
-                # 최종 결과는 잘라 버리지 않고 일반 줄바꿈으로 보존한다.
-                self.output.write("\r" + text + "\n")
+                # 진행 줄을 지운 뒤 최종 결과를 줄바꿈한다. 긴 결과와 오류는 생략하지 않는다.
+                self.output.write("\r" + " " * min(self._width, width) + "\r" + text + "\n")
                 self._width = 0
+            else:
+                line, size = _fit(text, width)
+                self.output.write("\r" + line + " " * max(0, min(self._width, width) - size))
+                self._width = size
         else:
             self.output.write(text + "\n")
         self.output.flush()

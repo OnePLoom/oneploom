@@ -94,21 +94,22 @@ def run(args, release, stream, output):
                            "registration_root": record["root"], "plan_ref": plan.reference(), "changes": changes,
                            "message": "현재 사용자 계정의 명령 파일과 PATH 변경 확인이 필요합니다. plan_ref와 실제 응답을 같은 관리 명령의 --apply --input으로 전달해 주세요."}, 3
         if not approved:
-            print(f"\n명령 관리 확인\n\n명령 위치: {record['root']}\n작업: {args.operation}\n현재 계정의 모든 프로젝트에서 사용할 시작 명령에 적용합니다. 프로젝트와 WIKI는 변경하지 않습니다.", file=output)
+            operation = {"install": "설치", "repair": "복구", "remove": "제거"}[args.operation]
+            print(f"\nOnepLoom {operation}\n\n  설치 위치: {record['root']}\n  적용 범위: 현재 Windows 계정의 모든 프로젝트", file=output)
             action = {"add": "추가", "remove": "제거", "keep": "유지"}[changes["path_action"]]
-            print(f"사용자 PATH: {changes['path_entry']} 항목 {action}", file=output)
+            print(f"  사용자 PATH: {changes['path_entry']} ({action})\n\n프로젝트와 WIKI는 변경하지 않습니다.", file=output)
             if args.operation == "remove":
                 print("소유를 확인한 실행 환경을 제거하며, 사용자 수정/추가 자료와 사용 중인 환경은 남깁니다.", file=output)
                 for path in changes["environments_to_remove"]:
                     print(f"제거할 실행 환경: {path}", file=output)
-            answer, agreed = confirm(stream, output, "표시한 명령 관리 작업을 진행할까요?", default=args.operation == "install")
+            answer, agreed = confirm(stream, output, f"{operation}를 진행할까요?", default=args.operation == "install")
             plan, decision = confirm_request(plan.reference(), operation=args.operation,
                                               decision="approved" if agreed else "cancelled",
                                               evidence={"channel": "terminal", "response": answer})
             if not agreed:
                 return base | {"status": "cancelled", "message": "관리 계획을 취소했습니다. 기존 명령과 PATH를 보존했습니다."}, 4
     if not args.json:
-        print("명령 파일과 실행 환경, PATH를 확인하며 적용합니다. 중단되면 같은 관리 명령으로 재개할 수 있습니다.", file=output, flush=True)
+        print("\n중단되면 같은 관리 명령으로 재개할 수 있습니다.\n", file=output, flush=True)
     with Progress(output, enabled=not args.json) as progress:
         result = execute_registration(plan, progress=None if args.json else progress.update)
     notified = notify_environment() if not result.get("previously_completed") else None

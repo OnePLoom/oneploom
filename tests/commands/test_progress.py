@@ -54,7 +54,7 @@ class ProgressTests(unittest.TestCase):
             progress.update("파일 준비", 1, 4)
             self.assertTrue(output.refreshed.wait(2))
             self.assertIn("1/4개", output.getvalue())
-            self.assertIn("[#####---------------]", output.getvalue())
+            self.assertIn("[=====               ]", output.getvalue())
             progress.update("파일 준비", 4, 4)
             progress.update("실행 환경 확인")
             output.refreshed.clear()
@@ -65,6 +65,20 @@ class ProgressTests(unittest.TestCase):
         self.assertTrue(saved.endswith("사용자 질문\n"))
         self.assertNotIn("%", saved)
         self.assertIn("파일 준비: 4/4개 완료", saved)
+
+    def test_unknown_total_pulses_without_claiming_fraction_or_remaining_time(self):
+        output = Terminal()
+        with Progress(output) as progress:
+            progress.update("환경 생성")
+            self.assertTrue(output.refreshed.wait(2))
+            first = output.getvalue()
+            output.refreshed.clear()
+            self.assertTrue(output.refreshed.wait(2))
+            self.assertIn("[==>                 ]", first)
+            self.assertIn("[ ==>                ]", output.getvalue())
+        self.assertIn("환경 생성: 완료", output.getvalue())
+        self.assertNotIn("%", output.getvalue())
+        self.assertNotIn("남은", output.getvalue())
 
     def test_zero_fast_disabled_and_never_started_do_not_delay_or_invent_work(self):
         for enabled, total in ((True, 0), (False, 4)):

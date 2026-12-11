@@ -1,6 +1,7 @@
 """외부 묶음과 같은 명령 입력으로 확인/적용/재사용/제거를 실행한다."""
 
 from contextlib import redirect_stdout, redirect_stderr
+import csv
 import io
 import json
 from pathlib import Path
@@ -108,6 +109,8 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
                     output = Terminal()
                     self.assertEqual(management.confirm(Terminal(answer), output, "확인", default=operation == "install")[1], agreed)
                     self.assertIn("[y/n, Enter=진행]" if default else "[y/n, Enter=취소]", output.getvalue())
+                    self.assertIn("확인 [y/n, Enter=", output.getvalue())
+                    self.assertEqual(len(output.getvalue().splitlines()), 2)
             with self.assertRaises(Problem) as caught:
                 management.confirm(Terminal(), Terminal(), "확인", default=operation == "install")
             self.assertEqual(caught.exception.reason, "input_ended")
@@ -118,6 +121,15 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
             self.assertEqual(management.main(["command", "install"], release_root=self.release), 0)
         command = self.root / "bin" / "oneploom.exe"
         self.assertTrue(command.is_file())
+        rendered = stdout.getvalue()
+        self.assertIn("설치를 진행할까요? [y/n, Enter=진행]: ", rendered)
+        self.assertIn("Python 실행 환경 생성: 완료", rendered)
+        self.assertIn("OnepLoom 패키지 설치: 완료", rendered)
+        record, = (self.root / "envs").glob("*/Lib/site-packages/oneploom-*.dist-info/RECORD")
+        with record.open(encoding="utf-8", newline="") as stream:
+            count = len(list(csv.reader(stream)))
+        self.assertIn(f"설치 파일 확인: {count}/{count}개 완료", rendered)
+        self.assertIn("명령 실행 확인: 3/3개 완료", rendered)
         with patch("sys.stdin", Terminal("\n\n\n")), redirect_stdout(Terminal()):
             self.assertEqual(management.main(["command", "remove"], release_root=self.release), 4)
         self.assertTrue(command.is_file())
