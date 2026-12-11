@@ -102,6 +102,7 @@ def run(args, release, stream, output):
                 print("소유를 확인한 실행 환경을 제거하며, 사용자 수정/추가 자료와 사용 중인 환경은 남깁니다.", file=output)
                 for path in changes["environments_to_remove"]:
                     print(f"제거할 실행 환경: {path}", file=output)
+            print("중단되면 같은 관리 명령으로 재개할 수 있습니다.", file=output)
             answer, agreed = confirm(stream, output, f"{operation}를 진행할까요?", default=args.operation == "install")
             plan, decision = confirm_request(plan.reference(), operation=args.operation,
                                               decision="approved" if agreed else "cancelled",
@@ -109,7 +110,7 @@ def run(args, release, stream, output):
             if not agreed:
                 return base | {"status": "cancelled", "message": "관리 계획을 취소했습니다. 기존 명령과 PATH를 보존했습니다."}, 4
     if not args.json:
-        print("\n중단되면 같은 관리 명령으로 재개할 수 있습니다.\n", file=output, flush=True)
+        print(file=output, flush=True)
     with Progress(output, enabled=not args.json) as progress:
         result = execute_registration(plan, progress=None if args.json else progress.update)
     notified = notify_environment() if not result.get("previously_completed") else None
