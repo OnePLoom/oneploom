@@ -60,7 +60,7 @@ class ProgressTests(unittest.TestCase):
             progress.update("파일 준비", 1, 4)
             self.assertTrue(output.refreshed.wait(2))
             self.assertIn("1/4개", output.getvalue())
-            self.assertIn("[█████░░░░░░░░░░░░░░░]", output.getvalue())
+            self.assertIn("[▊▊▊▊▊░░░░░░░░░░░░░░░]", output.getvalue())
             progress.update("파일 준비", 4, 4, finished=True)
             progress.update("실행 환경 확인")
             output.refreshed.clear()
@@ -100,13 +100,13 @@ class ProgressTests(unittest.TestCase):
             self.assertTrue(all(len(bar) == 20 for bar in bars))
             self.assertEqual(bars[0], "░" * 20)
             self.assertEqual(bars[1], "▏" + "░" * 19)
-            self.assertEqual(bars[5], "█" + "░" * 19)
-            self.assertNotEqual(bars[-1], "█" * 20)
+            self.assertEqual(bars[5], "▊" + "░" * 19)
+            self.assertNotEqual(bars[-1], "▊" * 20)
             progress.update("파일 확인", 100, 100)
             progress._write()
-            self.assertNotIn("[" + "█" * 20 + "]", output.getvalue())
+            self.assertNotIn("[" + "▊" * 20 + "]", output.getvalue())
             progress.update("파일 확인", 100, 100, finished=True)
-        self.assertIn("[" + "█" * 20 + "]", output.getvalue())
+        self.assertIn("[" + "▊" * 20 + "]", output.getvalue())
 
     def test_known_total_uses_actual_fraction_inside_the_integer_percentage(self):
         output = Terminal()
@@ -137,7 +137,7 @@ class ProgressTests(unittest.TestCase):
                     self.assertIn("/    환경 생성", output.getvalue())
                     progress.update("환경 생성", finished=True)
                 self.assertEqual(output.encoding, encoding)
-                self.assertFalse(any(char in output.getvalue() for char in "█░▏⠋⠙"))
+                self.assertFalse(any(char in output.getvalue() for char in "▊░▏⠋⠙"))
                 self.assertNotIn("\x1b", output.getvalue())
 
     def test_zero_fast_disabled_and_never_started_do_not_delay_or_invent_work(self):
