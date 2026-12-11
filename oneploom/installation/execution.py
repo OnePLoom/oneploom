@@ -71,8 +71,10 @@ def _publish(journal, attempt, subject, target, *, before=None, body=None, sourc
     return publish_file(journal, effect)
 
 
-def _environment(journal, attempt, root, context):
+def _environment(journal, attempt, root, context, *, progress=None):
     effects = [effect for effect in journal.effects() if effect["kind"] == EffectKind.ENVIRONMENT]
+    if effects and progress is not None:
+        progress("기존 실행 환경 확인")
     if effects and effects[-1]["result"] and "command" in effects[-1]["result"]:
         effect = effects[-1]
         path = root / effect["intent"]["relative"]
@@ -103,7 +105,10 @@ def _environment(journal, attempt, root, context):
     with private_directory(path):
         journal.observe(effect["id"], progress={"identity": directory_identity(path)})
         observed = prepare_environment(path, Path(context["wheel"]),
-                                       expected=FileObservation(**context["wheel_observation"]), version=context["version"])
+                                       expected=FileObservation(**context["wheel_observation"]), version=context["version"],
+                                       progress=progress)
+    if progress is not None:
+        progress("실행 환경 기록 확인")
     journal.observe(effect["id"], result={"command": asdict(observed), "inventory": environment_inventory(path)})
     return path, observed
 
@@ -240,9 +245,7 @@ def _apply_registration(plan, *, progress=None):
                 _publish(journal, attempt, "command", root / "bin" / "oneploom.exe", before=before)
                 current = None
             else:
-                if progress is not None:
-                    progress("실행 환경 준비와 확인")
-                environment, command = _environment(journal, attempt, root, context)
+                environment, command = _environment(journal, attempt, root, context, progress=progress)
                 if progress is not None:
                     progress("시작 명령 배치")
                 _publish(journal, attempt, "command", root / "bin" / "oneploom.exe", before=before,

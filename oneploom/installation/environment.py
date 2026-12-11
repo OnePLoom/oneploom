@@ -54,7 +54,7 @@ def inspect_wheel(path: Path, *, sha256: str, version: str):
     return observation
 
 
-def prepare_environment(path: Path, wheel: Path, *, expected, version: str):
+def prepare_environment(path: Path, wheel: Path, *, expected, version: str, progress=None):
     """호출자가 소유/의도를 기록한 비어 있는 최종 환경에 설치한다. 실패 자료는 보존한다."""
     if sys.version_info < (3, 13) or os.name != "nt":
         raise Problem("unsupported_python", "Windows의 sqlite3를 포함한 Python 3.13 이상으로 관리 도구를 실행해 주세요.", 5)
@@ -65,8 +65,12 @@ def prepare_environment(path: Path, wheel: Path, *, expected, version: str):
             raise Problem("release_changed", "준비한 배포 파일이 바뀌었습니다. 설치를 시작하지 않습니다.", 3)
         try:
             # venv는 이동하지 않는다. ensurepip가 준비한 로컬 pip만 사용한다.
+            if progress is not None:
+                progress("Python 실행 환경 생성")
             venv.EnvBuilder(with_pip=True, symlinks=False).create(path)
             python = path / "Scripts" / "python.exe"
+            if progress is not None:
+                progress("OnepLoom 패키지 설치")
             with protected_file(wheel, read_shared=True):
                 result = subprocess.run(
                     [str(python), "-I", "-B", "-X", "utf8", "-m", "pip", "--isolated",
@@ -77,10 +81,10 @@ def prepare_environment(path: Path, wheel: Path, *, expected, version: str):
                 raise Problem("environment_install_failed", "로컬 명령 패키지 설치가 끝나지 않았습니다. 남은 환경을 보존하고 같은 관리 명령으로 재개해 주세요.", 3)
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
             raise Problem("environment_install_failed", "Python 실행 환경을 준비하지 못했습니다. 디스크 공간과 지원 Python을 확인한 뒤 재시도해 주세요.", 3) from error
-    return inspect_environment(path, version=version, prepare_cache=True)
+    return inspect_environment(path, version=version, prepare_cache=True, progress=progress)
 
 
-def inspect_environment(path: Path, *, version: str, prepare_cache=False):
+def inspect_environment(path: Path, *, version: str, prepare_cache=False, progress=None):
     """설치된 패키지/파일과 해당 exe의 실제 버전/인자 처리를 함께 확인한다."""
     with protected_directory(path):
         site = path / "Lib" / "site-packages"
@@ -96,6 +100,8 @@ def inspect_environment(path: Path, *, version: str, prepare_cache=False):
             with protected_file(info / "RECORD") as stream:
                 rows = list(csv.reader(io.StringIO(stream.read().decode("utf-8"))))
             known = set()
+            if progress is not None:
+                progress("설치 파일 확인", 0, len(rows))
             for row in rows:
                 if len(row) != 3:
                     raise Problem("environment_damaged", "설치 파일 목록이 올바르지 않습니다. 공식 관리 도구로 복구해 주세요.", 3)
@@ -111,6 +117,8 @@ def inspect_environment(path: Path, *, version: str, prepare_cache=False):
                         raise Problem("environment_damaged", "설치된 명령 파일이 원래 목록과 다릅니다. command repair로 새 환경을 준비해 주세요.", 3)
                 elif target != info / "RECORD" and target.suffix != ".pyc":
                     raise Problem("environment_damaged", "내용을 대조할 수 없는 설치 항목이 있습니다. 기존 환경을 보존해 주세요.", 3)
+                if progress is not None:
+                    progress("설치 파일 확인", len(known), len(rows))
         command = path / "Scripts" / "oneploom.exe"
         observed = observe_file(command)
         environment = dict(os.environ)
@@ -118,11 +126,16 @@ def inspect_environment(path: Path, *, version: str, prepare_cache=False):
         if not prepare_cache:
             environment["PYTHONDONTWRITEBYTECODE"] = "1"
         try:
-            for arguments, expected_code, expected_text in ((["--version"], 0, version), (["--help"], 0, "usage:"),
-                                                           (["--oneploom-invalid-option"], 2, None)):
+            checks = ((["--version"], 0, version), (["--help"], 0, "usage:"),
+                      (["--oneploom-invalid-option"], 2, None))
+            if progress is not None:
+                progress("명령 실행 확인", 0, len(checks))
+            for completed, (arguments, expected_code, expected_text) in enumerate(checks, 1):
                 result = subprocess.run([str(command), *arguments], cwd=path, env=environment, capture_output=True, encoding="utf-8", errors="strict", timeout=30)
                 if result.returncode != expected_code or (expected_text and expected_text not in result.stdout):
                     raise Problem("command_verification_failed", "준비한 명령의 실행 결과가 예상과 다릅니다. 기존 명령을 유지하고 배포/Python을 확인해 주세요.", 3)
+                if progress is not None:
+                    progress("명령 실행 확인", completed, len(checks))
         except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
             raise Problem("command_verification_failed", "준비한 명령을 실행하지 못했습니다. Python 경로와 보안 프로그램의 차단 여부를 확인해 주세요.", 3) from error
         if observe_file(command) != observed:
