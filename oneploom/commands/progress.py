@@ -10,7 +10,7 @@ from ..errors import Problem
 
 REFRESH_SECONDS = 0.2
 BAR_WIDTH = 20
-BLOCKS = " ▏▎▍▌▋▊▉█"
+BLOCKS = " ▏▎▍▌▋▊"
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
@@ -141,7 +141,7 @@ class Progress:
             completed, total = self._counts
             units = min(completed * capacity // total, capacity * 99 // 100)
         full, partial = divmod(units, steps)
-        filled = ("█" if self._unicode else "=") * full
+        filled = (BLOCKS[-1] if self._unicode else "=") * full
         if partial:
             filled += BLOCKS[partial]
         return filled + ("░" if self._unicode else " ") * (width - len(filled))
