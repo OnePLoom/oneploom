@@ -1,4 +1,4 @@
-"""승인한 기존 프로젝트 파일을 백업하고 같은 객체에 저장하거나 중단분을 복구한다."""
+"""승인한 프로젝트/WIKI 파일을 백업하고 같은 객체에 저장하거나 중단분을 복구한다."""
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
@@ -41,12 +41,16 @@ def _write_body(stream, path, content):
 def _workspace(journal):
     intent, _, _ = journal.record()
     root = Path(intent["project_root"])
-    with directory_ownership(root), protected_state_exclusion(root):
+    with directory_ownership(root), protected_state_exclusion(root), ExitStack() as targets:
         # 소유를 얻기 전에 읽은 진행 상태는 다른 실행의 마지막 저장보다 오래됐을 수 있다.
         intent, progress, result = journal.record()
         if Path(intent["project_root"]) != root:
             raise Problem("edit_record_conflict", "실행 소유를 얻는 동안 저장 대상이 달라졌습니다.", 3)
         journal.check_current(root)
+        target = Path(intent["target_root"])
+        if target != root:
+            targets.enter_context(directory_ownership(target))
+            journal.check_current(root)
         with _work_directory(journal, intent, progress) as work:
             yield intent, progress, result, work, EditPhase(progress["phase"])
 
@@ -163,7 +167,7 @@ def apply_file_edit(journal, content: bytes, *, recovery=None):
     with _workspace(journal) as (intent, progress, result, work, phase):
         if (hashlib.sha256(content).hexdigest(), len(content)) != (intent["after_sha256"], intent["after_size"]):
             raise Problem("edit_candidate_changed", "승인한 완성본과 현재 입력이 다릅니다. 원본을 수정하지 않습니다.", 3)
-        path = Path(intent["project_root"]) / intent["path"]
+        path = Path(intent["target_root"]) / intent["path"]
         before = observation(intent["before"])
         with protected_file(path, write=result is None) as stream:
             actual, body = observe_stream(stream, path, read_content=True)
@@ -232,11 +236,15 @@ def _create_file(journal, content, *, recovery=None):
     with directory_ownership(root), protected_state_exclusion(root), ExitStack() as parents:
         journal.check_current(root)
         intent, progress, result = journal.record()
+        target = Path(intent["target_root"])
+        if target != root:
+            parents.enter_context(directory_ownership(target))
+            journal.check_current(root)
         if (hashlib.sha256(content).hexdigest(), len(content)) != (intent["after_sha256"], intent["after_size"]):
             raise Problem("edit_candidate_changed", "승인한 완성본과 현재 입력이 다릅니다.", 3)
-        path = root / intent["path"]
-        parent = root
-        for name in path.relative_to(root).parts[:-1]:
+        path = target / intent["path"]
+        parent = target
+        for name in path.relative_to(target).parts[:-1]:
             parent = parent / name
             parents.enter_context(protected_directory(parent, create=True))
         if "created" not in progress:
@@ -284,7 +292,7 @@ def restore_interrupted_edit(journal, *, expected_current):
         elif phase not in (EditPhase.WRITING, EditPhase.RESTORING):
             raise Problem("edit_not_started", "원본 쓰기를 시작한 기록이 없습니다. 기존 자료를 그대로 유지합니다.", 3)
         before = observation(intent["before"])
-        path = Path(intent["project_root"]) / intent["path"]
+        path = Path(intent["target_root"]) / intent["path"]
         with protected_file(path, write=result is None) as stream:
             current, _ = observe_stream(stream, path)
             if (current != expected or (current.identity, current.file_id) != (before.identity, before.file_id)):
