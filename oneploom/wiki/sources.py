@@ -1,0 +1,182 @@
+"""WIKI 복원 전에 선택한 범위와 제외 자료의 목록을 만든다. 본문을 AI에 전달하지 않는다."""
+
+from dataclasses import dataclass, replace
+from enum import StrEnum
+import hashlib
+import os
+from pathlib import Path
+import stat
+
+from ..errors import Problem
+from ..platforms.windows.files import directory_identity, protected_directory
+from ..platforms.windows.paths import windows_path
+from ..projects.git import GitQuery
+
+
+class SourceStatus(StrEnum):
+    AVAILABLE = "available"
+    EXCLUDED = "excluded"
+    MISSING = "missing"
+    UNREADABLE = "unreadable"
+
+
+@dataclass(frozen=True)
+class SourceEntry:
+    root: str
+    path: str
+    status: SourceStatus
+    reason: str | None
+    size: int | None
+    explicit: bool = False
+    tracked: bool | None = None
+
+
+@dataclass(frozen=True)
+class SourceInventory:
+    project_identity: str
+    wiki_identity: str
+    includes: tuple[str, ...]
+    excludes: tuple[str, ...]
+    head: str | None
+    git_status_sha256: str
+    entries: tuple[SourceEntry, ...]
+
+
+_PRIVATE_NAMES = frozenset({".git", ".oneploom", ".aws", ".ssh", ".gnupg"})
+_SECRET_NAMES = frozenset({"credentials", "credentials.json", "auth.json", "id_rsa", "id_ed25519"})
+_SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"})
+
+
+def _path(value, root, cwd, *, existing):
+    try:
+        windows_path(value)
+        path = Path(value)
+        path = (cwd / path).resolve(strict=existing)
+        if not path.is_relative_to(root):
+            raise ValueError("outside project")
+        return path
+    except (ValueError, OSError, RuntimeError) as error:
+        raise Problem("invalid_source_scope", "분석 경로는 선택한 프로젝트 안에 있어야 합니다. 경로와 제외 범위를 확인해 주세요.", 3) from error
+
+
+def _minimal(paths):
+    result = []
+    for path in sorted(set(paths), key=lambda value: (len(value.parts), str(value).casefold())):
+        if not any(path.is_relative_to(parent) for parent in result):
+            result.append(path)
+    return tuple(result)
+
+
+def _names(raw):
+    try:
+        if raw and not raw.endswith(b"\0"):
+            raise ValueError("incomplete Git list")
+        return {value.decode("utf-8") for value in raw.split(b"\0") if value}
+    except (UnicodeError, ValueError) as error:
+        raise Problem("source_list_invalid", "파일 목록을 정확하게 해석하지 못했습니다. 일부 파일만 분석 대상으로 사용하지 않습니다.", 3) from error
+
+
+def _private(relative):
+    parts = tuple(part.casefold() for part in relative.parts)
+    if any(part in _PRIVATE_NAMES for part in parts):
+        return "private_directory"
+    name = parts[-1]
+    if name in _SECRET_NAMES or relative.suffix.casefold() in _SECRET_SUFFIXES or name == ".env" or name.startswith(".env."):
+        return "sensitive_filename"
+    return None
+
+
+def _entry(root, kind, relative, *, explicit=False, excluded=None):
+    try:
+        windows_path(relative.as_posix(), relative=True)
+        reason = _private(relative) or excluded
+        if reason:
+            return SourceEntry(kind, relative.as_posix(), SourceStatus.EXCLUDED, reason, None, explicit)
+        path = root / relative
+        # 이름 목록과 실제 파일의 부모 경로가 달라지면 외부 대상을 따라가지 않는다.
+        with protected_directory(path.parent):
+            info = path.lstat()
+        if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            reason = "linked_path"
+        elif not stat.S_ISREG(info.st_mode):
+            reason = "not_regular_file"
+        else:
+            return SourceEntry(kind, relative.as_posix(), SourceStatus.AVAILABLE, None, info.st_size, explicit)
+        return SourceEntry(kind, relative.as_posix(), SourceStatus.EXCLUDED, reason, None, explicit)
+    except FileNotFoundError:
+        return SourceEntry(kind, relative.as_posix(), SourceStatus.MISSING, "missing_file", None, explicit)
+    except (OSError, ValueError, Problem):
+        return SourceEntry(kind, relative.as_posix(), SourceStatus.UNREADABLE, "path_unavailable", None, explicit)
+
+
+def _git_entries(query, root, kind, includes, excludes, wiki=None):
+    tracked = _names(query.run("ls-files", "-z", "--cached").stdout)
+    names = tracked | _names(query.run("ls-files", "-z", "--others", "--exclude-standard").stdout)
+    conflicts = _names(query.run("diff", "--name-only", "--diff-filter=U", "--no-ext-diff", "--no-textconv",
+                                "--relative", "-z", "--", ".").stdout)
+    ignored = _names(query.run("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").stdout)
+    explicit = {path for path in includes if path.is_file()}
+    names.update(path.relative_to(root).as_posix() for path in explicit)
+    for name in sorted(names | ignored, key=str.casefold):
+        relative = Path(name)
+        path = root / relative
+        if not any(path.is_relative_to(scope) for scope in includes):
+            continue
+        if wiki is not None and path.is_relative_to(wiki):
+            continue  # 동일 파일은 WIKI 원문으로 한 번만 표시한다.
+        reason = "user_excluded" if any(path.is_relative_to(scope) for scope in excludes) else None
+        if reason is None and name in conflicts:
+            reason = "git_conflict"
+        if reason is None and name in ignored and path not in explicit:
+            reason = "git_ignored"
+        yield replace(_entry(root, kind, relative, explicit=path in explicit, excluded=reason), tracked=name in tracked)
+
+
+def _local_entries(root):
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        try:
+            # 대기 중 하위 폴더가 junction으로 바뀌어도 그 대상을 열거하지 않는다.
+            with protected_directory(directory), os.scandir(directory) as listing:
+                entries = [(entry.name, entry.stat(follow_symlinks=False)) for entry in listing]
+                entries.sort(key=lambda item: item[0].casefold())
+        except (OSError, Problem):
+            yield SourceEntry("wiki", directory.relative_to(root).as_posix(), SourceStatus.UNREADABLE, "directory_unavailable", None)
+            continue
+        for name, info in entries:
+            path = directory / name
+            relative = path.relative_to(root)
+            reason = _private(relative)
+            if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                reason = reason or "linked_path"
+            if reason:
+                yield SourceEntry("wiki", relative.as_posix(), SourceStatus.EXCLUDED, reason, None)
+            elif stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            else:
+                yield _entry(root, "wiki", relative)
+
+
+def collect_sources(root, wiki, *, cwd, includes=(), excludes=()):
+    """선택 경로/Git 상태/파일 크기를 조사한다. 목록 조회를 원문 분석이나 완료로 표시하지 않는다."""
+    project_identity, wiki_identity = directory_identity(root), directory_identity(wiki)
+    selected = _minimal(_path(value, root, cwd, existing=True) for value in (includes or (str(cwd),)))
+    omitted = _minimal(_path(value, root, cwd, existing=False) for value in excludes)
+    query = GitQuery(root)
+    head = query.run("rev-parse", "--verify", "--quiet", "HEAD", allowed=(0, 1)).stdout.decode("ascii").strip() or None
+    status = query.run("status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
+    entries = list(_git_entries(query, root, "code", selected, omitted, wiki))
+    wiki_query = GitQuery(wiki)
+    repository = wiki_query.run("rev-parse", "--is-inside-work-tree", allowed=(0, 128))
+    if repository.returncode == 0 and repository.stdout.strip() == b"true":
+        entries.extend(_git_entries(wiki_query, wiki, "wiki", (wiki,), ()))
+    elif repository.returncode == 128 and not any((parent / ".git").exists() for parent in (wiki, *wiki.parents)):
+        entries.extend(_local_entries(wiki))
+    else:
+        raise Problem("wiki_git_unavailable", "WIKI의 Git 상태를 확인하지 못했습니다. 기존 저장소 설정과 접근 상태를 확인해 주세요.", 3)
+    if (directory_identity(root), directory_identity(wiki)) != (project_identity, wiki_identity):
+        raise Problem("source_scope_changed", "목록을 확인하는 동안 프로젝트 또는 WIKI가 바뀌었습니다. 현재 범위를 다시 확인해 주세요.", 3)
+    return SourceInventory(project_identity, wiki_identity, tuple(path.relative_to(root).as_posix() for path in selected),
+                           tuple(path.relative_to(root).as_posix() for path in omitted), head,
+                           hashlib.sha256(status).hexdigest(), tuple(entries))

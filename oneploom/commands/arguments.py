@@ -50,6 +50,16 @@ def parse_args(argv):
     documents.add_argument("--scope", action="append", metavar="NAME", help="공통 자료에 더할 정확한 기능/흐름 이름")
     documents.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     documents.set_defaults(select=False)
+    reconstruct = commands.add_parser("reconstruct", help="상세 WIKI 복원의 모델과 분석 범위 확인", allow_abbrev=False)
+    reconstruct.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
+    preview = reconstruct.add_mutually_exclusive_group(required=True)
+    preview.add_argument("--models", action="store_true", help="현재 Codex의 인증 상태와 모델 목록 조회. AI 분석 없음")
+    preview.add_argument("--preview", action="store_true", help="분석할 파일 목록과 제외 범위 확인. 파일 변경 없음")
+    reconstruct.add_argument("--scope", action="append", metavar="PATH", help="분석할 파일/폴더. 생략하면 현재 위치가 범위 후보")
+    reconstruct.add_argument("--exclude", action="append", metavar="PATH", help="코드 범위에서 제외할 파일/폴더")
+    reconstruct.add_argument("--codex", action="append", metavar="PATH", help="모델 목록을 조회할 공식 Codex 경로")
+    reconstruct.add_argument("--json", action="store_true", help="조회 결과를 JSON으로 반환")
+    reconstruct.set_defaults(select=False)
     initialize = commands.add_parser("init", help="WIKI 연결과 프로젝트 하네스의 최초 준비", allow_abbrev=False)
     initialize.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
     initialize.add_argument("--codex", action="append", metavar="PATH", help="최초 의미 분석에 사용할 공식 Codex 경로")
@@ -75,21 +85,21 @@ def parse_args(argv):
         index = tokens.index("--")
         forwarded = tokens[index + 1:]
         tokens = tokens[:index]
-        if not tokens or tokens[0] not in ("start", "resume", "init"):
+        if not tokens or tokens[0] not in ("start", "resume", "init", "reconstruct"):
             parser.error("separator")
     args = parser.parse_args(tokens)
     args.forwarded = forwarded
     if args.command == "projects" and args.action is None:
         projects.print_help()
         return None
-    if args.command in ("start", "resume", "connect", "docs", "init", "followup"):
+    if args.command in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct"):
         if args.project is not None:
             if len(args.project) != 1 or not args.project[0].strip():
                 parser.error("project")
             args.project = args.project[0]
         if args.command in ("start", "resume") and args.json and not args.preview:
             parser.error("json requires preview")
-        if args.command in ("start", "resume", "init") and args.codex is not None:
+        if args.command in ("start", "resume", "init", "reconstruct") and args.codex is not None:
             if len(args.codex) != 1 or not args.codex[0].strip():
                 parser.error("codex")
             args.codex = args.codex[0]
@@ -101,4 +111,9 @@ def parse_args(argv):
             parser.error("session")
         if args.command == "docs" and args.list and args.scope:
             parser.error("list does not filter")
+        if args.command == "reconstruct":
+            if args.models and (args.scope or args.exclude):
+                parser.error("model listing does not select files")
+            if args.preview and (args.codex or args.forwarded):
+                parser.error("file preview does not run Codex")
     return args
