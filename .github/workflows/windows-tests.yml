@@ -4,6 +4,15 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths:
+      - 'oneploom/**'
+      - 'assets/**'
+      - 'tools/**'
+      - 'tests/**'
+      - 'pyproject.toml'
+      - '.github/workflows/windows-tests.yml'
+      - '.gitattributes'
+      - '.gitignore'
 
 permissions: {}
 
@@ -14,27 +23,36 @@ concurrency:
 jobs:
   plan:
     name: Select verification
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      pull-requests: read
     timeout-minutes: 5
     outputs:
       run_tests: ${{ steps.scope.outputs.run_tests }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - name: Verify selection and final status rules
-        run: python3 -B -W error::DeprecationWarning -m unittest tests.test_ci -v
-      - name: Select tests from the actual merge result
+      - uses: dorny/paths-filter@v4.0.3
         id: scope
-        run: python3 -B tools/ci.py plan
+        with:
+          # Keep these paths aligned with on.push.paths above.
+          filters: |
+            run_tests:
+              - 'oneploom/**'
+              - 'assets/**'
+              - 'tools/**'
+              - 'tests/**'
+              - 'pyproject.toml'
+              - '.github/workflows/windows-tests.yml'
+              - '.gitattributes'
+              - '.gitignore'
 
   tests:
     name: Windows partition ${{ matrix.shard }}
     needs: plan
-    if: needs.plan.outputs.run_tests == 'true'
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'push' ||
+       (needs.plan.result == 'success' && needs.plan.outputs.run_tests == 'true'))
     runs-on: windows-2025
     permissions:
       contents: read
@@ -57,16 +75,14 @@ jobs:
   windows-tests:
     name: Windows tests
     needs: [plan, tests]
-    if: always()
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - name: Check every required result
         env:
-          NEEDS_JSON: ${{ toJSON(needs) }}
-        run: python3 -B tools/ci.py check
+          PASSED: >-
+            ${{ needs.plan.result == 'success' &&
+                ((needs.plan.outputs.run_tests == 'true' && needs.tests.result == 'success') ||
+                 (needs.plan.outputs.run_tests == 'false' && needs.tests.result == 'skipped')) }}
+        run: test "$PASSED" = true
