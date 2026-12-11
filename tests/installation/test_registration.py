@@ -1,6 +1,7 @@
 """실제 Windows의 명령 설치/재사용/복구/제거 및 중단 뒤 재개를 검사한다."""
 
 from dataclasses import asdict
+import io
 import json
 import os
 import subprocess
@@ -9,6 +10,7 @@ from unittest.mock import patch
 import winreg
 
 from oneploom.errors import Problem
+from oneploom.commands.progress import Progress
 from oneploom.installation import execution
 from oneploom.installation.planning import confirm_request, inspect_request, pending_plan, prepare_request
 from oneploom.installation.registration import parse_registration, read_registration
@@ -56,7 +58,10 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
     def test_install_reuse_repair_and_remove_preserve_other_files_and_path(self):
         original = read_user_path()
         plan = self.approved(self.prepared())
-        self.assertEqual(execution.execute_registration(plan)["status"], "completed")
+        output = io.StringIO()
+        with Progress(output) as progress:
+            self.assertEqual(execution.execute_registration(plan, progress=progress.update)["status"], "completed")
+        self.assertIn("100% 등록 결과 확인: 완료", output.getvalue())
         registered, _ = read_registration(self.root)
         self.assertNotIn("pending", registered)
         first_environment = registered["current"]["environment"]
@@ -74,14 +79,21 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
             self.prepared()
         self.assertEqual(caught.exception.reason, "command_repair_required")
         repair = self.approved(self.prepared("repair"), "repair")
-        execution.execute_registration(repair)
+        output = io.StringIO()
+        with Progress(output) as progress:
+            execution.execute_registration(repair, progress=progress.update)
+        self.assertIn("100% 등록 결과 확인: 완료", output.getvalue())
         repaired, _ = read_registration(self.root)
         repaired_environment = self.root / repaired["current"]["environment"]
         self.assertNotEqual(first_environment, repaired["current"]["environment"])
         self.assertEqual(marker.read_text(), "preserve")
         self.assertEqual(read_user_path().value.count(str(self.root / "bin")), 1)
         removal = self.approved(self.prepared("remove"), "remove")
-        removed = execution.execute_registration(removal)
+        output = io.StringIO()
+        with Progress(output) as progress:
+            removed = execution.execute_registration(removal, progress=progress.update)
+        self.assertIn("80% 승인한 실행 환경 정리: 완료", output.getvalue())
+        self.assertIn("100% 등록 결과 확인: 완료", output.getvalue())
         self.assertFalse(command.exists())
         self.assertIsNone(read_registration(self.root)[0])
         self.assertEqual(read_user_path(), original)
@@ -89,7 +101,10 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
         self.assertFalse(repaired_environment.exists(), removed)
         self.assertEqual(len(removed["retained_environments"]), 1)
         # 이미 완료한 요청 재전달이 후속 제거를 취소하거나 옛 명령을 되살리지 않는다.
-        self.assertTrue(execution.execute_registration(plan)["previously_completed"])
+        output = io.StringIO()
+        with Progress(output) as progress:
+            self.assertTrue(execution.execute_registration(plan, progress=progress.update)["previously_completed"])
+        self.assertNotIn("%", output.getvalue())
         self.assertFalse(command.exists())
         # 기록으로 확인한 제거 위치는 재설치할 수 있다. 남겨 둔 사용자 자료는 보존한다.
         reinstalled = self.approved(self.prepared())
@@ -103,12 +118,21 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
         def interrupted(before, after):
             original(before, after)
             raise KeyboardInterrupt()
+        interrupted_output = io.StringIO()
         with patch.object(execution, "write_user_path", side_effect=interrupted):
             with self.assertRaises(KeyboardInterrupt):
-                execution.execute_registration(plan)
+                with Progress(interrupted_output) as progress:
+                    execution.execute_registration(plan, progress=progress.update)
+        self.assertIn("77% 사용자 PATH 적용: 중단", interrupted_output.getvalue())
+        self.assertNotIn("100%", interrupted_output.getvalue())
         environments = list((self.root / "envs").iterdir())
         self.assertIsNotNone(pending_plan(self.root))
-        self.assertEqual(execution.execute_registration(plan)["status"], "completed")
+        resumed_output = io.StringIO()
+        with Progress(resumed_output) as progress:
+            self.assertEqual(execution.execute_registration(plan, progress=progress.update)["status"], "completed")
+        self.assertIn("66% 기존 실행 환경 확인: 완료", resumed_output.getvalue())
+        self.assertIn("100% 등록 결과 확인: 완료", resumed_output.getvalue())
+        self.assertNotIn("Python 실행 환경 생성", resumed_output.getvalue())
         self.assertEqual(list((self.root / "envs").iterdir()), environments)
         self.assertNotIn("pending", read_registration(self.root)[0])
         with plan.journal.transaction() as db:

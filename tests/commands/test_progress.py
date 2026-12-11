@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from oneploom.commands.progress import Progress
 from oneploom.errors import Problem
+from oneploom.installation.progress import StepProgress
 
 
 class Terminal(io.StringIO):
@@ -63,7 +64,8 @@ class ProgressTests(unittest.TestCase):
         saved = output.getvalue()
         self.assertFalse(any(t.name == "oneploom-progress" for t in threading.enumerate()))
         self.assertTrue(saved.endswith("사용자 질문\n"))
-        self.assertNotIn("%", saved)
+        self.assertIn("25%", saved)
+        self.assertIn("100%", saved)
         self.assertIn("파일 준비: 4/4개 완료", saved)
 
     def test_unknown_total_pulses_without_claiming_fraction_or_remaining_time(self):
@@ -168,6 +170,86 @@ class ProgressTests(unittest.TestCase):
                 progress.update("파일 확인", count, 10000)
         self.assertIn("10000/10000개 완료", output.getvalue())
         self.assertLess(output.getvalue().count("\r"), 20)
+
+    def test_steps_accumulate_with_observed_items_and_finish_once(self):
+        output = Terminal()
+        with Progress(output) as display:
+            steps = StepProgress(display.update, 4)
+            steps.update("환경 준비")
+            steps.complete()
+            steps.update("파일 확인", 1, 2)
+            output.refreshed.clear()
+            self.assertTrue(output.refreshed.wait(2))
+            self.assertIn("37%", output.getvalue())
+            steps.update("파일 확인", 2, 2)
+            steps.complete()
+            steps.update("PATH 반영")
+            steps.complete()
+            steps.update("등록 확인")
+            steps.complete()
+            display.update("내부 자료 정리")
+        result = output.getvalue()
+        self.assertIn("25% 환경 준비: 완료", result)
+        self.assertIn("50% 파일 확인: 2/2개 완료", result)
+        self.assertIn("75% PATH 반영: 완료", result)
+        self.assertEqual(result.count("100% 등록 확인: 완료"), 1)
+        self.assertIn("  내부 자료 정리: 완료", result)
+        self.assertFalse(any(t.name == "oneploom-progress" for t in threading.enumerate()))
+
+    def test_unmeasured_step_does_not_advance_with_elapsed_time(self):
+        output = Terminal()
+        with Progress(output) as display:
+            steps = StepProgress(display.update, 4)
+            steps.update("준비")
+            steps.complete()
+            steps.update("환경 생성")
+            for _ in range(2):
+                output.refreshed.clear()
+                self.assertTrue(output.refreshed.wait(2))
+        result = output.getvalue()
+        self.assertGreaterEqual(result.count("25% 환경 생성:"), 3)
+        self.assertNotIn("26%", result)
+        self.assertIn("환경 생성: 미완료", result)
+
+    def test_final_items_do_not_claim_overall_success_on_failure_or_cancellation(self):
+        for error in (RuntimeError("verification failed"), KeyboardInterrupt()):
+            output = Terminal()
+            with self.assertRaises(type(error)):
+                with Progress(output) as display:
+                    steps = StepProgress(display.update, 1)
+                    steps.update("최종 확인", 3, 3)
+                    self.assertTrue(output.refreshed.wait(2))
+                    raise error
+            self.assertIn("99% 최종 확인: 3/3개 중단", output.getvalue())
+            self.assertNotIn("100%", output.getvalue())
+
+    def test_reused_steps_and_empty_items_keep_plain_output_bounded(self):
+        output = io.StringIO()
+        with Progress(output) as display:
+            steps = StepProgress(display.update, 6)
+            steps.update("기존 환경 재사용 확인")
+            steps.complete(5)
+            steps.update("추가 대상 확인", 0, 0)
+            steps.complete()
+        result = output.getvalue()
+        self.assertIn("83% 기존 환경 재사용 확인: 완료", result)
+        self.assertIn("100% 추가 대상 확인: 0/0개 완료", result)
+        self.assertEqual(len(result.splitlines()), 4)
+        self.assertNotIn("\r", result)
+
+    def test_invalid_completion_cannot_skip_unfinished_work(self):
+        steps = StepProgress(None, 2)
+        with self.assertRaises(ValueError):
+            steps.complete()
+        steps.update("파일 확인", 1, 2)
+        with self.assertRaises(ValueError):
+            steps.complete()
+        steps.update("파일 확인", 2, 2)
+        with self.assertRaises(ValueError):
+            steps.complete(3)
+        steps.complete()
+        with self.assertRaises(ValueError):
+            steps.complete()
 
 
 if __name__ == "__main__":

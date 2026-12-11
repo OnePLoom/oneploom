@@ -131,6 +131,9 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
             count = len(list(csv.reader(stream)))
         self.assertIn(f"설치 파일 확인: {count}/{count}개 완료", rendered)
         self.assertIn("명령 실행 확인: 3/3개 완료", rendered)
+        self.assertIn("100% 등록 결과 확인: 완료", rendered)
+        self.assertEqual(rendered.count("100%"), 1)
+        self.assertLess(rendered.index("100%"), rendered.index("용도가 끝난 내부 자료 정리"))
         with patch("sys.stdin", Terminal("\n\n\n")), redirect_stdout(Terminal()):
             self.assertEqual(management.main(["command", "remove"], release_root=self.release), 4)
         self.assertTrue(command.is_file())
@@ -142,4 +145,5 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
             self.assertEqual(management.main(["command", "remove"], release_root=self.release), 0)
         self.assertIn(f"보존 위치: {self.root}", output.getvalue())
         self.assertIn(f"envs/{environment.name}: environment_changed", output.getvalue())
+        self.assertIn("100% 등록 결과 확인: 완료", output.getvalue())
         self.assertEqual(note.read_text(encoding="utf-8"), "keep")
