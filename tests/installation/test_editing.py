@@ -17,12 +17,14 @@ from oneploom.installation.edit_records import EditPhase, FileEditJournal
 from oneploom.plans.models import DecisionRequest, PlanChange, PlanUnit, TaskPlan, VerificationPlan
 from oneploom.plans.review import read_review, save_review
 from oneploom.plans.store import prepare_plan
-from oneploom.platforms.windows.files import observe_file, protected_file
+from oneploom.platforms.windows.files import directory_identity, observe_file, protected_file
 from tests.projects.fixtures import ConnectionFixture
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 기존 파일 저장")
 class FileEditingTests(ConnectionFixture, unittest.TestCase):
+    operation = "project.install"
+
     def setUp(self):
         super().setUp()
         (self.root / ".gitignore").write_text("/.oneploom/\n", encoding="utf8")
@@ -35,9 +37,11 @@ class FileEditingTests(ConnectionFixture, unittest.TestCase):
         content = self.content if content is None else content
         identifier = str(uuid4())
         before = observe_file(self.target)
-        task = TaskPlan(identifier, identifier + "-plan",
-                        {"project_id": "project-a", "project_root": str(self.root)},
-                        {"operation": "project.install"}, "팀 지침 통합", {}, {})
+        target = {"project_id": "project-a", "project_root": str(self.root)}
+        if self.operation == "wiki.reconstruct":
+            target.update(wiki_root=str(self.wiki), wiki_identity=directory_identity(self.wiki))
+        task = TaskPlan(identifier, identifier + "-plan", target,
+                        {"operation": self.operation}, "팀 문서 변경", {}, {})
         verification = VerificationPlan(identifier + "-checks", "파일 범위 시험", {}, {}, ())
         change = PlanChange("instructions", 1, "modify", {"path": path, "before": asdict(before),
                             "after_sha256": hashlib.sha256(content).hexdigest(), "after_size": len(content)})
@@ -45,7 +49,7 @@ class FileEditingTests(ConnectionFixture, unittest.TestCase):
                         {"reason": "저장 서비스의 파일 결과만 검사하며 설치 완료를 확정하지 않음"}, (change,))
         with self.tx(write=True) as db:
             prepare_plan(db, task, revision=0, verification=verification, units=(unit,))
-            review = read_review(db, [identifier], operation="project.install")
+            review = read_review(db, [identifier], operation=self.operation)
             if approved:
                 save_review(db, review, [DecisionRequest(identifier + "-decision", identifier, task.plan_id)],
                             decision="approved", evidence={"channel": "terminal", "response": "y"})
@@ -255,7 +259,7 @@ with patch.object(editing,'_write_body',side_effect=interrupted):
     def test_cancelled_approval_blocks_previously_prepared_journal(self):
         journal = self.prepare_edit()
         with self.tx(write=True) as db:
-            current = read_review(db, [self.review.plans[0].task_id], operation="project.install")
+            current = read_review(db, [self.review.plans[0].task_id], operation=self.operation)
             ref, = current.plans
             save_review(db, current, [DecisionRequest("cancelled", ref.task_id, ref.plan_id, ref.decision_id)],
                         decision="cancelled", evidence={"channel": "terminal", "response": "n"})
