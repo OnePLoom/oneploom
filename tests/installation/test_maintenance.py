@@ -1,10 +1,12 @@
 """완료 후 정리의 실제 파일 보존, 재시도와 불변 관측을 Windows에서 확인한다."""
 
+import io
 import sqlite3
 import subprocess
 import unittest
 from unittest.mock import patch
 
+from oneploom.commands.progress import Progress
 from oneploom.installation.execution import execute_registration
 from oneploom.installation.maintenance import cleanup_registration
 from oneploom.installation.planning import confirm_request, prepare_request
@@ -54,10 +56,14 @@ class MaintenanceTests(RegistrationFixture, unittest.TestCase):
 
     def test_cleanup_failure_keeps_success_and_retry_does_not_reapply(self):
         plan = self.approve()
-        with patch("oneploom.installation.maintenance._remove_before", side_effect=PermissionError()):
-            result = execute_registration(plan)
+        output = io.StringIO()
+        with patch("oneploom.installation.maintenance._remove_before", side_effect=PermissionError()), Progress(output) as progress:
+            result = execute_registration(plan, progress=progress.update)
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["cleanup"]["status"], "pending")
+        self.assertIn("100% 등록 결과 확인: 완료", output.getvalue())
+        self.assertIn("용도가 끝난 내부 자료 정리: 미완료", output.getvalue())
+        self.assertNotIn("100% 용도가 끝난 내부 자료 정리", output.getvalue())
         before = plan.journal.effects()
         environments = list((self.root / "envs").iterdir())
         with plan.journal.transaction() as db:

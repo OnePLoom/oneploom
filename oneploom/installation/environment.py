@@ -17,10 +17,6 @@ from ..errors import Problem
 from ..platforms.windows.files import observe_file, protected_directory, protected_file
 
 
-# 환경 생성, 패키지 설치, 파일 검증, 명령 검사, 소유 목록 기록.
-ENVIRONMENT_STEPS = 5
-
-
 def inspect_wheel(path: Path, *, sha256: str, version: str):
     """배포 명세와 실제 wheel의 해시/패키지를 비교한다. 해시는 배포자 서명이 아니다."""
     observation = observe_file(path)

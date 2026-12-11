@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from oneploom.commands.progress import Progress
 from oneploom.errors import Problem
-from oneploom.installation.progress import StepProgress
+from oneploom.installation.progress import TaskProgress
 
 
 class Terminal(io.StringIO):
@@ -41,7 +41,9 @@ class ProgressTests(unittest.TestCase):
         with Progress(output) as progress:
             for count in range(101):
                 progress.update("파일 준비", count, 100)
+            progress.update("파일 준비", 100, 100, finished=True)
             progress.update("최종 확인")
+            progress.update("최종 확인", finished=True)
         result = output.getvalue()
         self.assertEqual(len(result.splitlines()), 4)
         self.assertIn("파일 준비: 100/100개 완료", result)
@@ -56,10 +58,11 @@ class ProgressTests(unittest.TestCase):
             self.assertTrue(output.refreshed.wait(2))
             self.assertIn("1/4개", output.getvalue())
             self.assertIn("[=====               ]", output.getvalue())
-            progress.update("파일 준비", 4, 4)
+            progress.update("파일 준비", 4, 4, finished=True)
             progress.update("실행 환경 확인")
             output.refreshed.clear()
             self.assertTrue(output.refreshed.wait(2))
+            progress.update("실행 환경 확인", finished=True)
         output.write("사용자 질문\n")
         saved = output.getvalue()
         self.assertFalse(any(t.name == "oneploom-progress" for t in threading.enumerate()))
@@ -78,7 +81,7 @@ class ProgressTests(unittest.TestCase):
             self.assertTrue(output.refreshed.wait(2))
             self.assertIn("[==>                 ]", first)
             self.assertIn("[ ==>                ]", output.getvalue())
-        self.assertIn("환경 생성: 완료", output.getvalue())
+        self.assertIn("환경 생성: 미완료", output.getvalue())
         self.assertNotIn("%", output.getvalue())
         self.assertNotIn("남은", output.getvalue())
 
@@ -87,13 +90,13 @@ class ProgressTests(unittest.TestCase):
             output = Terminal()
             with patch("threading.Thread") as worker:
                 with Progress(output, enabled=enabled) as progress:
-                    progress.update("파일 확인", 0, total)
+                    progress.update("파일 확인", 0, total, finished=total == 0)
                 if not enabled:
                     worker.assert_not_called()
                     self.assertEqual(output.getvalue(), "")
                 else:
                     self.assertIn("0/0개 완료", output.getvalue())
-                    self.assertNotIn("%", output.getvalue())
+                    self.assertIn("100%", output.getvalue())
         output = Terminal()
         with Progress(output):
             pass
@@ -125,7 +128,7 @@ class ProgressTests(unittest.TestCase):
                 with patch("os.get_terminal_size", return_value=os.terminal_size((5, 20))):
                     output.refreshed.clear()
                     self.assertTrue(output.refreshed.wait(2))
-                progress.update("한글\n\x1b실행 상태", 5, 5)
+                progress.update("한글\n\x1b실행 상태", 5, 5, finished=True)
         result = output.getvalue()
         self.assertNotIn("\x1b", result)
         self.assertIn("한글  실행 상태: 5/5개 완료", result)
@@ -168,88 +171,117 @@ class ProgressTests(unittest.TestCase):
         with Progress(output) as progress:
             for count in range(10001):
                 progress.update("파일 확인", count, 10000)
+            progress.update("파일 확인", 10000, 10000, finished=True)
         self.assertIn("10000/10000개 완료", output.getvalue())
         self.assertLess(output.getvalue().count("\r"), 20)
 
-    def test_steps_accumulate_with_observed_items_and_finish_once(self):
+    def test_each_task_has_its_own_fraction_and_completes_at_100(self):
         output = Terminal()
         with Progress(output) as display:
-            steps = StepProgress(display.update, 4)
-            steps.update("환경 준비")
-            steps.complete()
-            steps.update("파일 확인", 1, 2)
+            tasks = TaskProgress(display.update)
+            tasks.update("환경 준비")
+            tasks.complete()
+            tasks.update("파일 확인", 58, 117)
             output.refreshed.clear()
             self.assertTrue(output.refreshed.wait(2))
-            self.assertIn("37%", output.getvalue())
-            steps.update("파일 확인", 2, 2)
-            steps.complete()
-            steps.update("PATH 반영")
-            steps.complete()
-            steps.update("등록 확인")
-            steps.complete()
-            display.update("내부 자료 정리")
+            self.assertIn("49% 파일 확인: 58/117개", output.getvalue())
+            tasks.update("파일 확인", 117, 117)
+            tasks.complete()
+            tasks.update("명령 검사", 1, 3)
+            output.refreshed.clear()
+            self.assertTrue(output.refreshed.wait(2))
+            self.assertIn("33% 명령 검사: 1/3개", output.getvalue())
+            tasks.update("명령 검사", 3, 3)
+            tasks.complete()
+            tasks.update("등록 확인")
+            tasks.complete()
         result = output.getvalue()
-        self.assertIn("25% 환경 준비: 완료", result)
-        self.assertIn("50% 파일 확인: 2/2개 완료", result)
-        self.assertIn("75% PATH 반영: 완료", result)
-        self.assertEqual(result.count("100% 등록 확인: 완료"), 1)
-        self.assertIn("  내부 자료 정리: 완료", result)
+        self.assertEqual(result.count("100%"), 4)
+        self.assertIn("100% 환경 준비: 완료", result)
+        self.assertIn("100% 파일 확인: 117/117개 완료", result)
+        self.assertIn("100% 명령 검사: 3/3개 완료", result)
+        self.assertIn("100% 등록 확인: 완료", result)
         self.assertFalse(any(t.name == "oneploom-progress" for t in threading.enumerate()))
 
-    def test_unmeasured_step_does_not_advance_with_elapsed_time(self):
+    def test_unmeasured_task_does_not_inherit_previous_percentage(self):
         output = Terminal()
         with Progress(output) as display:
-            steps = StepProgress(display.update, 4)
-            steps.update("준비")
-            steps.complete()
-            steps.update("환경 생성")
+            tasks = TaskProgress(display.update)
+            tasks.update("준비")
+            tasks.complete()
+            tasks.update("환경 생성")
             for _ in range(2):
                 output.refreshed.clear()
                 self.assertTrue(output.refreshed.wait(2))
-        result = output.getvalue()
-        self.assertGreaterEqual(result.count("25% 환경 생성:"), 3)
-        self.assertNotIn("26%", result)
-        self.assertIn("환경 생성: 미완료", result)
+            pending = output.getvalue()
+            tasks.complete()
+        self.assertEqual(pending.count("%"), 1)
+        self.assertIn("환경 생성: 진행 중", pending)
+        self.assertIn("100% 환경 생성: 완료", output.getvalue())
 
-    def test_final_items_do_not_claim_overall_success_on_failure_or_cancellation(self):
+    def test_final_items_do_not_claim_task_success_on_failure_or_cancellation(self):
         for error in (RuntimeError("verification failed"), KeyboardInterrupt()):
             output = Terminal()
             with self.assertRaises(type(error)):
                 with Progress(output) as display:
-                    steps = StepProgress(display.update, 1)
-                    steps.update("최종 확인", 3, 3)
+                    tasks = TaskProgress(display.update)
+                    tasks.update("최종 확인", 3, 3)
                     self.assertTrue(output.refreshed.wait(2))
                     raise error
             self.assertIn("99% 최종 확인: 3/3개 중단", output.getvalue())
             self.assertNotIn("100%", output.getvalue())
 
-    def test_reused_steps_and_empty_items_keep_plain_output_bounded(self):
+    def test_reused_task_and_empty_items_keep_plain_output_bounded(self):
         output = io.StringIO()
         with Progress(output) as display:
-            steps = StepProgress(display.update, 6)
-            steps.update("기존 환경 재사용 확인")
-            steps.complete(5)
-            steps.update("추가 대상 확인", 0, 0)
-            steps.complete()
+            tasks = TaskProgress(display.update)
+            tasks.update("기존 환경 재사용 확인")
+            tasks.complete()
+            tasks.update("추가 대상 확인", 0, 0)
+            tasks.complete()
         result = output.getvalue()
-        self.assertIn("83% 기존 환경 재사용 확인: 완료", result)
+        self.assertIn("100% 기존 환경 재사용 확인: 완료", result)
         self.assertIn("100% 추가 대상 확인: 0/0개 완료", result)
         self.assertEqual(len(result.splitlines()), 4)
         self.assertNotIn("\r", result)
 
     def test_invalid_completion_cannot_skip_unfinished_work(self):
-        steps = StepProgress(None, 2)
+        tasks = TaskProgress(None)
         with self.assertRaises(ValueError):
-            steps.complete()
-        steps.update("파일 확인", 1, 2)
+            tasks.complete()
+        tasks.update("파일 확인", 1, 2)
         with self.assertRaises(ValueError):
-            steps.complete()
-        steps.update("파일 확인", 2, 2)
+            tasks.complete()
+        tasks.update("파일 확인", 2, 2)
+        tasks.complete()
         with self.assertRaises(ValueError):
-            steps.complete(3)
-        steps.complete()
+            tasks.complete()
         with self.assertRaises(ValueError):
-            steps.complete()
+            Progress(io.StringIO()).update("파일 확인", 1, 2, finished=True)
+
+    def test_new_task_does_not_complete_previous_task_without_confirmation(self):
+        output = io.StringIO()
+        with Progress(output) as display:
+            display.update("파일 확인", 2, 2)
+            display.update("다음 작업")
+        self.assertIn("99% 파일 확인: 2/2개 미완료", output.getvalue())
+        self.assertIn("다음 작업: 미완료", output.getvalue())
+        self.assertNotIn("100%", output.getvalue())
+
+    def test_elapsed_time_uses_seconds_minutes_and_resets_for_next_task(self):
+        for elapsed, expected in ((8, "8s"), (59, "59s"), (60, "1m 0s"), (65, "1m 5s"), (120, "2m 0s")):
+            with self.subTest(elapsed=elapsed), patch("time.monotonic", return_value=100) as clock:
+                output = io.StringIO()
+                with Progress(output) as display:
+                    display.update("환경 생성")
+                    clock.return_value = 100 + elapsed
+                    display.update("환경 생성", finished=True)
+                    display.update("패키지 설치")
+                    clock.return_value += 2
+                    display.update("패키지 설치", finished=True)
+                self.assertIn(f"100% 환경 생성: 완료 ({expected})", output.getvalue())
+                self.assertIn("100% 패키지 설치: 완료 (2s)", output.getvalue())
+                self.assertNotIn("초", output.getvalue())
 
 
 if __name__ == "__main__":

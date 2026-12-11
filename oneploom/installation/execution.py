@@ -15,11 +15,11 @@ from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.paths import local_app_data
 from ..platforms.windows.security import private_directory
 from .cleanup import environment_inventory, remove_environment
-from .environment import ENVIRONMENT_STEPS, inspect_environment, prepare_environment
+from .environment import inspect_environment, prepare_environment
 from .files import observation, prepare_publication, publish_file
 from .registration import read_registration, registration_root
 from .planning import find_records
-from .progress import StepProgress
+from .progress import TaskProgress
 from .store import EffectKind
 from .maintenance import cleanup_registration
 
@@ -85,7 +85,7 @@ def _environment(journal, attempt, root, context, *, progress=None):
         if asdict(observed) != effect["result"]["command"]:
             raise Problem("environment_changed", "준비한 명령이 변경됐습니다. 현재 파일을 보존해 주세요.", 3)
         if progress is not None:
-            progress.complete(ENVIRONMENT_STEPS)
+            progress.complete()
         return path, observed
     if effects and effects[-1]["result"] is None:
         effect = effects[-1]
@@ -101,7 +101,7 @@ def _environment(journal, attempt, root, context, *, progress=None):
             # 끊긴 동안 추가된 파일을 새 소유 목록으로 만들지 않는다.
             journal.observe(effect["id"], result={"command": asdict(observed), "inventory": None})
             if progress is not None:
-                progress.complete(ENVIRONMENT_STEPS)
+                progress.complete()
             return path, observed
     relative = "envs/" + uuid.uuid4().hex
     effect = journal.prepare_effect(attempt, EffectKind.ENVIRONMENT, "environment:" + relative,
@@ -151,6 +151,7 @@ def _cleanup(journal, attempt, root, context):
     import hashlib
 
     records = {r.task_id: r for r in find_records(root)} if context["cleanup"] else {}
+    removed_all = True
     for target in context["cleanup"]:
         relative = Path(target["relative"])
         if len(relative.parts) != 2 or relative.parts[0] != "envs" or relative.is_absolute():
@@ -175,6 +176,8 @@ def _cleanup(journal, attempt, root, context):
                 raise Problem("environment_changed", "제거할 환경 목록이 계획 이후 달라졌습니다.", 3)
             result = remove_environment(path, inventory) if inventory else {"removed": False, "reason": "environment_inventory_missing"}
             journal.observe(effect["id"], result=result)
+        removed_all = removed_all and result["removed"]
+    return removed_all
 
 
 def _result(journal, record, *, replayed=False):
@@ -231,11 +234,9 @@ def _apply_registration(plan, *, progress=None):
                     or (asdict(receipt) if receipt else None) != context["receipt"]
                     or (asdict(current) if current else None) != context["command"]):
                 raise Problem("registration_changed", "확인 뒤 기존 명령/등록이 바뀌었습니다. 원래 계획으로 덮지 않습니다.", 3)
-        # 위치 준비, 명령 배치/제거, PATH, 최종 확인에 선택 작업을 더한다.
-        total = 4 + (0 if record["operation"] == "remove" else ENVIRONMENT_STEPS) + bool(context["cleanup"])
-        steps = StepProgress(progress, total)
+        tasks = TaskProgress(progress)
         attempt = journal.start(plan.review)
-        steps.update("등록 위치 준비")
+        tasks.update("등록 위치 준비")
         # Windows가 정한 Programs의 부모는 존재해야 한다. 상위 임의 경로를 재귀 생성하지 않는다.
         _directory(journal, attempt, root.parent)
         _directory(journal, attempt, root, private=True)
@@ -247,30 +248,30 @@ def _apply_registration(plan, *, progress=None):
                                        before=receipt_before, body=_body(pending_value))
             _directory(journal, attempt, root / "bin")
             _directory(journal, attempt, root / "envs")
-            steps.complete()
+            tasks.complete()
             before = FileObservation(**context["command"]) if context["command"] else None
             if record["operation"] == "remove":
-                steps.update("시작 명령 제거")
+                tasks.update("시작 명령 제거")
                 _publish(journal, attempt, "command", root / "bin" / "oneploom.exe", before=before)
                 current = None
             else:
-                environment, command = _environment(journal, attempt, root, context, progress=steps)
-                steps.update("시작 명령 배치")
+                environment, command = _environment(journal, attempt, root, context, progress=tasks)
+                tasks.update("시작 명령 배치")
                 _publish(journal, attempt, "command", root / "bin" / "oneploom.exe", before=before,
                          source=environment / "Scripts" / "oneploom.exe")
                 current = {"environment": environment.relative_to(root).as_posix(), "command_sha256": command.sha256,
                            "path": {"entry": str(root / "bin"), "added": context["path_added"]}}
-            steps.complete()
-            steps.update("사용자 PATH 적용")
+            tasks.complete()
+            tasks.update("사용자 PATH 적용")
             path_after, added = _path(journal, attempt, context)
             if current is not None:
                 current["path"]["added"] = added
-            steps.complete()
+            tasks.complete()
             if context["cleanup"]:
-                steps.update("승인한 실행 환경 정리")
-                _cleanup(journal, attempt, root, context)
-                steps.complete()
-            steps.update("등록 결과 확인")
+                tasks.update("승인한 실행 환경 정리")
+                if _cleanup(journal, attempt, root, context):
+                    tasks.complete()
+            tasks.update("등록 결과 확인")
             active_value = {"current": current, "pending": journal.pending()}
             active_receipt = _publish(journal, attempt, "current", root / "registration.json",
                                       before=pending_receipt, body=_body(active_value))
@@ -297,5 +298,5 @@ def _apply_registration(plan, *, progress=None):
             publish_file(journal, detached)
             journal.detach()
             result = _result(journal, record)
-    steps.complete()
+    tasks.complete()
     return result

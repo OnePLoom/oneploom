@@ -103,7 +103,7 @@ def run(args, release, stream, output):
                 for path in changes["environments_to_remove"]:
                     print(f"제거할 실행 환경: {path}", file=output)
             print("중단되면 같은 관리 명령으로 재개할 수 있습니다.", file=output)
-            print("진행률은 완료한 작업 단계 기준이며, 남은 시간을 뜻하지 않습니다.", file=output)
+            print("진행률은 각 줄의 작업 기준이며, 남은 시간을 뜻하지 않습니다.", file=output)
             answer, agreed = confirm(stream, output, f"{operation}를 진행할까요?", default=args.operation == "install")
             plan, decision = confirm_request(plan.reference(), operation=args.operation,
                                               decision="approved" if agreed else "cancelled",

@@ -40,7 +40,6 @@ class Progress:
         self._error = None
         self._label = None
         self._counts = None
-        self._steps = None
         self._finished = False
         self._started = None
         self._frame = 0
@@ -56,21 +55,19 @@ class Progress:
         with self._lock:
             try:
                 if self._label is not None and self._error is None:
-                    self._write("중단" if kind else "미완료" if self._steps else "완료")
+                    self._write("중단" if kind else "미완료")
             except (OSError, ValueError, UnicodeError) as failure:
                 self._error = failure
         # 작업 자체가 실패했으면 원래 오류를 출력 오류로 덮지 않는다.
         if kind is None:
             self._check_output()
 
-    def update(self, label, completed=None, total=None, *, steps=None, finished=False):
+    def update(self, label, completed=None, total=None, *, finished=False):
         if not self.enabled:
             return
         if (completed is None) != (total is None) or (total is not None and not 0 <= completed <= total):
             raise ValueError("Invalid observed progress.")
-        if steps is not None and not 0 <= steps[0] <= steps[1] or steps is not None and steps[1] <= 0:
-            raise ValueError("Invalid observed installation steps.")
-        if finished and (steps is None or total is not None and completed != total):
+        if finished and total is not None and completed != total:
             raise ValueError("Unconfirmed installation step.")
         self._check_output()
         label = _fit(label, len(label) * 2)[0]
@@ -78,18 +75,17 @@ class Progress:
             try:
                 if label != self._label:
                     if self._label is not None:
-                        self._write("미완료" if self._steps else "완료")
+                        self._write("미완료")
                     self._label = label
                     self._started = time.monotonic()
                     self._counts = None if total is None else (completed, total)
-                    self._steps = steps
                     self._finished = finished
+                    self._frame = 0
                     # 비대화형에서는 시작과 결과만 남긴다. 짧은 대화형 단계는 결과만 남긴다.
                     if not self.interactive and not finished:
                         self._write()
                 else:
                     self._counts = None if total is None else (completed, total)
-                    self._steps = steps
                     self._finished = finished
                 if finished:
                     self._write("완료")
@@ -118,17 +114,11 @@ class Progress:
                     return
 
     def _percentage(self):
-        if self._steps is not None:
-            completed, total = self._steps
-            if self._counts is not None and self._counts[1] and not self._finished:
-                items, item_total = self._counts
-                value = (completed * item_total + items) * 100 // (total * item_total)
-            else:
-                value = completed * 100 // total
-            # 마지막 단계 안의 항목을 모두 처리했어도 실제 완료 통지를 기다린다.
-            return value if self._finished else min(value, 99)
+        if self._finished:
+            return 100
         if self._counts is not None and self._counts[1]:
-            return self._counts[0] * 100 // self._counts[1]
+            # 마지막 항목 뒤의 검사까지 끝났다는 완료 통지를 기다린다.
+            return min(self._counts[0] * 100 // self._counts[1], 99)
         return None
 
     def _write(self, status=None):
@@ -139,7 +129,9 @@ class Progress:
             counts = f" {completed}/{total}개"
             if status == "완료" and completed != total:
                 status = "미완료"
-        timing = f" ({elapsed}초)" if elapsed else ""
+        minutes, seconds = divmod(elapsed, 60)
+        duration = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+        timing = f" ({duration})" if elapsed else ""
         percentage = self._percentage()
         prefix = f"{percentage:3d}% " if percentage is not None else ""
         text = f"  {prefix}{self._label}:{counts} {status or '진행 중'}{timing}"
