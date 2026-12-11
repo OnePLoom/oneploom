@@ -123,6 +123,7 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         self.assertTrue(command.is_file())
         rendered = stdout.getvalue()
         self.assertIn("설치를 진행할까요? [y/n, Enter=진행]: ", rendered)
+        self.assertLess(rendered.index("중단되면 같은 관리 명령"), rendered.index("설치를 진행할까요?"))
         self.assertIn("Python 실행 환경 생성: 완료", rendered)
         self.assertIn("OnepLoom 패키지 설치: 완료", rendered)
         record, = (self.root / "envs").glob("*/Lib/site-packages/oneploom-*.dist-info/RECORD")
