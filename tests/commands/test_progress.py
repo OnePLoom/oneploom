@@ -1,0 +1,160 @@
+import io
+import os
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from oneploom.commands.progress import Progress
+from oneploom.errors import Problem
+
+
+class Terminal(io.StringIO):
+    def __init__(self):
+        super().__init__()
+        self.refreshed = threading.Event()
+        self.fail = False
+
+    def isatty(self):
+        return True
+
+    def fileno(self):
+        return 1
+
+    def write(self, value):
+        if self.fail:
+            raise OSError("private output detail")
+        result = super().write(value)
+        if "\r" in value:
+            self.refreshed.set()
+        return result
+
+
+class ProgressTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"CI": "", "TERM": "xterm"}))
+        self.enterContext(patch("os.get_terminal_size", return_value=os.terminal_size((80, 25))))
+
+    def test_redirected_output_has_stage_boundaries_without_per_file_lines(self):
+        output = io.StringIO()
+        with Progress(output) as progress:
+            for count in range(101):
+                progress.update("파일 준비", count, 100)
+            progress.update("최종 확인")
+        result = output.getvalue()
+        self.assertEqual(len(result.splitlines()), 4)
+        self.assertIn("파일 준비: 100/100개 완료", result)
+        self.assertIn("최종 확인: 완료", result)
+        self.assertNotIn("\r", result)
+        self.assertNotIn("\x1b", result)
+
+    def test_live_count_and_unknown_work_stop_before_next_output(self):
+        output = Terminal()
+        with Progress(output) as progress:
+            progress.update("파일 준비", 1, 4)
+            self.assertTrue(output.refreshed.wait(2))
+            self.assertIn("1/4개", output.getvalue())
+            self.assertIn("[#####---------------]", output.getvalue())
+            progress.update("파일 준비", 4, 4)
+            progress.update("실행 환경 확인")
+            output.refreshed.clear()
+            self.assertTrue(output.refreshed.wait(2))
+        output.write("사용자 질문\n")
+        saved = output.getvalue()
+        self.assertFalse(any(t.name == "oneploom-progress" for t in threading.enumerate()))
+        self.assertTrue(saved.endswith("사용자 질문\n"))
+        self.assertNotIn("%", saved)
+        self.assertIn("파일 준비: 4/4개 완료", saved)
+
+    def test_zero_fast_disabled_and_never_started_do_not_delay_or_invent_work(self):
+        for enabled, total in ((True, 0), (False, 4)):
+            output = Terminal()
+            with patch("threading.Thread") as worker:
+                with Progress(output, enabled=enabled) as progress:
+                    progress.update("파일 확인", 0, total)
+                if not enabled:
+                    worker.assert_not_called()
+                    self.assertEqual(output.getvalue(), "")
+                else:
+                    self.assertIn("0/0개 완료", output.getvalue())
+                    self.assertNotIn("%", output.getvalue())
+        output = Terminal()
+        with Progress(output):
+            pass
+        self.assertEqual(output.getvalue(), "")
+
+    def test_exception_and_keyboard_interrupt_preserve_partial_counts(self):
+        for error in (RuntimeError("operation failed"), KeyboardInterrupt()):
+            output = Terminal()
+            with self.assertRaises(type(error)):
+                with Progress(output) as progress:
+                    progress.update("파일 준비", 2, 5)
+                    raise error
+            self.assertIn("2/5개 중단", output.getvalue())
+            self.assertNotIn("완료", output.getvalue())
+            self.assertFalse(any(t.name == "oneploom-progress" for t in threading.enumerate()))
+
+    def test_missing_observations_are_not_displayed_as_complete(self):
+        output = io.StringIO()
+        with Progress(output) as progress:
+            progress.update("파일 확인", 1, 3)
+        self.assertIn("1/3개 미완료", output.getvalue())
+
+    def test_narrow_resizing_terminal_and_control_characters(self):
+        output = Terminal()
+        with patch("os.get_terminal_size", return_value=os.terminal_size((15, 20))):
+            with Progress(output) as progress:
+                progress.update("한글\n\x1b실행 상태", 1, 5)
+                self.assertTrue(output.refreshed.wait(2))
+                with patch("os.get_terminal_size", return_value=os.terminal_size((5, 20))):
+                    output.refreshed.clear()
+                    self.assertTrue(output.refreshed.wait(2))
+                progress.update("한글\n\x1b실행 상태", 5, 5)
+        result = output.getvalue()
+        self.assertNotIn("\x1b", result)
+        self.assertIn("한글  실행 상태: 5/5개 완료", result)
+        self.assertEqual(result.count("\n"), 1)
+
+    def test_ci_and_dumb_terminal_have_no_animation(self):
+        for setting in ({"CI": "true"}, {"TERM": "dumb"}):
+            with patch.dict(os.environ, setting), patch("threading.Thread") as worker:
+                output = Terminal()
+                with Progress(output) as progress:
+                    progress.update("실행 중")
+                worker.assert_not_called()
+                self.assertNotIn("\r", output.getvalue())
+
+    def test_failed_output_keeps_original_failure_and_does_not_reveal_details(self):
+        output = Terminal()
+        with self.assertRaises(Problem) as caught:
+            with Progress(output) as progress:
+                progress.update("설치")
+                output.fail = True
+        self.assertEqual(caught.exception.reason, "progress_output_failed")
+        self.assertNotIn("private", str(caught.exception))
+        with self.assertRaisesRegex(RuntimeError, "operation failed"):
+            with Progress(output) as progress:
+                progress.update("설치")
+                raise RuntimeError("operation failed")
+
+    def test_background_output_failure_is_reported_at_exit(self):
+        output = Terminal()
+        with self.assertRaises(Problem):
+            with Progress(output) as progress:
+                progress.update("설치")
+                self.assertTrue(output.refreshed.wait(2))
+                output.fail = True
+                time.sleep(0.3)
+        self.assertFalse(any(t.name == "oneploom-progress" for t in threading.enumerate()))
+
+    def test_many_observations_do_not_write_at_event_frequency(self):
+        output = Terminal()
+        with Progress(output) as progress:
+            for count in range(10001):
+                progress.update("파일 확인", count, 10000)
+        self.assertIn("10000/10000개 완료", output.getvalue())
+        self.assertLess(output.getvalue().count("\r"), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

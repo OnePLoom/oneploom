@@ -154,6 +154,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [commands/arguments.py](oneploom/commands/arguments.py), [projects/selection.py](oneploom/projects/selection.py) | 공통 명령 문법과 프로젝트 선택 |
 | [platforms/windows/process.py](oneploom/platforms/windows/process.py) | 기존 콘솔/환경/작업 위치와 자식 종료 결과를 보존하는 실행 경계 |
 | [commands/connect.py](oneploom/commands/connect.py) | 대화형/JSON 연결 입력, 계획 표시와 확인 전달 |
+| [commands/progress.py](oneploom/commands/progress.py) | 실제 작업 단계/처리량의 한 줄 갱신과 일반 텍스트 전환. 종료 시 갱신을 멈추며 파일/DB 완료 판단은 호출부가 소유 |
 | [commands/documents.py](oneploom/commands/documents.py), [wiki/mapping.py](oneploom/wiki/mapping.py) | 등록한 역할과 범위로 문서 위치 조회. 본문 읽기와 의미 판단은 Codex에 인계 |
 | [projects/connect.py](oneploom/projects/connect.py) | 연결 계획/결정/적용과 최초 인계, 승인된 중단 작업의 재개 조합 |
 | [codex/discovery.py](oneploom/codex/discovery.py), [codex/npm.py](oneploom/codex/npm.py) | 설치된 Codex의 선택과 npm 표준 진입 해석 |

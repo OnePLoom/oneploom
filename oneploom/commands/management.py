@@ -14,6 +14,7 @@ from ..platforms.windows.environment import notify_environment
 from .arguments import Parser
 from .prompts import confirm
 from .inputs import read_json
+from .progress import Progress
 
 
 def parse_args(argv):
@@ -88,7 +89,7 @@ def run(args, release, stream, output):
                            "registration_root": record["root"], "plan_ref": plan.reference(), "changes": changes,
                            "message": "현재 사용자 계정의 명령 파일과 PATH 변경 확인이 필요합니다. plan_ref와 실제 응답을 같은 관리 명령의 --apply --input으로 전달해 주세요."}, 3
         if not approved:
-            print(f"명령 위치: {record['root']}\n작업: {args.operation}\n현재 계정의 모든 프로젝트에서 사용할 시작 명령에 적용합니다. 프로젝트와 WIKI는 변경하지 않습니다.", file=output)
+            print(f"\n명령 관리 확인\n\n명령 위치: {record['root']}\n작업: {args.operation}\n현재 계정의 모든 프로젝트에서 사용할 시작 명령에 적용합니다. 프로젝트와 WIKI는 변경하지 않습니다.", file=output)
             action = {"add": "추가", "remove": "제거", "keep": "유지"}[changes["path_action"]]
             print(f"사용자 PATH: {changes['path_entry']} 항목 {action}", file=output)
             if args.operation == "remove":
@@ -103,7 +104,8 @@ def run(args, release, stream, output):
                 return base | {"status": "cancelled", "message": "관리 계획을 취소했습니다. 기존 명령과 PATH를 보존했습니다."}, 4
     if not args.json:
         print("명령 파일과 실행 환경, PATH를 확인하며 적용합니다. 중단되면 같은 관리 명령으로 재개할 수 있습니다.", file=output, flush=True)
-    result = execute_registration(plan)
+    with Progress(output, enabled=not args.json) as progress:
+        result = execute_registration(plan, progress=None if args.json else progress.update)
     notified = notify_environment() if not result.get("previously_completed") else None
     retained = result.get("retained_environments", [])
     message = "명령 등록을 확인했습니다. 새 환경을 받는 터미널에서 oneploom을 실행하거나 표시한 명령의 전체 경로를 사용해 주세요."
