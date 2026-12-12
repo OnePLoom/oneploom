@@ -9,6 +9,7 @@ from ..platforms.windows.files import FileObservation, observe_stream, protected
 from ..projects.git import GitQuery
 from .history import HistoryCheck, check_history
 from .screening import Finding, MAX_INPUT_BYTES, check_content, suspect_text
+from .sections import SectionCheck, check_sections
 from .sources import SourceEntry, SourceStatus, collect_sources
 
 
@@ -17,6 +18,7 @@ class FileCheck:
     entry: SourceEntry
     observation: FileObservation | None
     finding: Finding | None
+    sections: SectionCheck | None = None
 
 
 @dataclass(frozen=True)
@@ -29,7 +31,7 @@ def _changed():
     return Problem("source_changed", "점검 도중 자료가 바뀌었습니다. 현재 파일과 Git 상태를 확인한 뒤 같은 범위를 다시 점검하세요.", 3)
 
 
-def _check_file(root, entry):
+def _check_file(root, entry, document=None):
     if entry.reason == "git_conflict":
         return FileCheck(entry, None, Finding.CONFLICT)
     if entry.status != SourceStatus.AVAILABLE:
@@ -50,20 +52,26 @@ def _check_file(root, entry):
             raise _changed() from error
         return FileCheck(entry, None, Finding.UNAVAILABLE)
     finding = check_content(body)
-    return FileCheck(entry, None if finding else observation, finding)
+    sections = check_sections(document, body) if not finding and document else None
+    if sections:
+        finding = sections.finding
+    return FileCheck(entry, None if finding else observation, finding, sections)
 
 
 def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None):
     """None은 WIKI 전체, 빈 집합은 WIKI 본문 없음이다. 파일의 검사와 수정 허용은 별개다."""
     roots = {"code": root, "wiki": wiki}
-    allowed = None if documents is None else {PureWindowsPath(doc.path) for doc in documents}
+    allowed = None if documents is None else {PureWindowsPath(doc.path): doc for doc in documents}
     checks = []
     for entry in inventory.entries:
         if entry.status == SourceStatus.EXCLUDED and entry.reason != "git_conflict":
             continue
-        if entry.root == "wiki" and allowed is not None and PureWindowsPath(entry.path) not in allowed:
-            continue
-        checks.append(_check_file(roots[entry.root], entry))
+        document = None
+        if entry.root == "wiki" and allowed is not None:
+            document = allowed.get(PureWindowsPath(entry.path))
+            if document is None:
+                continue
+        checks.append(_check_file(roots[entry.root], entry, document))
     history = None
     if history_limit is not None:
         paths = {item.entry.path for item in checks if item.entry.root == "code"

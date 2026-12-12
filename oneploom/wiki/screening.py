@@ -12,6 +12,9 @@ class Finding(StrEnum):
     SPECIAL = "special_file"
     UNAVAILABLE = "unavailable"
     CONFLICT = "git_conflict"
+    SECTION_MISSING = "section_missing"
+    SECTION_DUPLICATE = "section_duplicate"
+    SECTION_FORMAT = "section_format"
 
 
 # 한 번에 메모리에 풀어 검사할 파일 또는 Git 객체의 한도다. 초과분을 잘라 통과시키지 않는다.
