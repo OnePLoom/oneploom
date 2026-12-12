@@ -146,6 +146,20 @@ class RequirementsTests(unittest.TestCase):
         with self.assertRaises(Problem):
             review(dict(proposal, source_checks=[first, dict(first, related=[2, 1])]), self.materials.sources)
 
+    def test_missing_test_needs_real_code_and_cannot_clear_a_missing_policy(self):
+        item = {"basis": "observed", "statement": "기본 금액은 100원입니다.", "evidence": [self.code]}
+        gap = {"role": "verification_gap", "related": [1], "reason": "경계 검사 결과가 없습니다.",
+               "evidence": self.code}
+        issue = dict(gap, role="unresolved", reason="프로모션 적용 범위가 불명확합니다.")
+        proposal = {"items": [item], "source_checks": [gap, issue]}
+        _, checks = review(proposal, self.materials.sources)
+        summary = self.materials.review_summary(record(proposal, None), checks)
+        self.assertEqual(summary["unresolved_items"], [1])
+        self.assertEqual(len(summary["uncited_sources"]), 1)
+        for invalid in ([gap, gap], [dict(gap, evidence=self.document)], [dict(gap, related=[2])]):
+            with self.subTest(invalid=invalid), self.assertRaises(Problem):
+                review(dict(proposal, source_checks=invalid), self.materials.sources)
+
     def test_never_truncate_or_send_suspect_reference(self):
         with patch("oneploom.wiki.requirements.MAX_INPUT_BYTES", self.materials.size), self.assertRaises(Problem):
             self.add("code", "next.py", 1, "x")

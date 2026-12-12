@@ -40,6 +40,12 @@ def print_draft(items, summary):
                 print(f"  {number}. [{label}] {answer['text']}")
                 if action == Decision.CORRECTED:
                     print(f"     원래 {_original(items[number - 1])}")
+    if draft["compare"]:
+        print("충돌과 근거가 겹치는 확인 항목 · 별도 정책으로 확정하지 않고 조건별로 대조")
+        for link in draft["compare"]:
+            number = link["item"]
+            conflicts = ", ".join(map(str, link["conflicts"]))
+            print(f"  {number}. [충돌 {conflicts}와 대조] {_original(items[number - 1])}")
     if draft["pending"]:
         print(f"미검토 {len(draft['pending'])}건")
         for number in draft["pending"]:
@@ -109,7 +115,7 @@ def edit(stream, before, items):
             raise Problem("user_cancelled", "검토를 취소했습니다. 이번 입력은 저장하지 않았습니다.", 4)
         line = raw.strip()
         if line == "보기":
-            print_draft(items, draft.summary())
+            print_draft(items, draft.summary(items))
             continue
         if line == "저장":
             if draft.answers == before.answers:

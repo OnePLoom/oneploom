@@ -34,6 +34,17 @@ def invalid_feedback():
                    "정정과 추가에는 개인 경로나 비밀값이 없는 한 줄을 입력하세요.", 2)
 
 
+def _conflict_references(items):
+    """직접 인용한 위치로 대조 대상을 좁힌다. 같은 줄이라도 정책이 같다는 뜻은 아니다."""
+    by_line = {}
+    for number, item in enumerate(items, 1):
+        if item["basis"] == Basis.CONFLICT:
+            for ref in item["evidence"]:
+                key = (ref["root"], ref["path"], ref["line"])
+                by_line.setdefault(key, set()).add(number)
+    return by_line
+
+
 @dataclass(frozen=True)
 class Feedback:
     candidate_hash: str
@@ -48,10 +59,11 @@ class Feedback:
     def values(self):
         return [asdict(answer) for answer in self.answers]
 
-    def summary(self):
+    def summary(self, items):
         counts = {action: 0 for action in Decision}
         # 번호로 원문과 의견을 참조한다. 보류 뒤에도 남겨 둔 정정 문장은 채택하지 않는다.
-        draft = {"from_candidate": [], "from_user": [], "pending": [], "deferred": []}
+        conflicts = _conflict_references(items)
+        draft = {"from_candidate": [], "from_user": [], "compare": [], "pending": [], "deferred": []}
         answers = []
         for number, answer in enumerate(self.answers, 1):
             counts[answer.decision] += 1
@@ -62,7 +74,13 @@ class Feedback:
             if answer.decision == Decision.DEFERRED:
                 draft["deferred"].append(number)
             elif answer.decision == Decision.CONFIRMED:
-                draft["from_candidate"].append(number)
+                related = set()
+                for ref in items[number - 1]["evidence"]:
+                    related.update(conflicts.get((ref["root"], ref["path"], ref["line"]), ()))
+                if related:
+                    draft["compare"].append({"item": number, "conflicts": sorted(related)})
+                else:
+                    draft["from_candidate"].append(number)
             elif answer.decision in (Decision.CORRECTED, Decision.ADDED):
                 draft["from_user"].append(number)
         return {"revision": self.revision, "counts": counts, "answers": answers, "draft": draft}
