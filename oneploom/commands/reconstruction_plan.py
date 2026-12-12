@@ -82,5 +82,9 @@ def print_plan(result):
             print("외부 WIKI에서 제외: " + ", ".join(result["wiki_exclude"]))
     if result["history"] == "not_selected":
         print("코드 이력: 선택하지 않음")
-    print(f"현재 파일 점검량: {result['bytes']:,} bytes · 예상 토큰 수 미확인")
+    current = result.get("current_input")
+    amount = f"현재 파일 점검량: {result['bytes']:,} bytes"
+    if current and current["bytes"] != result["bytes"]:
+        amount += f" · 선택 본문: {current['bytes']:,} bytes"
+    print(amount + " · 예상 토큰 수 미확인")
     print(result["conditions"])
