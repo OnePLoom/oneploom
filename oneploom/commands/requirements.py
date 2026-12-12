@@ -19,16 +19,12 @@ from ..projects.loading import load_connection
 from ..wiki.analysis_store import AnalysisStore, Chat, ChatSettings
 from ..wiki.feedback import Decision, review_changed
 from ..wiki.inspection import Inspection, recheck_inputs
-from ..wiki.requirements import Basis, Materials, SCHEMA, record, review
+from ..wiki.requirements import Materials, SCHEMA, record, review
 from ..wiki.selection import Choices, document_choices
 from ..wiki.sources import SourceInventory
 from . import feedback
 from .prompts import confirm
 from .reconstruction_plan import print_model, print_plan
-
-
-_LABELS = {Basis.DOCUMENTED: "기존 문서", Basis.OBSERVED: "관찰", Basis.INFERRED: "추정",
-           Basis.UNKNOWN: "미확인", Basis.CONFLICT: "충돌"}
 
 
 @dataclass(frozen=True)
@@ -94,19 +90,19 @@ def print_review(result):
     print_model(result["analysis"])
     summary = result["review"]
     uncited = summary["uncited_sources"]
-    print(f"충돌 {summary['conflicts']}건 · 미확인 {summary['unknowns']}건 · "
+    print(f"원래 분석 · 충돌 {summary['conflicts']}건 · 미확인 {summary['unknowns']}건 · "
           f"인용되지 않은 구간 {len(uncited)}/{summary['source_count']}개")
+    feedback.print_draft(result["items"], result["feedback"])
     if uncited:
-        print("아래 구간에 빠진 요구사항이 있는지 확인하세요.")
+        if not result["feedback"]["draft"]["pending"]:
+            print("미답변은 없지만 원래 분석에서 아래 구간을 인용하지 않았습니다.")
+        print("빠진 조건이 있는지 대조할 구간입니다. 인용 여부만으로 요구의 누락을 판정할 수 없습니다.")
         for source in uncited:
             print(f"  {source['root']}/{source['path']}:{source['first']}~{source['last']}")
-    for number, item in enumerate(result["items"], 1):
-        evidence = ", ".join(f"{ref['root']}/{ref['path']}:{ref['line']}" for ref in item["evidence"])
-        print(f"  {number}. [{_LABELS[item['basis']]}] {item['statement']} ({evidence})")
-    feedback.print_answers(result["feedback"])
     usage = result["usage"] or {}
     print(f"후보 생성 시 입력 {usage.get('input_tokens', '미확인')} · 출력 {usage.get('output_tokens', '미확인')} 토큰")
-    print("같은 범위에 --review --edit를 사용해 정정이나 보류를 기록할 수 있습니다. 상세 복원과 WIKI 저장은 진행하지 않았습니다.")
+    print("의견을 바꾸거나 빠진 요구를 추가하려면 같은 범위로 --review --edit를 사용하세요.")
+    print("상세 복원과 WIKI 저장은 진행하지 않았습니다.")
 
 
 def _review_status(summary, opinions):

@@ -305,6 +305,11 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual([a["item"] for a in answers], [1, 2, 3, 5])
         self.assertEqual(response["feedback"]["counts"]["pending"], 1)
         self.assertEqual(answers[0]["text"], request["changes"][0]["text"])
+        self.assertEqual(response["feedback"]["draft"], {
+            "from_candidate": [2], "from_user": [1, 5], "pending": [4], "deferred": [3]})
+        self.assertEqual(response["targets"]["goal"], "all_core")
+        self.assertEqual(response["targets"]["features"], ["payment"])
+        self.assertEqual(len(response["items"]), 4)
         self.assertEqual(self.query("--input", "-", body=json.dumps(request))["reason"], "review_changed")
         self.assertEqual(self.query(code=0)["feedback"], response["feedback"])
         self.assertEqual(wiki, self.document.read_bytes())
@@ -325,6 +330,46 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(result["feedback"]["counts"]["confirmed"], 1)
         self.assertEqual(result["feedback"]["counts"]["deferred"], 2)
         self.assertEqual(result["items"], original["items"])
+        self.send.assert_called_once()
+
+    def test_review_preview_uses_current_answers_and_does_not_promote_withdrawn_text(self):
+        initial = self.reviewed_fixture()
+        actions = "정정 1 행사 가격은 90원\n추가 예약 상품 제외\n보류 3 4\n나머지 확인\n보기\n취소\n"
+        preview = self.query("--edit", terminal=Terminal(actions), code=4)
+        self.assertIn("1. [정정] 행사 가격은 90원", preview)
+        self.assertIn("원래 관찰 · 가격을 100으로 설정합니다. (code/payment/order.py:1)", preview)
+        self.assertIn("5. [추가] 예약 상품 제외", preview)
+        self.assertEqual(self.query(code=0)["review_ref"], initial["review_ref"])
+        self.query("--edit", terminal=Terminal(actions.replace("취소", "저장")), code=0)
+        screen = self.query("--edit", terminal=Terminal("보류 1 5\n저장\n"), code=0)
+        saved = self.query(code=0)
+        self.assertEqual(saved["feedback"]["draft"], {
+            "from_candidate": [2], "from_user": [], "pending": [], "deferred": [1, 3, 4, 5]})
+        self.assertEqual(saved["status"], "deferred")
+        self.assertEqual(saved["items"], initial["items"])
+        final = screen.rsplit("채택한 기대 동작", 1)[-1]
+        self.assertIn("2. [확인] 기본 가격은 100원입니다.", final)
+        self.assertNotIn("행사 가격은 90원", final.split("보류한 항목")[0])
+        self.assertIn("이전 의견 · 행사 가격은 90원", final)
+        self.assertIn("예약 상품 제외", final)
+        self.send.assert_called_once()
+
+    def test_answers_do_not_clear_uncited_sources_or_expand_selected_goal(self):
+        self.args[-2:-2] = ["--document", "rules.md"]
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        self.use_local_review()
+        body = json.dumps({"review_ref": first["review_ref"], "confirm_remaining": True})
+        saved = self.query("--input", "-", body=body, code=0)
+        self.assertEqual(saved["feedback"]["counts"]["pending"], 0)
+        self.assertEqual(saved["status"], "needs_review")
+        self.assertEqual(saved["review"]["uncited_sources"], first["review"]["uncited_sources"])
+        self.assertEqual(saved["targets"]["goal"], "selected")
+        self.assertEqual([doc["path"] for doc in saved["targets"]["documents"]], ["rules.md"])
+        self.assertEqual(self.query(code=0)["targets"], saved["targets"])
+        display = self.query(terminal=Terminal(""), code=0)
+        self.assertIn("선택 문서 1개", display)
+        self.assertIn("미답변은 없지만", display)
+        self.assertIn("wiki/rules.md:1~2", display)
         self.send.assert_called_once()
 
     def test_feedback_rejects_bad_inputs_and_preserves_original(self):

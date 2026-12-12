@@ -5,19 +5,55 @@ from dataclasses import replace
 from ..errors import Problem
 from ..projects.config import parse_json
 from ..wiki.feedback import Decision, invalid_feedback, review_changed
+from ..wiki.requirements import Basis
 from ..wiki.screening import MAX_INPUT_BYTES
 
 
-_LABELS = {Decision.PENDING: "미검토", Decision.CONFIRMED: "확인", Decision.CORRECTED: "정정",
-           Decision.DEFERRED: "보류", Decision.ADDED: "추가"}
+_LABELS = {Decision.CONFIRMED: "확인", Decision.CORRECTED: "정정", Decision.ADDED: "추가"}
+_BASIS = {Basis.DOCUMENTED: "기존 문서", Basis.OBSERVED: "관찰", Basis.INFERRED: "추정",
+          Basis.UNKNOWN: "미확인", Basis.CONFLICT: "충돌"}
 
 
-def print_answers(summary):
-    counts = summary["counts"]
-    print("검토 의견 · " + " · ".join(f"{label} {counts[key]}건" for key, label in _LABELS.items()))
-    for answer in summary["answers"]:
-        note = f" · {answer['text']}" if answer["text"] else ""
-        print(f"  {answer['item']}. {_LABELS[answer['decision']]}{note}")
+def _evidence(item):
+    return ", ".join(f"{ref['root']}/{ref['path']}:{ref['line']}" for ref in item["evidence"])
+
+
+def _original(item):
+    return f"{_BASIS[item['basis']]} · {item['statement']} ({_evidence(item)})"
+
+
+def print_draft(items, summary):
+    """보기와 재조회에서 같은 번호로 기대 동작과 원래 근거를 대조한다."""
+    draft = summary["draft"]
+    answers = {answer["item"]: answer for answer in summary["answers"]}
+    accepted = sorted(draft["from_candidate"] + draft["from_user"])
+    if accepted:
+        print(f"채택한 기대 동작 {len(accepted)}건")
+        for number in accepted:
+            answer = answers[number]
+            action = answer["decision"]
+            label = _LABELS[action]
+            if action == Decision.CONFIRMED:
+                item = items[number - 1]
+                print(f"  {number}. [{label}] {item['statement']} ({_BASIS[item['basis']]} · {_evidence(item)})")
+            else:
+                print(f"  {number}. [{label}] {answer['text']}")
+                if action == Decision.CORRECTED:
+                    print(f"     원래 {_original(items[number - 1])}")
+    if draft["pending"]:
+        print(f"미검토 {len(draft['pending'])}건")
+        for number in draft["pending"]:
+            print(f"  {number}. {_original(items[number - 1])}")
+    if draft["deferred"]:
+        print(f"보류한 항목 {len(draft['deferred'])}건 · 기대 동작에서 제외")
+        for number in draft["deferred"]:
+            previous = answers[number]["text"]
+            if number > len(items):
+                print(f"  {number}. 이전 의견 · {previous}")
+            else:
+                print(f"  {number}. {_original(items[number - 1])}")
+                if previous:
+                    print(f"     이전 의견 · {previous}")
 
 
 def read_response(stream, before, items):
@@ -73,7 +109,7 @@ def edit(stream, before, items):
             raise Problem("user_cancelled", "검토를 취소했습니다. 이번 입력은 저장하지 않았습니다.", 4)
         line = raw.strip()
         if line == "보기":
-            print_answers(draft.summary())
+            print_draft(items, draft.summary())
             continue
         if line == "저장":
             if draft.answers == before.answers:
@@ -85,4 +121,5 @@ def edit(stream, before, items):
         except (Problem, ValueError) as error:
             print(str(error) if isinstance(error, Problem) else str(invalid_feedback()))
             continue
-        print(f"저장 전 · 미검토 {draft.summary()['counts'][Decision.PENDING]}건. 현재 의견 전체를 보려면 보기 입력")
+        pending = sum(answer.decision == Decision.PENDING for answer in draft.answers)
+        print(f"저장 전 · 미검토 {pending}건. 정정한 내용과 원래 근거를 함께 보려면 보기 입력")
