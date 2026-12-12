@@ -25,6 +25,7 @@ class ReconstructionParsingTests(unittest.TestCase):
 
     def test_no_implicit_ai_execution_or_codex_option_silently_ignored(self):
         for arguments in ([], ["--preview", "--models"], ["--models", "--scope", "src"],
+                          ["--summary"], ["--models", "--summary"],
                           ["--preview", "--", "--model=unused"], ["--preview", "--codex", "unused"]):
             with self.subTest(arguments=arguments), self.assertRaises(Problem):
                 parse_args(["reconstruct", *arguments])
@@ -51,6 +52,60 @@ class ReconstructionCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(output["tokens"], "unknown")
         self.assertEqual(output["files"], 3)  # .gitignore, cart.py, map.json
         self.assertEqual(self.files(), before)
+
+    def test_summary_uses_the_same_scope_without_listing_paths_or_changing_state(self):
+        folder = self.root / "결제 기능"
+        folder.mkdir()
+        (folder / "order.py").write_bytes(b"items")
+        (folder / "secret.py").write_bytes(b"excluded")
+        (folder / ".env").write_bytes(b"secret")
+        before = self.files()
+        args = ["reconstruct", "--project", str(self.root), "--preview", "--scope", str(folder),
+                "--scope", str(folder / "order.py"), "--exclude", str(folder / "secret.py")]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main([*args, "--json"]), 0)
+        full = json.loads(output.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main([*args, "--json", "--summary"]), 0)
+        compact = json.loads(output.getvalue())
+        self.assertEqual(compact["counts"]["code"], {"available": 1, "excluded": 2, "missing": 0, "unreadable": 0})
+        self.assertEqual(compact["counts"]["wiki"]["available"], 1)
+        self.assertEqual(compact["files"], full["files"])
+        self.assertEqual(compact["bytes"], full["bytes"])
+        self.assertEqual(compact["bytes"], len(b"items") + self.mapping.stat().st_size)
+        self.assertEqual(compact["tokens"], "unknown")
+        self.assertEqual(compact["notice"], full["notice"])
+        self.assertNotIn("inventory", compact)
+        for name in (self.base.name, folder.name, "secret.py", "order.py", ".env", "map.json"):
+            self.assertNotIn(name, output.getvalue())
+        self.assertEqual(self.files(), before)
+
+    def test_summary_preserves_missing_and_unreadable_entries(self):
+        from oneploom.wiki.sources import SourceEntry, SourceInventory, SourceStatus
+
+        entries = (SourceEntry("code", "lost", SourceStatus.MISSING, "missing_file", None),
+                   SourceEntry("wiki", "private", SourceStatus.UNREADABLE, "path_unavailable", None))
+        inventory = SourceInventory("project", "wiki", (".",), (), None, "hash", entries)
+        with patch("oneploom.commands.reconstruct.collect_sources", return_value=inventory), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            code = cli.main(["reconstruct", "--project", str(self.root), "--preview", "--summary", "--json"])
+        self.assertEqual(code, 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual((result["files"], result["bytes"]), (0, 0))
+        self.assertEqual(result["counts"]["code"]["missing"], 1)
+        self.assertEqual(result["counts"]["wiki"]["unreadable"], 1)
+
+    def test_summary_warns_about_limits_and_does_not_expose_error_paths(self):
+        args = ["reconstruct", "--project", str(self.root), "--preview", "--summary"]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main([*args, "--scope", str(self.root)]), 0)
+        for word in ("코드", "WIKI", "토큰", "중단", "--scope"):
+            self.assertIn(word, output.getvalue())
+        self.assertNotIn(self.base.name, output.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main([*args, "--scope", str(self.base), "--json"]), 3)
+        self.assertEqual(json.loads(output.getvalue())["reason"], "invalid_source_scope")
+        self.assertNotIn(self.base.name, output.getvalue())
 
     def test_model_query_keeps_settings_and_only_prints_sanitized_catalog(self):
         catalog = ModelCatalog("chatgpt", True, (ModelOption("model-a", "backend", "Model A", ("low",), "low", True),))

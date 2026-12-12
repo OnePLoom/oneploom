@@ -101,7 +101,7 @@ oneploom
 
 ## 프로젝트 하네스 준비
 
-Codex를 열기 전에 파일 준비만 진행하려면 `oneploom init`을 사용한다. 기존 AGENTS의 본문과 사용자 설정을 보존하면서 조건부 작업 안내, 다섯 skill과 세 복구 이벤트의 연결을 준비한다. 처음 적용할 파일 범위를 보여 주며 `[y/n, Enter=취소]`에서 직접 y/yes를 입력해야 진행한다.
+Codex를 열기 전에 파일 준비만 진행하려면 `oneploom init`을 사용한다. 기존 AGENTS의 본문과 사용자 설정을 보존하면서 조건부 작업 안내, 작업별 스킬과 세 복구 이벤트의 연결을 준비한다. 처음 적용할 파일 범위를 보여 주며 `[y/n, Enter=취소]`에서 직접 y/yes를 입력해야 진행한다.
 
 `init --preview --json`은 조회만, `init --prepare --json`은 확인할 계획 저장까지 수행한다. 자동화의 적용 입력과 실제 파일 위치는 [최초 하네스 준비 명령](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/install.md#최초-하네스-준비-명령)을 따른다.
 
@@ -112,6 +112,12 @@ Codex를 열기 전에 파일 준비만 진행하려면 `oneploom init`을 사�
 Codex의 프로젝트 신뢰와 `/hooks`의 실제 적용 상태는 사용자가 확인한다. OnepLoom이 전역 설정이나 비활성화된 기능을 바꾸지는 않는다. 긴 작업의 복구는 `.oneploom/followup/active.md` 하나와 필요한 파일 범위를 사용하며 `oneploom followup mark/status`로 확인한다. 전체 WIKI나 대화를 매 요청마다 읽는 기능이 아니다. 첫 파일 준비와 실제 AI의 사용 성공은 구분한다.
 
 WIKI의 문서 위치표가 없다면 첫 문서 준비/개발 요청에서 Codex가 실제 원문을 확인해 연결한다. `oneploom-docs`는 현재 프로젝트의 역할과 상대 경로로 표를 작성하고 다시 조회하도록 안내한다. 단순 조회에서는 표를 만들지 않으며, 빈 WIKI의 내용은 실제 사용자 요구가 있을 때 작성한다. 파일 준비만으로 문서 의미까지 분석되었다고 표시하지 않는다.
+
+## WIKI 복원 미리보기
+
+연결한 프로젝트에서 `oneploom reconstruct --preview --scope src --summary`를 실행하면 코드와 WIKI의 자료 수, 제외와 접근 실패를 확인할 수 있다. `src`는 현재 위치 기준의 예시 경로다. `--summary`를 빼면 전체 목록을 표시한다. `oneploom reconstruct --models`는 현재 Codex의 모델 목록을 조회한다.
+
+새 하네스를 적용한 프로젝트의 Codex에서는 `/skills`에서 `oneploom-reconstruct`를 선택하거나 `$oneploom-reconstruct --scope src 미리보기`로 요청한다. 이 개발본은 준비 조회까지만 지원한다. 조회 명령은 추가 AI 분석을 호출하지 않는다. 대화 자체는 Codex 사용량에 포함될 수 있다.
 
 ## 개발 문서
 

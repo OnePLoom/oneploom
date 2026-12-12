@@ -55,6 +55,7 @@ def parse_args(argv):
     preview = reconstruct.add_mutually_exclusive_group(required=True)
     preview.add_argument("--models", action="store_true", help="현재 Codex의 인증 상태와 모델 목록 조회. AI 분석 없음")
     preview.add_argument("--preview", action="store_true", help="분석할 파일 목록과 제외 범위 확인. 파일 변경 없음")
+    reconstruct.add_argument("--summary", action="store_true", help="--preview에서 경로와 파일 목록 대신 코드와 WIKI의 상태별 건수만 표시")
     reconstruct.add_argument("--scope", action="append", metavar="PATH", help="분석할 파일/폴더. 생략하면 현재 위치가 범위 후보")
     reconstruct.add_argument("--exclude", action="append", metavar="PATH", help="코드 범위에서 제외할 파일/폴더")
     reconstruct.add_argument("--codex", action="append", metavar="PATH", help="모델 목록을 조회할 공식 Codex 경로")
@@ -112,7 +113,7 @@ def parse_args(argv):
         if args.command == "docs" and args.list and args.scope:
             parser.error("list does not filter")
         if args.command == "reconstruct":
-            if args.models and (args.scope or args.exclude):
+            if args.models and (args.scope or args.exclude or args.summary):
                 parser.error("model listing does not select files")
             if args.preview and (args.codex or args.forwarded):
                 parser.error("file preview does not run Codex")
