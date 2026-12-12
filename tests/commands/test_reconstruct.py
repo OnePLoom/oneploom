@@ -1,5 +1,4 @@
 import contextlib
-from dataclasses import asdict
 import io
 import json
 import os
@@ -131,7 +130,9 @@ class ReconstructionCommandTests(ConnectionFixture, unittest.TestCase):
             code = cli.main(["reconstruct", "--project", str(self.root), "--models", "--json", "--", "--profile=chosen"])
         self.assertEqual(code, 0)
         self.assertEqual(read.call_args.args[2].profile, "chosen")
-        self.assertEqual(json.loads(output.getvalue())["catalog"], json.loads(json.dumps(asdict(catalog))))
+        result = json.loads(output.getvalue())["catalog"]
+        self.assertEqual(set(result), {"authentication", "requires_openai_auth", "models"})
+        self.assertEqual(result["models"][0]["id"], "model-a")
         discover.assert_called_once()
 
     def test_unconnected_wiki_keeps_actionable_error(self):

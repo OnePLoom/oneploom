@@ -6,6 +6,12 @@ from oneploom.harness import bundle
 
 
 class BundleTests(unittest.TestCase):
+    def test_restore_skill_explains_changes_and_separates_viewing_from_sending(self):
+        body = bundle.assets()[".agents/skills/oneploom-reconstruct/SKILL.md"].decode()
+        for instruction in ("복원 모델 목록 보여줘", "이번 복원만", "앞으로 이 대화", "Codex 설정에 다시",
+                            "--set-chat-model", "--approve-analysis", "--continue-analysis", "직접 요청"):
+            self.assertIn(instruction, body)
+
     def test_hooks_preserve_unrelated_handlers_and_reuse_inline_registration(self):
         original = {"description": "existing", "future": {"x": 4}, "hooks": {"PreToolUse": [
             {"matcher": "Edit", "hooks": [{"type": "command", "command": "team-check"}]}]}}

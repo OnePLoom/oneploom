@@ -26,6 +26,20 @@ def _pending():
 
 
 @dataclass(frozen=True)
+class ChatSettings:
+    model_id: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    approved_policy: str | None = None
+
+
+@dataclass(frozen=True)
+class Chat:
+    key: str
+    settings: ChatSettings
+
+
+@dataclass(frozen=True)
 class AnalysisStore:
     root: Path
     db_id: str
@@ -59,7 +73,8 @@ class AnalysisStore:
                     raise _changed()
                 yield db
 
-    def previous(self, ref):
+    @contextmanager
+    def _read(self):
         path = find_state_database(self.root)
         if path is None:
             raise _changed()
@@ -68,6 +83,38 @@ class AnalysisStore:
             if (saved.revision != self.revision or
                     db.execute("SELECT db_id FROM metadata").fetchone()[0] != self.db_id):
                 raise _changed()
+            yield db
+
+    def _settings(self, db, key):
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reconstruction_chats'").fetchone():
+            raise Problem("chat_unavailable", "이 DB는 대화별 모델을 지원하지 않습니다. 기존 기록을 유지하고 "
+                          "--chat 없이 이번 복원을 진행하세요.", 3)
+        row = db.execute("SELECT model_id,model,effort,approved_policy FROM reconstruction_chats "
+                         "WHERE thread_key=? AND revision=?", (key, self.revision)).fetchone()
+        return ChatSettings(*row) if row else ChatSettings()
+
+    def chat(self, thread_key):
+        key = sha256(f"{self.db_id}/{self.project_id}/{thread_key}".encode()).hexdigest()
+        with self._read() as db:
+            return Chat(key, self._settings(db, key))
+
+    def _save_settings(self, db, chat, settings):
+        if self._settings(db, chat.key) != chat.settings:
+            raise Problem("chat_changed", "다른 요청으로 복원 설정이 바뀌었습니다. 모델을 다시 확인하세요.", 3)
+        if settings != chat.settings:
+            db.execute("INSERT INTO reconstruction_chats(thread_key,revision,model_id,model,effort,approved_policy) "
+                       "VALUES(?,?,?,?,?,?) ON CONFLICT(thread_key) DO UPDATE SET revision=excluded.revision, "
+                       "model_id=excluded.model_id,model=excluded.model,effort=excluded.effort, "
+                       "approved_policy=excluded.approved_policy",
+                       (chat.key, self.revision, settings.model_id, settings.model, settings.effort, settings.approved_policy))
+
+    def set_chat_model(self, chat, choice):
+        settings = ChatSettings(choice["model_id"], choice["model"], choice["effort"], chat.settings.approved_policy)
+        with self._write() as db:
+            self._save_settings(db, chat, settings)
+
+    def previous(self, ref):
+        with self._read() as db:
             row = db.execute("SELECT candidate, result_sha256 FROM requirement_analyses WHERE input_ref=?", (ref,)).fetchone()
         if row is None:
             return None
@@ -85,8 +132,10 @@ class AnalysisStore:
             raise Problem("invalid_analysis_record", "보관한 후보를 확인할 수 없습니다. 상태 DB와 백업을 확인하세요. "
                           "기존 결과를 덮거나 같은 요청을 반복하지 않습니다.", 3) from error
 
-    def reserve(self, ref):
+    def reserve(self, ref, *, chat=None, settings=None):
         with self._write() as db:
+            if chat is not None:
+                self._save_settings(db, chat, settings)
             cursor = db.execute("INSERT INTO requirement_analyses(input_ref) VALUES (?) ON CONFLICT(input_ref) DO NOTHING", (ref,))
             if cursor.rowcount != 1:
                 raise _pending()

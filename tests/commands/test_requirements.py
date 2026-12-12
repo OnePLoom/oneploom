@@ -1,4 +1,5 @@
 import contextlib
+from dataclasses import replace
 import io
 import json
 import os
@@ -7,6 +8,7 @@ from unittest.mock import patch
 
 from oneploom.cli import main
 from oneploom.codex.analysis import Policy
+from oneploom.codex.model_context import ModelContext
 from oneploom.commands.arguments import parse_args
 from oneploom.errors import Problem
 from tests.commands.test_reconstruction_plan import CATALOG
@@ -15,6 +17,13 @@ from tests.test_cli import Terminal
 
 
 class RequirementsArgumentsTests(unittest.TestCase):
+    def test_chat_approval_cannot_be_used_from_an_unrelated_mode(self):
+        flags = ["--requirements", "--scope", ".", "--json", "--continue-analysis", "ref"]
+        for invalid in (flags, [*flags, "--chat", "--approve-analysis", "ref"], ["--chat", "--models"],
+                        ["--preview", "--json", "--chat"], ["--set-chat-model", "--scope", ".", "--json"]):
+            with self.subTest(invalid=invalid), self.assertRaises(Problem):
+                parse_args(["reconstruct", *invalid])
+
     def test_requires_scope_and_distinct_analysis_consent(self):
         for flags in (["--requirements"], ["--requirements", "--scope", ".", "--summary"],
                       ["--requirements", "--scope", ".", "--history", "1"],
@@ -66,6 +75,88 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         for hidden in ("EXCLUDED_", "price = 100", str(self.base)):
             self.assertNotIn(hidden, text)
         return text if terminal is not None else json.loads(text)
+
+    def chat_catalog(self):
+        self.args = self.args[:-2] + ["--chat"]
+        self.policy.return_value = Policy("policy", (), "a" * 64)
+        context = ModelContext("second-engine", "large", "대화에 마지막으로 저장된 설정", "account-A", "thread-A")
+        self.lookup = self.enterContext(patch("oneploom.commands.reconstruct.read_model_catalog",
+                                              return_value=replace(CATALOG, context=context)))
+        return self.lookup.return_value
+
+    def test_same_chat_and_resume_use_notice_only_for_fresh_requests(self):
+        catalog = self.chat_catalog()
+        first = self.query()
+        self.assertEqual(first["required"], "analysis_consent")
+        self.assertEqual(first["analysis"]["effort"], "large")
+        for instruction in ("복원 모델 목록", "이번 복원만", "앞으로 이 대화", "Codex 설정"):
+            self.assertIn(instruction, first["model_help"])
+        self.assertNotIn("thread-A", str(first))
+        self.assertNotIn("account-A", str(first))
+        self.assertEqual(self.query("--continue-analysis", first["analysis_ref"])["reason"], "analysis_changed")
+        self.send.assert_not_called()
+        self.query("--approve-analysis", first["analysis_ref"], code=0)
+        orders = self.root / "orders"
+        orders.mkdir()
+        (orders / "item.py").write_bytes(b"price = 100\n")
+        self.args[self.args.index("--scope") + 1] = str(orders)
+        self.lookup.return_value = replace(catalog, context=replace(catalog.context, model="first", effort="suggested"))
+        second = self.query(code=0)
+        self.assertEqual(second["required"], "continue_analysis")
+        self.assertNotIn("model_help", second)
+        self.assertNotIn("chat_consent", second)
+        self.assertNotIn("별도 동의가 필요", second["conditions"])
+        self.assertEqual(second["analysis"]["model_id"], "second")
+        self.send.assert_called_once()
+        self.assertEqual(self.query("--continue-analysis", first["analysis_ref"])["reason"], "analysis_changed")
+        self.query("--continue-analysis", second["analysis_ref"], code=0)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_model_change_only_and_one_time_override_do_not_grant_consent(self):
+        self.chat_catalog()
+        request, self.args = self.args, self.args[:3]
+        self.query("--set-chat-model", "--model-id", "first", code=0)
+        listed = self.query("--models", "--chat", code=0)
+        self.assertEqual(listed["analysis"]["model_id"], "first")
+        self.assertNotIn("account-A", str(listed))
+        self.send.assert_not_called()
+        self.args = request
+        once = self.query("--model-id", "simple")
+        self.assertEqual(once["required"], "analysis_consent")
+        self.assertEqual(once["model_scope"], "once")
+        self.query("--model-id", "simple", "--approve-analysis", once["analysis_ref"], code=0)
+        following = self.query(code=0)
+        self.assertEqual(following["required"], "continue_analysis")
+        self.assertEqual(following["analysis"]["model_id"], "first")
+        self.args = self.args[:3]
+        reset = self.query("--set-chat-model", code=0)
+        self.assertEqual(reset["analysis"]["model_id"], "second")
+        self.send.assert_called_once()
+
+    def test_another_thread_or_changed_policy_requires_separate_approval(self):
+        catalog = self.chat_catalog()
+        first = self.query()
+        self.query("--approve-analysis", first["analysis_ref"], code=0)
+        self.code.write_bytes(b"price = 200\n")
+        notice = self.query(code=0)
+        self.lookup.return_value = replace(catalog, context=replace(catalog.context, thread_key="thread-B"))
+        self.assertEqual(self.query()["required"], "analysis_consent")
+        self.assertEqual(self.query("--continue-analysis", notice["analysis_ref"])["reason"], "analysis_changed")
+        self.lookup.return_value = catalog
+        self.policy.return_value = Policy("other", (), "b" * 64)
+        self.assertEqual(self.query()["required"], "analysis_consent")
+        self.send.assert_called_once()
+
+    def test_display_name_change_does_not_trigger_new_analysis(self):
+        catalog = self.chat_catalog()
+        first = self.query()
+        self.query("--approve-analysis", first["analysis_ref"], code=0)
+        models = tuple(replace(m, name="Updated") for m in catalog.models)
+        self.lookup.return_value = replace(catalog, models=models)
+        result = self.query(code=0)
+        self.assertTrue(result["reused"])
+        self.assertEqual(result["analysis"]["name"], "Updated")
+        self.send.assert_called_once()
 
     def test_reuse_after_explicit_consent_is_not_a_second_call_or_wiki_write(self):
         before = self.files()
@@ -157,6 +248,9 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         for answer, code in (("\n", 4), ("N\n", 4), ("", 3)):
             output = self.query(terminal=Terminal(answer), code=code)
             self.assertIn("Enter=취소", output)
+            self.assertIn("oneploom reconstruct --models", output)
+            self.assertIn("--model-id", output)
+            self.assertIn("--effort", output)
             self.assertIn("Codex 공통 AGENTS.md", output)
             self.assertIn("토큰", output)
         self.assertEqual(self.files(), before)

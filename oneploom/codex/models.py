@@ -1,11 +1,12 @@
 """현재 Codex의 인증 상태와 선택 가능한 모델을 조회한다. AI turn은 시작하지 않는다."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import os
 
 from ..errors import Problem
 from ..platforms.windows.paths import profile_mismatch
 from .metadata import MetadataSession
+from .model_context import ModelContext, read_context
 
 
 @dataclass(frozen=True)
@@ -20,11 +21,16 @@ class ModelOption:
 
 @dataclass(frozen=True)
 class ModelCatalog:
-    """한 조회의 결과. 계정 식별자/인증값과 모델의 품질 보증을 포함하지 않는다."""
+    """공개 목록과 이번 복원에서만 사용하는 로컬 설정을 구분한다."""
 
     authentication: str | None
     requires_openai_auth: bool
     models: tuple[ModelOption, ...]
+    context: ModelContext | None = None
+
+    def public(self):
+        return {"authentication": self.authentication, "requires_openai_auth": self.requires_openai_auth,
+                "models": [asdict(model) for model in self.models]}
 
 
 def _label(value):
@@ -54,7 +60,7 @@ def _model(entry):
                        _label(entry.get("displayName")), efforts, default, entry["isDefault"])
 
 
-def read_model_catalog(installation, root, options):
+def read_model_catalog(installation, root, options, *, defaults=False, chat=False):
     """기존 인증을 확인하고 모든 페이지를 모은다. 실패 시 부분 목록이나 다른 설정을 쓰지 않는다."""
     # 기본 홈은 Windows 실행 계정에 따라 달라진다. 별도 계정에 DB를 만들거나 로그인을 유도하지 않는다.
     if not os.environ.get("CODEX_HOME") and profile_mismatch():
@@ -72,6 +78,7 @@ def read_model_catalog(installation, root, options):
         if required and identity is None:
             raise Problem("codex_login_required", "선택한 Codex에 먼저 로그인해 주세요. OnepLoom은 인증값을 받거나 다른 결제 방식으로 전환하지 않습니다.", 3)
         authentication = _label(identity.get("type")) if identity is not None else None
+        context = read_context(host, root, identity, options, chat=chat) if defaults or chat else None
         models, cursors = {}, set()
         cursor = None
         while True:
@@ -93,7 +100,7 @@ def read_model_catalog(installation, root, options):
             cursors.add(cursor)
         if not models:
             raise Problem("codex_models_empty", "선택 가능한 Codex 모델이 없습니다. 선택한 실행기의 계정과 공급자 설정을 확인해 주세요.", 3)
-        return ModelCatalog(authentication, required, tuple(models.values()))
+        return ModelCatalog(authentication, required, tuple(models.values()), context)
 
 
 def model_by_id(catalog, identifier):
