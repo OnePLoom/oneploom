@@ -65,6 +65,23 @@ class Materials:
                              "first": part.first, "references": [asdict(ref) for ref in part.references],
                              "text": part.text})
 
+    def source_ranges(self):
+        """전송 동의와 결과 검토에 동일한 원문 구간을 표시한다."""
+        for part in self.sources:
+            lines = re.split(r"\r\n?|\n", part["text"])
+            last = part["first"] + len(lines) - 1 - int(not lines[-1])
+            yield {"root": part["root"], "path": part["path"], "first": part["first"], "last": last}
+
+    def review_summary(self, items):
+        """근거 검사를 통과한 항목의 인용 여부만 대조한다. 같은 문서 안의 절도 따로 센다."""
+        cited = {ref["source"] for item in items for ref in item["evidence"]}
+        return {
+            "conflicts": sum(item["basis"] == Basis.CONFLICT for item in items),
+            "unknowns": sum(item["basis"] == Basis.UNKNOWN for item in items),
+            "source_count": len(self.sources),
+            "uncited_sources": [span for number, span in enumerate(self.source_ranges(), 1) if number not in cited],
+        }
+
     def prompt(self):
         if not any(s["root"] == "code" and s["text"].strip() for s in self.sources):
             raise Problem("code_required", "지침과 서식을 제외하면 현재 코드 근거가 없습니다. --scope를 확인하세요.", 3)

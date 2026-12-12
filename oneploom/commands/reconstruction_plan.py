@@ -64,6 +64,10 @@ def lookup_failed():
                        "목록 없이 파일만 점검하려면 --inspect --scope로 대상을 지정하세요."}, 3
 
 
+def print_model(analysis):
+    print(f"모델: {analysis['name']} ({analysis['model_id']}) · 추론 강도: {analysis['effort'] or '선택 항목 없음'}")
+
+
 def print_plan(result):
     if result.get("required") in ("model_id", "effort"):
         if result["required"] == "model_id":
@@ -73,7 +77,7 @@ def print_plan(result):
         print(result["notice"])
         return
     analysis = result["analysis"]
-    print(f"모델: {analysis['name']} ({analysis['model_id']}) · 추론 강도: {analysis['effort'] or '선택 항목 없음'}")
+    print_model(analysis)
     print(f"인증 방식: {analysis['authentication'] or '현재 공급자의 설정'} · 복원 품질 미검증")
     if "scope" in result:
         print("프로젝트 기준 범위: " + ", ".join(result["scope"]))

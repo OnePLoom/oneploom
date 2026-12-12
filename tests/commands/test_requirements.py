@@ -77,6 +77,12 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.send.assert_not_called()
         result = self.query("--approve-analysis", view["analysis_ref"], code=0)
         self.assertEqual(result["status"], "needs_review")
+        self.assertEqual(result["analysis"], view["analysis"])
+        self.assertEqual(result["analysis"]["quality"], "not_verified")
+        self.assertEqual(result["review"], {
+            "conflicts": 0, "unknowns": 0, "source_count": 2,
+            "uncited_sources": [{"root": "wiki", "path": "rules.md", "first": 1, "last": 2}],
+        })
         self.assertEqual(result["usage"], {"input_tokens": 135})
         self.assertFalse(result["reused"])
         prompt = self.send.call_args.args[-1]
@@ -85,9 +91,66 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         again = self.query("--max-documents", "1", code=0)
         self.assertTrue(again["reused"])
         self.assertEqual(result["items"], again["items"])
+        self.assertEqual(result["review"], again["review"])
+        self.assertEqual(result["analysis"], again["analysis"])
         self.send.assert_called_once()
         self.assertNotIn(b"price = 100", self.path.read_bytes())
         self.assertEqual(self.document.read_bytes(), b"# Pay\n100\n# Return\nEXCLUDED_REFUND\n")
+
+    def test_review_distinguishes_sections_of_the_same_file_and_unresolved_claims(self):
+        self.document.write_bytes(b"# Common\r\nwon\r\n# Pay\r\n90\r\n# Return\r\nEXCLUDED_REFUND\r\n")
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", role=role, scope=scope, path="rules.md", section=title)
+            for role, scope, title in (("contract", "common", "Common"), ("requirements", "payment", "Pay"),
+                                       ("requirements", "refund", "Return"))]})
+        view = self.query()
+        self.assertEqual([(s["first"], s["last"]) for s in view["sources"] if s["root"] == "wiki"],
+                         [(1, 2), (3, 4)])
+        code = self.candidate["items"][0]["evidence"][0]
+        self.candidate["items"].extend([
+            {"basis": "conflict", "statement": "금액이 서로 다릅니다.",
+             "evidence": [code, {"source": 3, "line": 4, "quote": "90"}]},
+            {"basis": "unknown", "statement": "변경 시점은 알 수 없습니다.", "evidence": [code]},
+        ])
+        result = self.query("--approve-analysis", view["analysis_ref"], code=0)
+        self.assertEqual(result["review"], {
+            "conflicts": 1, "unknowns": 1, "source_count": 3,
+            "uncited_sources": [{"root": "wiki", "path": "rules.md", "first": 1, "last": 2}],
+        })
+        text = self.query(terminal=Terminal(""), code=0)
+        self.assertIn("충돌 1건", text)
+        self.assertIn("미확인 1건", text)
+        self.assertIn("wiki/rules.md:1~2", text)
+        self.assertIn("Simple", text)
+        self.assertIn("추가 분석", text)
+        self.send.assert_called_once()
+
+    def test_citing_every_source_does_not_confirm_the_model_or_the_requirements(self):
+        self.candidate["items"].append({"basis": "unknown", "statement": "정책의 승인 여부는 미확인입니다.",
+                                        "evidence": [{"source": 2, "line": 2, "quote": "100"}]})
+        view = self.query()
+        result = self.query("--approve-analysis", view["analysis_ref"], code=0)
+        self.assertEqual(result["review"]["uncited_sources"], [])
+        self.assertEqual(result["review"]["unknowns"], 1)
+        self.assertEqual(result["analysis"]["quality"], "not_verified")
+        self.assertEqual(result["status"], "needs_review")
+        self.send.assert_called_once()
+
+    def test_model_and_effort_changes_cannot_reuse_consent_or_candidate(self):
+        self.args[-1] = "second"
+        view = self.query("--effort", "small")
+        ref = view["analysis_ref"]
+        result = self.query("--effort", "small", "--approve-analysis", ref, code=0)
+        self.assertEqual(result["analysis"]["effort"], "small")
+        for model, effort in (("second", "large"), ("first", "suggested")):
+            with self.subTest(model=model, effort=effort):
+                self.args[-1] = model
+                changed = self.query("--effort", effort, "--approve-analysis", ref)
+                self.assertEqual(changed["reason"], "analysis_changed")
+                new = self.query("--effort", effort)
+                self.assertEqual(new["required"], "analysis_consent")
+                self.assertNotEqual(new["analysis_ref"], ref)
+        self.send.assert_called_once()
 
     def test_enter_eof_and_explicit_no_leave_no_record(self):
         before = self.files()
