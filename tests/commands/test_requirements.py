@@ -20,6 +20,14 @@ from tests.test_cli import Terminal
 
 
 class RequirementsArgumentsTests(unittest.TestCase):
+    def test_resume_cannot_change_selection_or_start_an_analysis(self):
+        for options in (["--scope", "."], ["--feature", "shop"], ["--exclude", "tmp"],
+                        ["--review"], ["--retry"], ["--requirements"], ["--json", "--chat"],
+                        ["--edit"], ["--input", "-", "--json"], ["--resume", "1"],
+                        ["0"], ["-1"], ["10000원"], [str(2**63)], ["1", "--recheck", "1"]):
+            with self.subTest(options=options), self.assertRaises(Problem):
+                parse_args(["reconstruct", "--resume", *options])
+
     def test_recheck_needs_one_received_record_number_in_requirements_mode(self):
         for options in (["--review", "--recheck", "1"], ["--plan", "--recheck", "1"],
                         ["--requirements", "--recheck", "0"], ["--requirements", "--recheck", "-1"],
@@ -273,6 +281,106 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
         self.use_local_review()
         return first
+
+    def test_resume_discovers_open_questions_and_keeps_original_scope_from_another_folder(self):
+        self.args.extend(["--document", "rules.md", "--max-documents", "2"])
+        self.args.extend(["--exclude", str(self.wiki / "private.md")])
+        first = self.reviewed_fixture()
+        self.args = self.args[:3] + ["--resume"]
+        number = first["record"]["id"]
+        with contextlib.chdir(self.code.parent):
+            listing = self.query(code=0)
+            self.assertEqual(listing["records"][0]["remaining"], [1, 2, 3, 4])
+            self.assertNotIn("private.md", json.dumps(listing))
+            self.assertNotIn("items", listing)
+            review = self.query(str(number), code=0)
+            self.assertEqual(review["targets"], first["targets"])
+            self.assertEqual(review["review_ref"], first["review_ref"])
+            original = (self.code.read_bytes(), self.document.read_bytes(), self.mapping.read_bytes())
+            changes = [{"item": 3, "action": "correct", "text": "배송비는 2,500원입니다."},
+                       {"item": 4, "action": "defer"}]
+            body = json.dumps({"review_ref": review["review_ref"], "changes": changes})
+            result = self.query(str(number), "--input", "-", body=body, code=0)
+            self.assertEqual(result["feedback"]["draft"]["from_user"], [3])
+            self.assertEqual(result["feedback"]["draft"]["deferred"], [4])
+            self.assertEqual(self.query(code=0)["records"][0]["remaining"], [1, 2, 4])
+            self.assertEqual(self.query(str(number), "--input", "-", body=body)["reason"], "review_changed")
+            self.assertEqual(original, (self.code.read_bytes(), self.document.read_bytes(), self.mapping.read_bytes()))
+        self.send.assert_called_once()
+
+    def test_resume_blocks_overwriting_accepted_decisions_and_skips_resolved_records(self):
+        first = self.reviewed_fixture()
+        number = str(first["record"]["id"])
+        self.args = self.args[:3] + ["--resume"]
+        self.query(number, terminal=Terminal("확인 1 2\n보류 3\n저장\n"), code=0)
+        review = self.query(number, code=0)
+        self.assertEqual(review["feedback"]["draft"]["deferred"], [3])
+        for change in ({"action": "correct", "item": 1, "text": "다른 가격"},
+                       {"action": "add", "text": "새 정책"}):
+            body = json.dumps({"review_ref": review["review_ref"], "changes": [change]})
+            self.assertEqual(self.query(number, "--input", "-", body=body)["reason"], "resume_answer_mismatch")
+        self.query(number, terminal=Terminal("정정 3 배송비는 2,500원\nn\n"), code=4)
+        self.assertEqual(self.query(number, code=0)["review_ref"], review["review_ref"])
+        self.query(number, terminal=Terminal("정정 3 배송비는 2,500원\n정정 4 쿠폰 적용 이후\n저장\n"), code=0)
+        self.assertEqual(self.query(code=0)["records"], [])
+        self.assertEqual(self.query(number)["reason"], "resume_not_found")
+        self.send.assert_called_once()
+
+    def test_resume_rejects_other_connections_and_changed_evidence_without_sending(self):
+        first = self.reviewed_fixture()
+        number = str(first["record"]["id"])
+        self.args = self.args[:3] + ["--resume"]
+        self.assertEqual(self.query("999")["reason"], "resume_not_found")
+        self.code.write_bytes(b"\xff\xff")
+        blocked = self.query(number)
+        self.assertEqual(blocked["status"], "needs_input")
+        self.assertNotIn("wiki_root", blocked)
+        self.assertNotIn("project_root", blocked)
+        self.code.write_bytes(b"price = 101\n")
+        self.assertEqual(self.query(number)["reason"], "resume_source_changed")
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET revision=revision+1")
+        self.assertEqual(self.query(code=0)["records"], [])
+        self.assertEqual(self.query(number)["reason"], "resume_not_found")
+        self.send.assert_called_once()
+
+    def test_resume_keeps_same_topic_candidates_separate_and_rejects_crossed_answers(self):
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        args = ("--recheck", str(first["record"]["id"]))
+        second = self.query(*args, "--approve-analysis", self.query(*args)["analysis_ref"], code=0)
+        self.use_local_review()
+        self.args = self.args[:3] + ["--resume"]
+        records = self.query(code=0)["records"]
+        self.assertEqual([entry["id"] for entry in records], [first["record"]["id"], second["record"]["id"]])
+        self.assertEqual(records[1]["recheck_of"], records[0]["id"])
+        body = json.dumps({"review_ref": first["review_ref"], "changes": [
+            {"item": 1, "action": "correct", "text": "10,000원 초과"}]})
+        self.assertEqual(self.query(str(records[1]["id"]), "--input", "-", body=body)["reason"], "review_changed")
+        self.assertEqual(self.query(code=0)["records"], records)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_resume_does_not_guess_missing_scope_or_trust_changed_scope(self):
+        first = self.reviewed_fixture()
+        review_args = self.args
+        self.args = self.args[:3] + ["--resume"]
+        store = AnalysisStore.open(self.root, load_connection(self.root))
+        with self.tx() as db:
+            ref, body = db.execute("SELECT source_ref, candidate FROM requirement_analyses").fetchone()
+        entry, = store.records(ref)
+        result = json.loads(body)
+        result["scope"]["includes"] = ["../other"]
+        text = json.dumps(result)
+        with self.tx(write=True) as db:
+            db.execute("UPDATE requirement_analyses SET candidate=?,result_sha256=?", (text, entry.digest(text)))
+        self.assertEqual(self.query(str(entry.id))["reason"], "invalid_analysis_record")
+        del result["scope"]
+        text = json.dumps(result)
+        with self.tx(write=True) as db:
+            db.execute("UPDATE requirement_analyses SET candidate=?,result_sha256=?", (text, entry.digest(text)))
+        self.assertEqual(self.query(code=0)["records"], [])
+        self.args = review_args
+        self.assertEqual(self.query(code=0)["items"], first["items"])
+        self.send.assert_called_once()
 
     def test_local_review_needs_no_handles_above_project_or_wiki(self):
         first = self.reviewed_fixture()

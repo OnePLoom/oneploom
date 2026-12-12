@@ -6,6 +6,7 @@ from ..errors import Problem
 from ..projects.config import parse_json
 from ..wiki.feedback import Decision, invalid_feedback, review_changed
 from ..wiki.requirements import Basis
+from ..wiki.resumption import check_answers
 from ..wiki.screening import MAX_INPUT_BYTES
 
 
@@ -62,7 +63,7 @@ def print_draft(items, summary):
                     print(f"     이전 의견 · {previous}")
 
 
-def read_response(stream, before, items):
+def read_response(stream, before, items, *, resuming=False):
     if stream.isatty():
         raise Problem("feedback_input_required", "대화의 검토 응답은 UTF-8 표준 입력으로 보내세요. "
                       "터미널에서 직접 작성하려면 --review --edit를 사용하세요.", 2)
@@ -79,6 +80,8 @@ def read_response(stream, before, items):
         raise invalid_feedback()
     if request["review_ref"] != before.reference:
         raise review_changed()
+    if resuming and request.get("confirm_remaining"):
+        raise invalid_feedback()
     return before.apply(items, request.get("changes", []), request.get("confirm_remaining", False))
 
 
@@ -99,13 +102,16 @@ def _parse_line(line):
     raise invalid_feedback()
 
 
-def edit(stream, before, items):
+def edit(stream, before, items, *, resuming=False):
     if not stream.isatty():
         raise Problem("feedback_input_required", "직접 입력할 수 있는 터미널에서 실행하거나 "
                       "--review --json --input -를 사용하세요.", 3)
     print("\n원래 분석과 근거는 보존합니다. 검토 의견만 이 프로젝트의 로컬 DB에 저장합니다.")
-    print("  확인 1 2  /  보류 3  /  정정 4 15,000원부터 무료 배송  /  추가 도서산간은 별도 요금")
-    print("  나머지 확인  ·  미검토인 기존 문서와 관찰만 확인합니다. 추정·미확인·충돌은 남겨 둡니다.")
+    print("  확인 1 2  /  보류 3  /  정정 4 15,000원부터 무료 배송")
+    if resuming:
+        print("  미검토·보류 항목의 번호만 입력하세요. 여러 답변을 작성한 뒤 한 번에 저장할 수 있습니다.")
+    else:
+        print("  추가 도서산간은 별도 요금  /  나머지 확인  ·  미검토인 기존 문서와 관찰만 확인합니다. 추정·미확인·충돌은 남겨 둡니다.")
     print("  저장  ·  의견을 한 번에 저장합니다.  취소 또는 n  ·  이번 입력을 버립니다.")
     draft = before
     while True:
@@ -122,8 +128,11 @@ def edit(stream, before, items):
                 return before
             return replace(draft, revision=before.revision + 1)
         try:
-            remaining = line == "나머지 확인"
-            draft = draft.apply(items, [] if remaining else _parse_line(line), remaining)
+            remaining = not resuming and line == "나머지 확인"
+            updated = draft.apply(items, [] if remaining else _parse_line(line), remaining)
+            if resuming:
+                check_answers(before, updated)
+            draft = updated
         except (Problem, ValueError) as error:
             print(str(error) if isinstance(error, Problem) else str(invalid_feedback()))
             continue

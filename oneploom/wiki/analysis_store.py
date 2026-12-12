@@ -1,7 +1,7 @@
 """동의한 복원 분석 한 건을 같은 연결에서만 시작하고, 결과가 확인된 후보를 다시 읽는다."""
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -15,6 +15,7 @@ from ..projects.loading import find_state_database
 from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 from .feedback import Feedback, review_changed
+from .resumption import ReviewScope, open_items
 
 
 def _changed():
@@ -63,8 +64,10 @@ class AnalysisRecord:
         return sha256(json.dumps(bound).encode()).hexdigest()
 
 
-_RECORD = ("SELECT analysis_id,input_ref,source_ref,model_id,model_name,effort,attempts,"
-           "candidate IS NOT NULL, recheck_of FROM requirement_analyses ")
+_RECORD_FIELDS = ("analysis_id,input_ref,source_ref,model_id,model_name,effort,attempts,"
+                  "candidate IS NOT NULL, recheck_of")
+_RECORD = f"SELECT {_RECORD_FIELDS} FROM requirement_analyses "
+_RESULT_FIELDS = "candidate,result_sha256,review_revision,feedback,review_ref"
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,14 @@ class ChatSettings:
 class Chat:
     key: str
     settings: ChatSettings
+
+
+@dataclass(frozen=True)
+class PendingReview:
+    record: AnalysisRecord
+    scope: ReviewScope
+    remaining: list[int]
+    reference: str
 
 
 @dataclass(frozen=True)
@@ -165,11 +176,15 @@ class AnalysisStore:
 
     def load(self, entry):
         with self._read() as db:
-            row = db.execute("SELECT candidate,result_sha256,review_revision,feedback,review_ref FROM requirement_analyses "
+            row = db.execute(f"SELECT {_RESULT_FIELDS} FROM requirement_analyses "
                              "WHERE analysis_id=? AND input_ref=? AND source_ref=? AND attempts=?",
                              (entry.id, entry.input_ref, entry.source_ref, entry.attempts)).fetchone()
         if not row:
             raise _changed()
+        return self._decode(entry, row)
+
+    @staticmethod
+    def _decode(entry, row):
         text, digest, revision, body, ref = row
         if text is None:
             raise _pending()
@@ -177,9 +192,12 @@ class AnalysisStore:
             if not isinstance(text, str) or entry.digest(text) != digest:
                 raise ValueError
             result = parse_json(text)
+            scope = None
             if isinstance(result, dict):
                 # 과거 후보에 없던 보조 근거는 추정하지 않는다.
                 result.setdefault("source_checks", [])
+                if "scope" in result:
+                    scope = ReviewScope.restore(result.pop("scope"))
             if (not isinstance(result, dict) or result.keys() != {"items", "source_checks", "usage"}
                     or not isinstance(result["source_checks"], list)
                     or not isinstance(result["items"], list) or type(revision) is not int or revision < 0):
@@ -188,9 +206,30 @@ class AnalysisStore:
             if (revision and feedback.reference != ref) or (not revision and (ref is not None or body is not None)):
                 raise ValueError
             result["feedback"] = feedback
+            result["scope"] = scope
             return result
         except (ValueError, TypeError, KeyError, RecursionError) as error:
             raise _invalid() from error
+
+    def resumable(self, workspace, number):
+        """한 조회 시점의 미결 기록만 추린다. 번호 조회에는 다른 후보를 읽지 않는다."""
+        query = (f"SELECT {_RECORD_FIELDS},{_RESULT_FIELDS} FROM requirement_analyses "
+                 "WHERE candidate IS NOT NULL")
+        if number is not None:
+            query += " AND analysis_id=?"
+        tasks = []
+        record_size = len(fields(AnalysisRecord))
+        with self._read() as db:
+            for row in db.execute(query + " ORDER BY analysis_id", () if number is None else (number,)):
+                entry = AnalysisRecord(*row[:record_size])
+                saved = self._decode(entry, row[record_size:])
+                scope = saved["scope"]
+                if scope is None or scope.workspace != workspace:
+                    continue
+                remaining = open_items(saved["feedback"])
+                if remaining:
+                    tasks.append(PendingReview(entry, scope, remaining, saved["feedback"].reference))
+        return tasks
 
     def save_feedback(self, entry, before, after):
         with self._write() as db:
