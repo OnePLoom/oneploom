@@ -8,7 +8,7 @@ from ..errors import Problem
 from ..projects.config import parse_json
 
 
-SKILLS = ("docs", "verify", "retry", "runbook", "followup")
+SKILLS = ("docs", "verify", "retry", "runbook", "followup", "reconstruct")
 BEGIN = "<!-- oneploom:begin -->"
 END = "<!-- oneploom:end -->"
 HOOKS = {"SessionStart": ("startup|resume|clear|compact|fork", "session-start"),

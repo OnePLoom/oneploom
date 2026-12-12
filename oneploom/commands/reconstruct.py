@@ -10,6 +10,29 @@ from ..projects.loading import load_connection
 from ..wiki.sources import SourceStatus, collect_sources
 
 
+def _preview(inventory, *, summary):
+    result = {
+        "operation": "wiki.reconstruct", "stage": "preview", "status": "ready",
+        "message": "복원 자료의 목록만 확인했습니다. AI 분석과 WIKI 변경은 시작하지 않았습니다.",
+        "notice": "AI 복원은 토큰을 사용하며 한도에 도달하면 중단될 수 있습니다. "
+                  "전체를 복원할 수도 있고, 규모가 크면 --scope로 폴더를 나눠 진행하는 것을 권장합니다.",
+        "history": "not_selected", "tokens": "unknown",
+    }
+    counts = {root: dict.fromkeys(SourceStatus, 0) for root in ("code", "wiki")}
+    total_bytes = 0
+    for entry in inventory.entries:
+        counts[entry.root][entry.status] += 1
+        if entry.status == SourceStatus.AVAILABLE:
+            total_bytes += entry.size
+    result["files"] = sum(group[SourceStatus.AVAILABLE] for group in counts.values())
+    result["bytes"] = total_bytes
+    if summary:
+        result["counts"] = counts
+    else:
+        result["inventory"] = asdict(inventory)
+    return result
+
+
 def run(root, args):
     connection = load_connection(root)
     if args.models:
@@ -21,12 +44,10 @@ def run(root, args):
                 "catalog": asdict(catalog), "quality": "not_verified"}, 0
     inventory = collect_sources(root, connection.wiki_root, cwd=Path.cwd(),
                                 includes=args.scope or (), excludes=args.exclude or ())
-    available = [entry for entry in inventory.entries if entry.status == SourceStatus.AVAILABLE]
-    return {"operation": "wiki.reconstruct", "stage": "preview", "status": "ready",
-            "message": "분석 범위 후보를 확인했습니다. 파일 본문과 이력의 분석, WIKI 변경은 아직 진행하지 않았습니다.",
-            "project_root": str(root), "wiki_root": str(connection.wiki_root), "inventory": asdict(inventory),
-            "files": len(available), "bytes": sum(entry.size for entry in available),
-            "history": "not_selected", "tokens": "unknown"}, 0
+    result = _preview(inventory, summary=args.summary)
+    if not args.summary:
+        result.update(project_root=str(root), wiki_root=str(connection.wiki_root))
+    return result, 0
 
 
 def print_result(result):
@@ -37,11 +58,18 @@ def print_result(result):
             efforts = ", ".join(model["efforts"]) or "추론 강도 선택 없음"
             print(f"  {index}. {model['name']} ({model['id']}) — {efforts}")
         print("목록 조회는 해당 모델의 WIKI 복원 품질 검증을 뜻하지 않습니다.")
+        return
+    if "counts" in result:
+        for root, title in (("code", "코드"), ("wiki", "WIKI")):
+            counts = result["counts"][root]
+            print(f"{title}: 후보 {counts[SourceStatus.AVAILABLE]}개, 제외 {counts[SourceStatus.EXCLUDED]}건, "
+                  f"누락 {counts[SourceStatus.MISSING]}건, 접근 실패 {counts[SourceStatus.UNREADABLE]}건")
     else:
         inventory = result["inventory"]
         print(f"프로젝트: {result['project_root']}\nWIKI: {result['wiki_root']}")
         print("코드 범위: " + ", ".join(inventory["includes"]))
-        print(f"자료 후보: {result['files']}개, {result['bytes']:,} bytes. 토큰 사용량은 아직 알 수 없습니다.")
         for item in inventory["entries"]:
             reason = f" ({item['reason']})" if item["reason"] else ""
             print(f"  [{item['status']}] {item['root']}/{item['path']}{reason}")
+    print(f"자료 후보: {result['files']}개, {result['bytes']:,} bytes. 예상 토큰 수는 아직 알 수 없습니다.")
+    print(result["notice"])
