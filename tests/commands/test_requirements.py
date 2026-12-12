@@ -1,0 +1,157 @@
+import contextlib
+import io
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from oneploom.cli import main
+from oneploom.codex.analysis import Policy
+from oneploom.commands.arguments import parse_args
+from oneploom.errors import Problem
+from tests.commands.test_reconstruction_plan import CATALOG
+from tests.projects.fixtures import ConnectionFixture
+from tests.test_cli import Terminal
+
+
+class RequirementsArgumentsTests(unittest.TestCase):
+    def test_requires_scope_and_distinct_analysis_consent(self):
+        for flags in (["--requirements"], ["--requirements", "--scope", ".", "--summary"],
+                      ["--requirements", "--scope", ".", "--history", "1"],
+                      ["--requirements", "--scope", ".", "--approve-analysis", "x"],
+                      ["--plan", "--scope", ".", "--approve-analysis", "x", "--json"],
+                      ["--requirements", "--scope", ".", "--json", "--approve-analysis", "a",
+                       "--approve-analysis", "b"]):
+            with self.subTest(flags=flags), self.assertRaises(Problem):
+                parse_args(["reconstruct", *flags])
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 프로젝트 상태 DB와 Git 제외")
+class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
+        (self.root / ".gitignore").write_text("/.oneploom/\n")
+        src = self.root / "payment"
+        src.mkdir()
+        self.code = src / "order.py"
+        self.code.write_bytes(b"price = 100\n")
+        (src / "AGENTS.md").write_text("EXCLUDED_TEAM_FORMAT")
+        (src / "skip.py").write_text("EXCLUDED_OTHER")
+        self.document = self.wiki / "rules.md"
+        self.document.write_bytes(b"# Pay\n100\n# Return\nEXCLUDED_REFUND\n")
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", role="requirements", scope=scope, path="rules.md", section=title)
+            for scope, title in (("payment", "Pay"), ("refund", "Return"))]})
+        self.args = ["reconstruct", "--project", str(self.root), "--requirements", "--feature", "payment",
+                     "--scope", str(src), "--exclude", str(src / "skip.py"), "--model-id", "simple"]
+        for name in ("reconstruct", "requirements"):
+            self.enterContext(patch("oneploom.commands." + name + ".read_model_catalog", return_value=CATALOG))
+            self.enterContext(patch("oneploom.commands." + name + ".discover_codex", return_value="test"))
+        self.policy = self.enterContext(patch("oneploom.codex.analysis.inspect_policy",
+                                              return_value=Policy("policy", ("Codex 공통 AGENTS.md",))))
+        self.candidate = {"items": [{"basis": "observed", "statement": "가격을 100으로 설정합니다.",
+                                     "evidence": [{"source": 1, "line": 1, "quote": "price = 100"}]}]}
+        self.send = self.enterContext(patch("oneploom.codex.analysis.analyze",
+                                            return_value=(self.candidate, {"input_tokens": 135})))
+
+    def query(self, *flags, code=3, terminal=None):
+        output = Terminal() if terminal is not None else io.StringIO()
+        args = self.args + list(flags) + ([] if terminal is not None else ["--json"])
+        with patch("sys.stdin", terminal or io.StringIO()), contextlib.redirect_stdout(output):
+            status = main(args)
+        text = output.getvalue()
+        self.assertEqual(status, code, text)
+        for hidden in ("EXCLUDED_", "price = 100", str(self.base)):
+            self.assertNotIn(hidden, text)
+        return text if terminal is not None else json.loads(text)
+
+    def test_reuse_after_explicit_consent_is_not_a_second_call_or_wiki_write(self):
+        before = self.files()
+        view = self.query()
+        self.assertEqual(view["required"], "analysis_consent")
+        self.assertEqual(view["common_instructions"], ["Codex 공통 AGENTS.md"])
+        self.assertEqual(view["omitted_guidance"], 1)
+        self.assertEqual(self.files(), before)
+        self.send.assert_not_called()
+        result = self.query("--approve-analysis", view["analysis_ref"], code=0)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertEqual(result["usage"], {"input_tokens": 135})
+        self.assertFalse(result["reused"])
+        prompt = self.send.call_args.args[-1]
+        self.assertNotIn(b"EXCLUDED_", prompt)
+        self.assertIn(b"price = 100", prompt)
+        again = self.query("--max-documents", "1", code=0)
+        self.assertTrue(again["reused"])
+        self.assertEqual(result["items"], again["items"])
+        self.send.assert_called_once()
+        self.assertNotIn(b"price = 100", self.path.read_bytes())
+        self.assertEqual(self.document.read_bytes(), b"# Pay\n100\n# Return\nEXCLUDED_REFUND\n")
+
+    def test_enter_eof_and_explicit_no_leave_no_record(self):
+        before = self.files()
+        for answer, code in (("\n", 4), ("N\n", 4), ("", 3)):
+            output = self.query(terminal=Terminal(answer), code=code)
+            self.assertIn("Enter=취소", output)
+            self.assertIn("Codex 공통 AGENTS.md", output)
+            self.assertIn("토큰", output)
+        self.assertEqual(self.files(), before)
+        self.send.assert_not_called()
+
+    def test_terminal_consent_rechecks_before_sending(self):
+        response = self.query(terminal=Terminal("Y\n"), code=0)
+        self.assertIn("payment/order.py:1", response.replace("\\", "/"))
+        self.assertIn("미확인", response)
+        self.assertEqual(self.policy.call_count, 2)
+        self.send.assert_called_once()
+
+    def test_same_length_edit_or_changed_policy_rejects_old_consent(self):
+        ref = self.query()["analysis_ref"]
+        self.code.write_bytes(b"price = 200\n")
+        self.assertEqual(self.query("--approve-analysis", ref)["reason"], "analysis_changed")
+        self.code.write_bytes(b"price = 100\n")
+        self.policy.return_value = Policy("changed", ("Codex 공통 AGENTS.md",))
+        self.assertEqual(self.query("--approve-analysis", ref)["reason"], "analysis_changed")
+        self.send.assert_not_called()
+
+    def test_policy_change_while_waiting_at_terminal(self):
+        self.policy.side_effect = [Policy("a", ()), Policy("b", ())]
+        self.assertIn("변경", self.query(terminal=Terminal("y\n")))
+        self.send.assert_not_called()
+
+    def test_source_edited_after_sending_cannot_be_published_as_current(self):
+        def edit(*args):
+            self.code.write_bytes(b"price = 900\n")
+            return self.candidate, None
+        self.send.side_effect = edit
+        ref = self.query()["analysis_ref"]
+        self.assertEqual(self.query("--approve-analysis", ref)["reason"], "source_changed")
+        self.assertNotEqual(self.query()["analysis_ref"], ref)
+        self.send.assert_called_once()
+
+    def test_invalid_reply_blocks_resubmission_without_spending_again(self):
+        self.candidate["items"][0]["evidence"][0]["source"] = 888
+        self.assert_pending("invalid_candidate")
+
+    def test_lost_reply_is_not_a_free_retry(self):
+        self.send.side_effect = Problem("analysis_unconfirmed", "상태 확인", 3)
+        self.assert_pending("analysis_unconfirmed")
+
+    def test_cancelled_process_never_silently_restarts(self):
+        self.send.side_effect = KeyboardInterrupt
+        self.assert_pending("user_cancelled", code=4)
+
+    def assert_pending(self, reason, code=3):
+        ref = self.query()["analysis_ref"]
+        self.assertEqual(self.query("--approve-analysis", ref, code=code)["reason"], reason)
+        self.assertEqual(self.query("--approve-analysis", ref)["reason"], "analysis_pending")
+        self.send.assert_called_once()
+
+    def test_modifying_stored_result_does_not_replay_or_resend(self):
+        ref = self.query()["analysis_ref"]
+        self.query("--approve-analysis", ref, code=0)
+        with self.tx(write=True) as db:
+            db.execute("UPDATE requirement_analyses SET candidate='{}'")
+        self.assertEqual(self.query()["reason"], "invalid_analysis_record")
+        self.send.assert_called_once()

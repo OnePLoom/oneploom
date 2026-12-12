@@ -1,0 +1,194 @@
+"""복원 전용 Codex 실행. 일반 시작/재개의 인수와 사용자의 설정 파일은 바꾸지 않는다."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+
+from ..errors import Problem
+from ..harness.bundle import HOOKS
+from ..platforms.windows.files import protected_file, observe_stream
+from ..projects.config import parse_json
+from ..wiki.screening import MAX_INPUT_BYTES, check_content, suspect_text
+from .analysis_catalog import catalog_option, prepare_catalog
+from .metadata import MetadataSession
+
+
+_DISABLED = ("shell_tool", "multi_agent", "multi_agent_v2", "apps", "view_image",
+             "image_generation", "plugins", "goals", "memories")
+_RESTRICTIONS = (*[arg for name in _DISABLED for arg in ("--disable", name)],
+                 "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0", "-c", "include_environment_context=false")
+
+
+@dataclass(frozen=True)
+class Policy:
+    fingerprint: str
+    instructions: tuple[str, ...]
+
+
+def _uncertain():
+    return Problem("analysis_policy_unverified", "분석 위치에서 기존 Codex 정책, 공통 지침 또는 도구 제한을 확인하지 "
+                   "못했습니다. 원문은 전송하지 않았습니다. 프로젝트와 선택한 프로필의 설정, 훅과 연결 도구를 "
+                   "확인하세요. --inspect로 로컬 점검은 계속할 수 있습니다.", 3)
+
+
+def _common_file(root, wiki):
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    if not home.is_absolute():
+        raise _uncertain()
+    home = home.resolve(strict=True)
+    if any(home.is_relative_to(p) for p in (root, wiki)):
+        raise _uncertain()
+    for name in ("AGENTS.override.md", "AGENTS.md"):
+        path = home / name
+        try:
+            if path.lstat().st_size > MAX_INPUT_BYTES:
+                raise _uncertain()
+        except FileNotFoundError:
+            continue
+        with protected_file(path, read_shared=True) as stream:
+            if os.fstat(stream.fileno()).st_size > MAX_INPUT_BYTES:
+                raise _uncertain()
+            observation, body = observe_stream(stream, path, read_content=True)
+        if check_content(body):
+            raise _uncertain()
+        if body.decode("utf-8-sig").strip():
+            return name, observation.sha256, body.decode("utf-8-sig")
+    return None, None, ""
+
+
+def _arguments(options):
+    if options.profile is None:
+        return (*options.query_arguments, *_RESTRICTIONS)
+    return (*options.query_arguments, "--profile", options.profile, *_RESTRICTIONS)
+
+
+def _list(host, directory, key):
+    result = host.request(key + "/list", {"cwds": [str(directory)]})
+    data = result["data"]
+    if (len(data) != 1 or Path(data[0]["cwd"]) != directory or data[0]["errors"]
+            or data[0].get("warnings") or not isinstance(data[0][key], list)):
+        raise _uncertain()
+    return data[0][key]
+
+
+def _check_project_hooks(host, root):
+    # 일반 대화 복구는 분석 세션에서 시작하지 않는다. 다른 프로젝트 정책을 우회하지 않는다.
+    recovery = {name.casefold(): "oneploom followup " + mode for name, (_, mode) in HOOKS.items()}
+    for hook in _list(host, root, "hooks"):
+        if hook["enabled"] is False:
+            continue
+        event = hook["eventName"].casefold()
+        if (event not in recovery or hook["command"] != recovery[event]
+                or hook["handlerType"] != "command" or hook["isManaged"]):
+            raise _uncertain()
+
+
+def _check_tools(host, directory, config):
+    features = config["features"]
+    if (any(features.get(key) is not False for key in _DISABLED)
+            or config["web_search"] != "disabled" or config["project_doc_max_bytes"] != 0
+            or config.get("include_environment_context") is not False or config.get("model_catalog_json")
+            or config.get("model_instructions_file") or config.get("notify")
+            or config.get("mcp_servers") or config.get("tools")
+            or any(features.get(key) for key in ("js_repl", "code_mode", "computer_use", "browser_use"))):
+        raise _uncertain()
+    if any(hook["enabled"] is not False for hook in _list(host, directory, "hooks")):
+        raise _uncertain()
+    for skill in _list(host, directory, "skills"):
+        if skill["enabled"] is not False and skill["scope"] != "system":
+            raise _uncertain()
+    status = host.request("mcpServerStatus/list", {})
+    if status["data"] != [] or status["nextCursor"] is not None:
+        raise _uncertain()
+
+
+def inspect_policy(installation, options, root, wiki, directory, model):
+    """같은 인수를 양쪽에 적용해 설정 차이를 확인한다. 원문과 설정값은 결과에 넣지 않는다."""
+    args = _arguments(options)
+    try:
+        if (any(directory.is_relative_to(p) for p in (root, wiki))
+                or any(file.name != "analysis-model.json" for file in directory.iterdir())):
+            raise _uncertain()
+        with MetadataSession(installation.command, root, arguments=args) as host:
+            project = host.request("config/read", {"cwd": str(root), "includeLayers": False})["config"]
+            _check_project_hooks(host, root)
+        with MetadataSession(installation.command, directory, arguments=args) as host:
+            config = host.request("config/read", {"cwd": str(directory), "includeLayers": False})["config"]
+            if not config or config != project:
+                raise _uncertain()
+            requirements = host.request("configRequirements/read", {})["requirements"]
+            if requirements and any(k in requirements for k in ("modelCatalog", "modelCatalogJson", "model_catalog_json")):
+                raise _uncertain()
+            _check_tools(host, directory, config)
+        name, digest, common = _common_file(root, wiki)
+        instructions = [f"Codex 공통 {name}"] if name else []
+        for key in ("instructions", "developer_instructions"):
+            value = config.get(key)
+            if value:
+                if not isinstance(value, str) or suspect_text(value):
+                    raise _uncertain()
+                instructions.append("Codex 설정 " + key)
+        payload = json.dumps([config, requirements, installation.command, name, digest], sort_keys=True)
+    except (KeyError, OSError, ValueError, TypeError, AttributeError, Problem) as error:
+        raise _uncertain() from error
+    catalog = prepare_catalog(installation.command, directory, args, model, common)
+    return Policy(sha256((payload + catalog).encode()).hexdigest(), tuple(instructions))
+
+
+def _interrupted():
+    return Problem("analysis_unconfirmed", "분석의 최종 응답을 확인하지 못했습니다. 사용량이 발생했을 수 있습니다. "
+                   "자동 재전송하지 않습니다. Codex의 한도와 실행 상태를 먼저 확인하세요.", 3)
+
+
+def _response(output):
+    message = usage = None
+    started = completed = False
+    for line in output.splitlines():
+        event = parse_json(line.decode("utf-8"))
+        kind = event["type"]
+        if completed:
+            raise _interrupted()
+        if kind == "thread.started":
+            continue
+        if kind == "turn.started" and not started:
+            started = True
+        elif started and kind in ("item.started", "item.completed") and event["item"]["type"] == "reasoning":
+            continue
+        elif started and kind == "item.started" and event["item"]["type"] == "agent_message" and message is None:
+            continue
+        elif started and kind == "item.completed" and event["item"]["type"] == "agent_message" and message is None:
+            message = event["item"]["text"]
+        elif started and kind == "turn.completed" and isinstance(message, str):
+            completed = True
+            counts = event.get("usage")
+            if isinstance(counts, dict):
+                usage = {key: counts[key] for key in ("input_tokens", "cached_input_tokens", "output_tokens")
+                         if type(counts.get(key)) is int and counts[key] >= 0} or None
+        else:
+            raise _interrupted()
+    if not completed:
+        raise _interrupted()
+    return parse_json(message), usage
+
+
+def analyze(installation, options, directory, choice, schema, prompt):
+    """한 요청의 최종 응답만 반환한다. 실행 로그, 오류 본문, 호출 인자에 원문을 남기지 않는다."""
+    path = directory / "candidate.schema.json"
+    args = [*installation.command, "exec", *_arguments(options), "-c", catalog_option(directory),
+            "--ephemeral", "--skip-git-repo-check",
+            "--sandbox", "read-only", "--json", "--model", choice["model"], "--output-schema", str(path)]
+    if choice["effort"] is not None:
+        args.extend(("-c", "model_reasoning_effort=" + json.dumps(choice["effort"])))
+    try:
+        with path.open("x", encoding="utf-8") as stream:
+            json.dump(schema, stream)
+        result = subprocess.run([*args, "-"], cwd=directory, input=prompt, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, check=False)
+        if result.returncode:
+            raise _interrupted()
+        return _response(result.stdout)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+        raise _interrupted() from error

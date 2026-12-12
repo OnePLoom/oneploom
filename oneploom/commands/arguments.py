@@ -59,8 +59,10 @@ def parse_args(argv):
     preview.add_argument("--preview", action="store_true", help="분석할 파일 목록과 제외 범위 확인. 파일 변경 없음")
     preview.add_argument("--inspect", action="store_true", help="지정한 코드 범위와 연결 문서의 본문을 로컬에서 점검. AI 호출과 파일 변경 없음")
     preview.add_argument("--plan", action="store_true", help="현재 Codex 목록에서 모델을 고르고 범위·착수량과 본문 점검 결과 확인. 분석과 저장 없음")
-    reconstruct.add_argument("--model-id", action="append", metavar="ID", help="--plan에서 현재 목록의 모델 ID 선택")
-    reconstruct.add_argument("--effort", action="append", metavar="LEVEL", help="--plan에서 선택한 모델이 지원하는 추론 강도")
+    preview.add_argument("--requirements", action="store_true", help="현재 원문과 공통 지침 확인 후 동의한 경우만 요구사항 후보 분석. WIKI 저장 없음")
+    reconstruct.add_argument("--approve-analysis", action="append", metavar="REF", help="--requirements --json에서 사용자가 전송에 동의한 분석 번호")
+    reconstruct.add_argument("--model-id", action="append", metavar="ID", help="계획 또는 분석에서 현재 목록의 모델 ID 선택")
+    reconstruct.add_argument("--effort", action="append", metavar="LEVEL", help="선택한 모델이 지원하는 추론 강도")
     reconstruct.add_argument("--history", metavar="N", type=int, action="append", help="--inspect 또는 --plan에서 현재 코드 경로의 관련 커밋을 최대 N개 점검")
     reconstruct.add_argument("--feature", action="append", metavar="NAME", help="위치표에 등록한 기능 이름. 코드 경로는 --scope로 지정")
     reconstruct.add_argument("--document", action="append", metavar="PATH", help="후보 중 선택할 WIKI 상대 경로. 여러 번 지정 가능")
@@ -123,7 +125,15 @@ def parse_args(argv):
         if args.command == "docs" and args.list and args.scope:
             parser.error("list does not filter")
         if args.command == "reconstruct":
-            check_contents = args.inspect or args.plan
+            select_model = args.plan or args.requirements
+            check_contents = args.inspect or select_model
+            if args.requirements and (args.summary or args.history is not None):
+                raise Problem("invalid_analysis", "요구사항 분석은 현재 원문을 사용합니다. --summary와 --history는 조회에서만 사용하세요.", 2)
+            if args.approve_analysis is not None:
+                if not (args.requirements and args.json and len(args.approve_analysis) == 1
+                        and args.approve_analysis[0].strip()):
+                    raise Problem("invalid_approval", "--requirements --json에서 확인한 분석 번호 한 개가 필요합니다.", 2)
+                args.approve_analysis = args.approve_analysis[0]
             if not (args.preview or check_contents) and (args.summary or args.document or args.max_documents):
                 parser.error("document selection requires preview or inspection")
             if not (args.preview or args.choices or check_contents) and (args.scope or args.exclude or args.feature):
@@ -135,8 +145,8 @@ def parse_args(argv):
             for option in ("model_id", "effort"):
                 values = getattr(args, option)
                 if values is not None:
-                    if not args.plan or len(values) != 1 or not values[0].strip():
-                        raise Problem("invalid_model_choice", "--plan에서 모델과 추론 강도는 한 번씩만 지정하세요.", 2)
+                    if not select_model or len(values) != 1 or not values[0].strip():
+                        raise Problem("invalid_model_choice", "계획 또는 분석에서 모델과 추론 강도는 한 번씩만 지정하세요.", 2)
                     setattr(args, option, values[0])
             if args.history is not None:
                 if not check_contents or len(args.history) != 1 or not 1 <= args.history[0] <= MAX_HISTORY_LIMIT:
@@ -146,6 +156,6 @@ def parse_args(argv):
                 if len(args.max_documents) != 1 or args.max_documents[0] < 1:
                     parser.error("positive limit required")
                 args.max_documents = args.max_documents[0]
-            if not (args.models or args.plan) and (args.codex or args.forwarded):
+            if not (args.models or select_model) and (args.codex or args.forwarded):
                 parser.error("file preview does not run Codex")
     return args
