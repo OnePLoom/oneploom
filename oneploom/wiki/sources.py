@@ -43,7 +43,8 @@ class SourceInventory:
 
 
 _PRIVATE_NAMES = frozenset({".git", ".oneploom", ".aws", ".ssh", ".gnupg"})
-_SECRET_NAMES = frozenset({"credentials", "credentials.json", "auth.json", "id_rsa", "id_ed25519"})
+_SECRET_NAMES = frozenset({"credentials", "credentials.json", "auth.json", "id_rsa", "id_ed25519",
+                           ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials", "id_ecdsa", "id_dsa"})
 _SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"})
 
 

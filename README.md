@@ -126,7 +126,18 @@ oneploom reconstruct --preview --scope src/payment --feature payment --document 
 
 경로 후보는 이름이 일치하는 위치다. 실제 분석할 코드 범위는 `--scope`로 지정한다. `--document`를 생략하면 요구사항 검토 뒤 범위에 필요한 핵심 문서 전체가 목표다. `--max-documents`는 이번에 시작할 문서 수만 제한한다. 위치표가 없는 프로젝트도 코드 경로만으로 규모를 확인할 수 있다.
 
-새 하네스를 적용한 프로젝트의 Codex에서는 `/skills`에서 `oneploom-reconstruct`를 선택하거나 `$oneploom-reconstruct src 폴더에서 private 폴더를 빼고 규모만 보여 줘`처럼 요청한다. 이 개발본은 준비 조회까지만 지원한다. 조회 명령은 추가 AI 분석을 호출하지 않는다. 대화 자체는 Codex 사용량에 포함될 수 있다.
+새 하네스를 적용한 프로젝트의 Codex에서는 `/skills`에서 `oneploom-reconstruct`를 선택하거나 `$oneploom-reconstruct src 폴더에서 private 폴더는 빼고 규모만 보여 줘`처럼 요청한다. 이 개발본은 조회와 로컬 점검까지 지원한다. 명령 자체는 추가 AI 분석을 호출하지 않는다. 대화 자체는 Codex 사용량에 포함될 수 있다.
+
+### 본문과 이력 점검
+
+미리보기에서 정한 범위를 `--inspect`로 지정하면 현재 파일과 연결된 WIKI의 내용을 로컬에서 검사한다. 문서 조건을 생략하면 연결된 WIKI 전체가 점검 대상이다. 아래 두 번째 예시는 결제 계약 문서로 한정하고, 코드의 현재 경로에서 관련 커밋을 최대 5개까지 확인한다.
+
+```powershell
+oneploom reconstruct --inspect --scope src/payment --exclude src/payment/private
+oneploom reconstruct --inspect --scope src/payment --exclude src/payment/private --feature payment --document "금액 계약.md" --history 5 --summary
+```
+
+`--history`를 생략하면 과거 본문을 읽지 않는다. 본문, 커밋 메시지와 의심값은 출력하지 않는다. 의심 자료, 읽기 실패나 남은 이력이 있으면 안내와 종료 코드 3을 확인한다. 점검은 비밀값이 없다는 보장이나 AI 전송 승인을 뜻하지 않는다. 이 명령으로 WIKI를 변경하지 않는다.
 
 ## 개발 문서
 

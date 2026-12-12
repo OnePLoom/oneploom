@@ -1,0 +1,220 @@
+"""같은 프로젝트에서 본문 점검과 기존 목록 조회의 범위, 출력, 보존을 대조한다."""
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import unittest
+from unittest.mock import patch
+
+from oneploom import cli
+from oneploom.commands.arguments import parse_args
+from oneploom.errors import Problem
+from oneploom.wiki import inspection
+from oneploom.projects.git import GitQuery
+from oneploom.wiki.screening import Finding, check_content
+from tests.projects.fixtures import ConnectionFixture
+
+
+class InputTests(unittest.TestCase):
+    def test_inspection_and_history_are_explicit(self):
+        for options in (["--inspect"], ["--history", "1"], ["--preview", "--history", "1"],
+                        ["--inspect", "--scope", ".", "--history", "0"],
+                        ["--inspect", "--scope", ".", "--history", "-1"],
+                        ["--inspect", "--scope", ".", "--history", "2", "--history", "3"],
+                        ["--inspect", "--scope", ".", "--history", "2147483647"],
+                        ["--inspect", "--scope", ".", "--models"], ["--inspect", "--scope", ".", "--preview"]):
+            with self.subTest(options=options), self.assertRaises(Problem):
+                parse_args(["reconstruct", *options])
+
+    def test_detects_synthetic_values_without_returning_them(self):
+        for source in ('password = "demo"', '{"api_key":"demo"}', 'access_token: sample',
+                       'Authorization: Bearer example-only', 'https://example:demo@example.invalid',
+                       '-----BEGIN ' + 'PRIVATE KEY-----', 'DB_PASSWORD=demo'):
+            with self.subTest(source=source):
+                self.assertEqual(check_content(source.encode()), Finding.SENSITIVE)
+        for source in ('password = $' + '{INPUT}', 'token = os.getenv("ACCESS_TOKEN")', '가격 = 100'):
+            self.assertIsNone(check_content(source.encode()))
+        self.assertEqual(check_content(b"\xff"), Finding.ENCODING)
+        self.assertEqual(check_content(b"\0"), Finding.BINARY)
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 파일과 Git 본문")
+class InspectionTests(ConnectionFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.source = self.root / "결제 예시"
+        self.source.mkdir()
+        self.price = self.source / "price[1].py"
+        self.price.write_bytes(b"price = 100\n")
+        (self.root / ".gitignore").write_bytes(b"/.oneploom/\n")
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", role="contract", scope="payment", path="금액 계약.md"),
+            dict(root="wiki", role="decision", scope="refund", path="refund.md")]})
+        (self.wiki / "금액 계약.md").write_bytes(b"amount in won\n")
+        (self.wiki / "refund.md").write_bytes(b"other feature\n")
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", str(self.root), "-c", "user.name=Example",
+                                        "-c", "user.email=example@example.invalid", "-c", "commit.gpgSign=false",
+                                        *args], stderr=subprocess.PIPE)
+
+    def commit(self, message):
+        self.git("add", "--", ".")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD").decode().strip()
+
+    def run_cli(self, *args, code=0, text=False, scope=None):
+        argv = ["reconstruct", "--project", str(self.root), "--inspect", "--scope", str(scope or self.source), *args]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), patch(
+                "oneploom.commands.reconstruct.discover_codex", side_effect=AssertionError):
+            actual = cli.main(argv if text else [*argv, "--json"])
+        self.assertNotIn("PRIVATE_VALUE", out.getvalue())
+        self.assertNotIn(self.base.name, out.getvalue())
+        self.assertEqual(actual, code, out.getvalue())
+        return out.getvalue() if text else json.loads(out.getvalue())
+
+    def test_filtered_files_and_document_scope_are_checked_without_persisting_data(self):
+        skip = self.source / "skip.py"
+        for file in (skip, self.root / "else.py", self.source / ".env", self.source / ".npmrc",
+                     self.wiki / "refund.md"):
+            file.write_bytes(b"token = PRIVATE_VALUE")
+        before = self.files()
+        with patch("oneploom.wiki.inspection.check_history", side_effect=AssertionError):
+            result = self.run_cli("--exclude", str(skip), "--feature", "payment",
+                                  "--document", "금액 계약.md", "--summary")
+        self.assertEqual(result["checked"], {"code": 1, "wiki": 1})
+        self.assertEqual(result["excluded"], 3)
+        self.assertEqual(result["history"], "not_selected")
+        self.assertNotIn("files", result)
+        self.assertNotIn("price", str(result))
+        self.assertEqual(before, self.files())
+
+    def test_current_content_blockers_and_recovery_guidance(self):
+        self.price.write_bytes(b"password = PRIVATE_VALUE")
+        (self.source / "picture").write_bytes(b"\0\0")
+        (self.wiki / "broken").write_bytes(b"\xff")
+        before = self.files()
+        result = self.run_cli(code=3)
+        self.assertEqual(result["findings"], {"sensitive_content": 1, "binary": 1, "unsupported_encoding": 1})
+        self.assertEqual(result["status"], "needs_input")
+        self.assertIn("민감", self.run_cli(code=3, text=True))
+        self.assertEqual(before, self.files())
+
+    def test_history_only_reads_literal_tracked_paths_and_separates_truncation(self):
+        first = self.commit("original")
+        self.price.write_bytes(b"price = 120\n")
+        newest = self.commit("change")
+        (self.source / "price1.py").write_bytes(b"password = PRIVATE_VALUE")
+        self.commit("token = PRIVATE_VALUE")
+        self.price.write_bytes(b"price = 150\n")
+        before = self.files()
+        result = self.run_cli("--history", "2", scope=self.price)
+        self.assertEqual(result["history"]["revisions"], [newest, first])
+        self.assertEqual(result["history"]["blobs"], 2)
+        self.assertFalse(result["history"]["more"])
+        partial = self.run_cli("--history", "1", "--summary", scope=self.price, code=3)
+        self.assertTrue(partial["history"]["more"])
+        self.assertNotIn("revisions", partial["history"])
+        self.assertNotIn(newest, str(partial))
+        self.assertEqual(before, self.files())
+
+    def test_history_catches_deleted_value_and_commit_message_never_prints_either(self):
+        self.price.write_bytes(b"token = PRIVATE_VALUE")
+        self.commit("before")
+        self.price.write_bytes(b"price = 120\n")
+        self.commit("password = PRIVATE_VALUE")
+        self.assertEqual(self.run_cli()["findings"], {})
+        before = self.files()
+        result = self.run_cli("--history", "1", code=3)
+        self.assertEqual(result["history"]["findings"], {"sensitive_content": 2})
+        self.assertIn("민감", self.run_cli("--history", "2", code=3, text=True))
+        self.assertEqual(before, self.files())
+
+    def test_no_commits_or_only_untracked_files_never_select_full_history(self):
+        self.assertFalse(self.run_cli("--history", "1")["history"]["has_head"])
+        self.git("add", "--", ".gitignore")
+        self.git("commit", "-q", "-m", "password = PRIVATE_VALUE")
+        result = self.run_cli("--history", "1")
+        self.assertEqual(result["history"]["commits"], 0)
+        self.assertTrue(result["history"]["has_head"])
+
+    def test_equal_length_edit_during_history_check_invalidates_current_result(self):
+        self.commit("before")
+        # 두 시점 모두 Git 상태는 수정됨이고 파일 크기도 같다.
+        self.price.write_bytes(b"price = 150\n")
+
+        def edit(*args):
+            self.price.write_bytes(b"price = 200\n")
+            return inspection.HistoryCheck()
+
+        with patch("oneploom.wiki.inspection.check_history", side_effect=edit):
+            result = self.run_cli("--history", "1", "--summary", code=3)
+        self.assertEqual(result["reason"], "source_changed")
+        self.assertEqual(self.price.read_bytes(), b"price = 200\n")
+
+    def test_ignored_history_stays_out_and_shallow_history_is_incomplete(self):
+        self.commit("start")
+        self.price.write_bytes(b"price = 200\n")
+        hidden = self.source / "other.py"
+        hidden.write_bytes(b"token = PRIVATE_VALUE")
+        head = self.commit("price and other")
+        args = ["--history", "2", "--exclude", str(hidden)]
+        self.assertEqual(self.run_cli(*args)["history"]["findings"], {})
+        (self.root / ".git/shallow").write_bytes(head.encode() + b"\n")
+        result = self.run_cli(*args, code=3)
+        self.assertTrue(result["history"]["shallow"])
+        self.assertEqual(result["history"]["revisions"], [head])
+
+    def test_invalid_git_object_reply_never_authorizes_partial_result(self):
+        self.commit("start")
+        original = GitQuery.run
+
+        def missing(query, *args, **kwargs):
+            if "cat-file" in args:
+                return subprocess.CompletedProcess(args, 0, b"missing\n")
+            return original(query, *args, **kwargs)
+
+        with patch.object(GitQuery, "run", missing):
+            result = self.run_cli("--history", "1", code=3)
+        self.assertEqual(result["reason"], "history_unavailable")
+        self.assertNotIn("files", result)
+
+    def test_recheck_registered_document_even_when_map_is_not_a_selected_document(self):
+        original = inspection.check_history
+
+        def change(*args):
+            self.write_json(self.mapping, {"entries": [
+                dict(root="wiki", role="contract", scope="payment", path="refund.md")]})
+            return original(*args)
+
+        with patch("oneploom.wiki.inspection.check_history", side_effect=change):
+            result = self.run_cli("--feature", "payment", "--history", "1", code=3)
+        self.assertEqual(result["reason"], "source_changed")
+
+    def test_held_sources_are_never_returned_on_error_or_accepted_after_interrupt(self):
+        before = self.files()
+        with patch("oneploom.wiki.inspection.check_content", side_effect=KeyboardInterrupt):
+            result = self.run_cli("--summary", code=4)
+        self.assertEqual(result["status"], "cancelled")
+        self.assertEqual(before, self.files())
+
+    def test_no_history_request_or_document_filter_does_not_change_preview(self):
+        self.price.write_bytes(b"password = PRIVATE_VALUE")
+        with patch("oneploom.wiki.inspection.check_content", side_effect=AssertionError), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            status = cli.main(["reconstruct", "--project", str(self.root), "--scope", str(self.source),
+                               "--preview", "--summary", "--json"])
+        self.assertEqual(status, 0)
+        self.assertEqual(json.loads(out.getvalue())["counts"]["code"]["available"], 1)
+
+    def test_hard_link_and_oversize_file_are_not_accepted_as_text(self):
+        os.link(self.price, self.root / "another.py")
+        (self.source / "large.py").write_bytes(b"1" * 128)
+        with patch("oneploom.wiki.inspection.MAX_INPUT_BYTES", 64):
+            result = self.run_cli("--feature", "payment", code=3)
+        self.assertEqual(result["findings"], {"unavailable": 1, "split_required": 1})

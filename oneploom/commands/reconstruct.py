@@ -1,5 +1,6 @@
 """상세 WIKI 복원 전에 실제 분석 대상과 Codex 선택지를 사용자에게 보여 준다."""
 
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from ..codex.options import parse_options
 from ..errors import Problem
 from ..platforms.windows.files import protected_root
 from ..projects.loading import load_connection
+from ..wiki.inspection import inspect_inputs
+from ..wiki.screening import Finding, suspect_text
 from ..wiki.selection import document_choices, select_documents
 from ..wiki.sources import SourceStatus, collect_sources
 
@@ -48,22 +51,63 @@ def _choices(choices):
             "notice": _NOTICE, **asdict(choices)}, 3 if unknown else 0
 
 
-def _targets(args, choices):
-    selected = select_documents(choices, args.document or ()) if choices else ()
+def _targets(args, choices, selected):
     targets = {"goal": "selected" if selected else "all_core", "max_documents": args.max_documents,
                "selected_count": len(selected), "feature_count": len(set(args.feature or ())),
                "unavailable": choices.unavailable if choices else None}
-    if not args.summary:
+    if not args.summary and not args.inspect:
         targets.update(features=sorted(set(args.feature or ())), documents=[asdict(doc) for doc in selected])
     return targets
 
 
+_GUIDANCE = {
+    Finding.SENSITIVE: "민감한 값이 의심됩니다. 해당 파일이나 과거 변경을 검토하고 점검할 범위를 조정하세요.",
+    Finding.BINARY: "바이너리는 텍스트로 읽지 않습니다. 필요한 설명 자료를 선택하거나 범위에서 제외하세요.",
+    Finding.ENCODING: "UTF-8로 읽지 못했습니다. 인코딩과 필요한 원문을 확인하세요.",
+    Finding.LARGE: "한 번에 점검할 크기를 넘었습니다. 해당 자료는 미처리 상태입니다. 더 작은 원문 범위를 선택하세요.",
+    Finding.UNAVAILABLE: "누락 또는 접근 실패가 있습니다. 파일과 읽기 권한을 확인하세요.",
+    Finding.CONFLICT: "Git 충돌 상태입니다. 해당 파일을 확인한 뒤 다시 점검하세요.",
+    Finding.SPECIAL: "과거에 파일 종류나 범위가 달랐습니다. 해당 변경은 별도로 확인하세요.",
+}
+
+
+def _inspection(args, inventory, checks, unavailable):
+    findings = Counter(item.finding for item in checks.files if item.finding)
+    history = checks.history
+    result = {"operation": "wiki.reconstruct", "stage": "inspect", "notice": _NOTICE,
+              "checked": {name: sum(item.entry.root == name and item.observation is not None
+                                    for item in checks.files) for name in ("code", "wiki")},
+              "excluded": sum(entry.status == SourceStatus.EXCLUDED and entry.reason != "git_conflict"
+                              for entry in inventory.entries),
+              "history": "not_selected"}
+    if history is not None:
+        result["history"] = {"limit": args.history, "commits": len(history.commits), "blobs": history.blobs,
+                             "more": history.more, "shallow": history.shallow, "has_head": inventory.head is not None,
+                             "findings": dict(Counter(history.findings))}
+        if not args.summary:
+            result["history"]["revisions"] = history.commits
+        findings.update(history.findings)
+    if not args.summary:
+        result["files"] = [{"root": item.entry.root, "path": None if suspect_text(item.entry.path) else item.entry.path,
+                            "finding": item.finding} for item in checks.files]
+    result["findings"] = dict(findings)
+    result["guidance"] = [_GUIDANCE[reason] for reason in findings]
+    if unavailable:
+        result["guidance"].append("위치표에서 확인할 수 없는 문서가 있습니다. 연결과 제외 범위를 확인하세요.")
+    if history and (history.more or history.shallow):
+        result["guidance"].append("조회 한도나 얕은 복제로 확인하지 못한 이력이 있습니다. 필요한 범위를 확인하세요.")
+    pending = bool(result["guidance"])
+    result["status"] = "needs_input" if pending else "checked"
+    result["message"] = ("보류한 자료가 있습니다. " if pending else "") + "로컬 점검만 수행했습니다. AI 분석과 저장은 시작하지 않았습니다."
+    return result, 3 if pending else 0
+
+
 def run(root, args):
-    if not (args.models or args.preview or args.choices):
+    if not (args.models or args.preview or args.choices or args.inspect):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
                 "message": "WIKI 복원 준비 · 조회만 하며 AI 분석이나 저장을 시작하지 않습니다.",
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
-                             "--choices", "--choices --feature payment", "--models"],
+                             "--choices", "--choices --feature payment", "--inspect --scope src", "--models"],
                 "notice": _NOTICE}, 0
     connection = load_connection(root)
     if args.models:
@@ -76,20 +120,29 @@ def run(root, args):
     if args.preview and args.feature and not args.scope:
         raise Problem("feature_scope_required", "기능 이름만으로 코드 범위를 넓히지 않습니다. "
                       "--choices --feature 이름으로 후보를 확인하고 --scope에 경로를 지정하세요.", 3)
-    with protected_root(root), protected_root(connection.wiki_root):
-        inventory = collect_sources(root, connection.wiki_root, cwd=Path.cwd(),
+    wiki = connection.wiki_root
+    with protected_root(root), protected_root(wiki):
+        inventory = collect_sources(root, wiki, cwd=Path.cwd(),
                                     includes=args.scope or (), excludes=args.exclude or ())
         choices = None
         if args.choices or args.feature or args.document:
-            choices = document_choices(connection.wiki_root, inventory, args.feature or ())
-    if args.choices:
-        return _choices(choices)
-    result = _preview(inventory, summary=args.summary)
+            choices = document_choices(wiki, inventory, args.feature or ())
+        if args.choices:
+            return _choices(choices)
+        selected = select_documents(choices, args.document or ()) if choices else ()
+        if args.inspect:
+            documents = (selected or choices.documents) if choices else None
+            checks = inspect_inputs(root, wiki, inventory, documents=documents, history_limit=args.history)
+            if choices and document_choices(wiki, inventory, args.feature or ()) != choices:
+                raise Problem("source_changed", "점검 도중 문서 선택지가 바뀌었습니다. --choices로 다시 확인하세요.", 3)
+            result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0)
+        else:
+            result, code = _preview(inventory, summary=args.summary), 0
     if args.feature or args.document or args.max_documents:
-        result["targets"] = _targets(args, choices)
-    if not args.summary:
+        result["targets"] = _targets(args, choices, selected)
+    if not args.summary and not args.inspect:
         result.update(project_root=str(root), wiki_root=str(connection.wiki_root))
-    return result, 0
+    return result, code
 
 
 def _print_documents(documents):
@@ -121,7 +174,19 @@ def print_result(result):
             print(f"  {index}. {model['name']} ({model['id']}) — {efforts}")
         print("목록 조회는 해당 모델의 WIKI 복원 품질 검증을 뜻하지 않습니다.")
         return
-    if "counts" in result:
+    if result["stage"] == "inspect":
+        print(f"본문 점검 통과: 코드 {result['checked']['code']}개, WIKI {result['checked']['wiki']}개. 목록 제외 {result['excluded']}건")
+        for item in result.get("files", ()):
+            if item["finding"]:
+                print(f"  {item['root']} / {item['path'] or '(경로 생략)'} ({item['finding']})")
+        history = result["history"]
+        if isinstance(history, dict):
+            print(f"현재 코드 경로의 로컬 이력: 커밋 {history['commits']}개, 변경 전후 파일 버전 {history['blobs']}개")
+            if not history["has_head"]:
+                print("현재 브랜치에 첫 커밋이 없습니다.")
+        for tip in result["guidance"]:
+            print(tip)
+    elif "counts" in result:
         for root, title in (("code", "코드"), ("wiki", "WIKI")):
             counts = result["counts"][root]
             print(f"{title}: 후보 {counts[SourceStatus.AVAILABLE]}개, 제외 {counts[SourceStatus.EXCLUDED]}건, "
@@ -133,7 +198,8 @@ def print_result(result):
         for item in inventory["entries"]:
             reason = f" ({item['reason']})" if item["reason"] else ""
             print(f"  [{item['status']}] {item['root']}/{item['path']}{reason}")
-    print(f"자료 후보: {result['files']}개, {result['bytes']:,} bytes. 예상 토큰 수는 아직 알 수 없습니다.")
+    if result["stage"] == "preview":
+        print(f"자료 후보: {result['files']}개, {result['bytes']:,} bytes. 예상 토큰 수는 아직 알 수 없습니다.")
     if "targets" in result:
         targets = result["targets"]
         goal = f"선택 문서 {targets['selected_count']}개" if targets["selected_count"] else "범위 내 핵심 문서 전체"
