@@ -24,11 +24,26 @@ class ReconstructionParsingTests(unittest.TestCase):
         self.assertTrue(parse_args(["reconstruct", "--models", "--", "--profile=existing"]).models)
 
     def test_no_implicit_ai_execution_or_codex_option_silently_ignored(self):
-        for arguments in ([], ["--preview", "--models"], ["--models", "--scope", "src"],
+        for arguments in (["--preview", "--models"], ["--models", "--scope", "src"],
                           ["--summary"], ["--models", "--summary"],
+                          ["--models", "--feature", "pay"], ["--choices", "--preview"],
+                          ["--choices", "--summary"], ["--choices", "--document", "abc"],
+                          ["--scope", "path"], ["--feature", "name"], ["--exclude", "file"],
+                          ["--preview", "--max-documents", "0"], ["--preview", "--max-documents", "-1"],
+                          ["--preview", "--max-documents", "1", "--max-documents", "2"],
+                          ["--preview", "--max-documents", "1.5"], ["--", "--model=x"],
                           ["--preview", "--", "--model=unused"], ["--preview", "--codex", "unused"]):
             with self.subTest(arguments=arguments), self.assertRaises(Problem):
                 parse_args(["reconstruct", *arguments])
+
+    def test_no_arguments_show_guidance_without_reading_sources_or_starting_analysis(self):
+        from oneploom.commands.reconstruct import run
+        with patch("oneploom.commands.reconstruct.load_connection") as connect:
+            result, code = run(None, parse_args(["reconstruct"]))
+        connect.assert_not_called()
+        self.assertEqual((code, result["stage"]), (0, "guide"))
+        self.assertIn("--choices", result["examples"])
+        self.assertIn("토큰", result["notice"])
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 복원 준비 명령")
