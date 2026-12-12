@@ -66,8 +66,7 @@ def read_model_catalog(installation, root, options, *, defaults=False, chat=Fals
     if not os.environ.get("CODEX_HOME") and profile_mismatch():
         raise Problem("codex_user_context_required",
                       "현재 Windows 실행 환경에서 원래 사용자의 Codex 프로필을 확인할 수 없습니다. "
-                      "이곳에서 다시 로그인하지 마세요. Codex의 기존 승인 절차로 같은 조회를 원래 사용자 환경에서 "
-                      "실행하거나, 보통 Codex를 여는 터미널에서 같은 프로젝트와 옵션으로 실행하세요.", 3)
+                      "이곳에서 다시 로그인하지 말고 평소 Codex를 사용하는 환경을 확인하세요.", 3)
     arguments = (*options.query_arguments, "--profile", options.profile) if options.profile is not None else options.query_arguments
     with MetadataSession(installation.command, root, arguments=arguments) as host:
         account = host.request("account/read", {"refreshToken": False})

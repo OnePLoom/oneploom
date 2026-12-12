@@ -133,6 +133,36 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.query("--continue-analysis", second["analysis_ref"], code=0)
         self.assertEqual(self.send.call_count, 2)
 
+    def test_windows_context_request_identifies_each_effect_without_executing_it(self):
+        self.chat_catalog()
+        self.args = self.args[:3]
+        original = self.files()
+        self.lookup.side_effect = Problem("codex_user_context_required", "원래 환경을 확인하세요.", 3)
+        scope = ["--chat", "--scope", str(self.code)]
+        cases = [
+            (["--models", "--chat"], "lookup"),
+            (["--plan", *scope], "lookup"),
+            (["--requirements", *scope], "lookup"),
+            (["--set-chat-model", "--model-id", "first"], "set_chat_model"),
+            (["--set-chat-model"], "reset_chat_model"),
+            (["--requirements", *scope, "--approve-analysis", "private-ref"], "analysis"),
+            (["--requirements", *scope, "--continue-analysis", "private-ref"], "analysis"),
+        ]
+        for flags, action in cases:
+            with self.subTest(action=action, flags=flags):
+                result = self.query(*flags)
+                self.assertEqual(result["required"], "user_context")
+                self.assertEqual(result["context_action"], action)
+                self.assertNotIn("private-ref", str(result))
+                self.assertEqual("같은 조회" in result["message"], action == "lookup")
+                if action.endswith("chat_model"):
+                    self.assertIn("별도", result["message"])
+                    self.assertIn("저장" if action == "set_chat_model" else "복귀", result["message"])
+        self.assertEqual(self.lookup.call_count, len(cases))
+        self.policy.assert_not_called()
+        self.send.assert_not_called()
+        self.assertEqual(self.files(), original)
+
     def test_model_change_only_and_one_time_override_do_not_grant_consent(self):
         self.chat_catalog()
         request, self.args = self.args, self.args[:3]
