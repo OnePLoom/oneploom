@@ -23,6 +23,7 @@ import ctypes
 # https://learn.microsoft.com/en-us/windows/win32/shell/knownfolderid
 # https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/ne-shlobj_core-known_folder_flag
 FOLDERID_LocalAppData = "f1b32785-6fba-4fcf-9d55-7b8e7f157091"
+FOLDERID_Profile = "5e6c858f-0e22-4760-9afe-ea3317b67173"
 FOLDERID_UserProgramFiles = "5cd7aee2-2219-4a67-b85d-6c9ce15660cb"
 KF_FLAG_DONT_VERIFY = 0x00004000
 

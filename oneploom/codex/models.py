@@ -1,8 +1,10 @@
 """현재 Codex의 인증 상태와 선택 가능한 모델을 조회한다. AI turn은 시작하지 않는다."""
 
 from dataclasses import dataclass
+import os
 
 from ..errors import Problem
+from ..platforms.windows.paths import profile_mismatch
 from .metadata import MetadataSession
 
 
@@ -54,6 +56,12 @@ def _model(entry):
 
 def read_model_catalog(installation, root, options):
     """기존 인증을 확인하고 모든 페이지를 모은다. 실패 시 부분 목록이나 다른 설정을 쓰지 않는다."""
+    # 기본 홈은 Windows 실행 계정에 따라 달라진다. 별도 계정에 DB를 만들거나 로그인을 유도하지 않는다.
+    if not os.environ.get("CODEX_HOME") and profile_mismatch():
+        raise Problem("codex_user_context_required",
+                      "현재 Windows 실행 환경에서 원래 사용자의 Codex 프로필을 확인할 수 없습니다. "
+                      "이곳에서 다시 로그인하지 마세요. Codex의 기존 승인 절차로 같은 조회를 원래 사용자 환경에서 "
+                      "실행하거나, 보통 Codex를 여는 터미널에서 같은 프로젝트와 옵션으로 실행하세요.", 3)
     arguments = (*options.query_arguments, "--profile", options.profile) if options.profile is not None else options.query_arguments
     with MetadataSession(installation.command, root, arguments=arguments) as host:
         account = host.request("account/read", {"refreshToken": False})
