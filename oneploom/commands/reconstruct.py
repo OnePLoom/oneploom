@@ -145,6 +145,9 @@ def run(root, args):
         try:
             catalog = read_model_catalog(installation, root, options)
         except Problem as error:
+            if error.reason == "codex_user_context_required":
+                return {"operation": "wiki.reconstruct", "stage": "models", "status": "needs_input",
+                        "reason": error.reason, "required": "user_context", "message": str(error)}, error.code
             if error.reason == "codex_query_failed":
                 return reconstruction_plan.lookup_failed()
             raise

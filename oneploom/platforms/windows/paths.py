@@ -68,6 +68,22 @@ def local_app_data():
     return _known_folder(win32.FOLDERID_LocalAppData)
 
 
+def profile_mismatch():
+    """상속한 사용자 폴더와 실행 계정의 실제 폴더가 다른지 확인한다."""
+    inherited = os.environ.get("USERPROFILE")
+    if not inherited:
+        return False
+    actual = _known_folder(win32.FOLDERID_Profile)
+    expected = Path(inherited)
+    if actual == expected:
+        return False
+    try:
+        # 드라이브 별칭 등 같은 폴더를 가리키는 다른 표기는 허용한다.
+        return not actual.samefile(expected)
+    except OSError:
+        return True
+
+
 def user_program_files():
     """아직 없는 사용자 Programs 위치도 생성 없이 조회한다. 실제 접근은 설치 때 확인한다."""
     return _known_folder(win32.FOLDERID_UserProgramFiles, flags=win32.KF_FLAG_DONT_VERIFY)

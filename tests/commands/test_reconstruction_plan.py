@@ -148,6 +148,16 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
             self.assertEqual(result["reason"], "invalid_plan_options")
         self.discover.assert_not_called()
 
+    def test_other_windows_context_never_retries_or_opens_sources(self):
+        self.lookup.side_effect = Problem("codex_user_context_required", "원래 환경에서 확인하세요.", 3)
+        result = self.query("--json", *self.options, code=3)
+        self.assertEqual(result["reason"], "codex_user_context_required")
+        self.assertEqual(result["required"], "user_context")
+        self.assertEqual(result["stage"], "models")
+        self.assertFalse({"catalog", "analysis", "checked", "files", "project_root"} & result.keys())
+        self.lookup.assert_called_once()
+        self.inspect.assert_not_called()
+
     def test_failed_query_keeps_auth_and_sources_separate_and_gives_next_action(self):
         self.lookup.side_effect = Problem("codex_query_failed", "SYNTHETIC_VALUE", 3)
         result = self.query("--json", *self.options, code=3)

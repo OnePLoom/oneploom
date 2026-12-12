@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from oneploom.codex.discovery import CodexInstallation, InstallationKind
 from oneploom.codex.models import read_model_catalog, select_model
@@ -69,6 +70,22 @@ class ModelTests(unittest.TestCase):
             self.read()
         self.assertEqual(caught.exception.reason, reason)
         self.assertNotIn("private", str(caught.exception))
+
+    def test_inherited_profile_mismatch_stops_before_starting_a_second_host(self):
+        with patch.dict(os.environ, USERPROFILE=str(self.root), CODEX_HOME=""), \
+                patch("oneploom.platforms.windows.paths._known_folder", return_value=self.root.parent):
+            self.fails("codex_user_context_required")
+        self.assertFalse(self.log.exists())
+
+    def test_explicit_home_is_preserved_and_matching_profiles_still_query(self):
+        with patch.dict(os.environ, USERPROFILE=str(self.root), CODEX_HOME=str(self.root)), \
+                patch("oneploom.codex.models.profile_mismatch") as compare:
+            self.assertTrue(self.read().models)
+            compare.assert_not_called()
+            self.assertEqual(os.environ["CODEX_HOME"], str(self.root))
+        with patch.dict(os.environ, USERPROFILE=str(self.root), CODEX_HOME=""), \
+                patch("oneploom.platforms.windows.paths._known_folder", return_value=self.root):
+            self.assertTrue(self.read().models)
 
     def test_current_list_and_efforts_without_ai_or_account_details(self):
         result = self.read()

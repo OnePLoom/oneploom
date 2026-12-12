@@ -149,6 +149,8 @@ oneploom reconstruct --plan --scope src/payment --exclude src/payment/private --
 
 채팅 등 비대화형 환경에서는 `--json`을 사용한다. 종료 코드 3과 `required`가 나오면 같은 범위에 목록에서 고른 `--model-id`와 지원하는 경우 `--effort`를 지정한다. `required`가 `model_catalog`이면 일반 터미널에서 기존 설정으로 `oneploom reconstruct --models`를 확인한 뒤 같은 계획 명령을 실행한다. 파일만 점검하려면 모델 선택 없이 `--inspect`를 사용한다.
 
+Windows에서 `required`가 `user_context`이면 현재 명령이 평소와 다른 사용자 폴더를 보고 있다. 별도로 로그인하거나 DB를 옮길 필요가 없다. Codex가 같은 조회의 실행 승인을 요청하면 명령과 범위를 확인한다. 해당 절차를 사용할 수 없으면 평소 Codex를 여는 터미널의 같은 폴더에서 같은 명령을 실행한다. 조회 승인은 분석과 저장을 허용하지 않는다.
+
 ## 개발 문서
 
 - 작업 규칙과 검토: [CONTRIBUTING.md](CONTRIBUTING.md)
