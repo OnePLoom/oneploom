@@ -20,6 +20,7 @@ from ..wiki.analysis_store import AnalysisStore, Chat, ChatSettings
 from ..wiki.feedback import Decision, review_changed
 from ..wiki.inspection import Inspection, recheck_inputs
 from ..wiki.requirements import Materials, SCHEMA, SourceRole, record, review
+from ..wiki.resumption import ReviewScope, check_answers, open_items
 from ..wiki.selection import Choices, document_choices
 from ..wiki.sources import SourceInventory
 from . import feedback
@@ -117,6 +118,10 @@ def print_review(result):
     usage = result["usage"] or {}
     print(f"후보 생성 시 입력 {usage.get('input_tokens', '미확인')} · 출력 {usage.get('output_tokens', '미확인')} 토큰")
     print(f"의견을 바꾸거나 빠진 요구를 추가하려면 같은 범위로 --review {entry['id']} --edit를 사용하세요.")
+    if result["can_resume"]:
+        print(f"터미널에서 남은 질문에 답하는 명령  oneploom reconstruct --resume {entry['id']}")
+        print("Codex에서는 $oneploom-reconstruct --resume 뒤에 질문 주제와 답을 적으세요. "
+              f"이 기록만 지정하려면 --resume {entry['id']} 뒤에 적으세요.")
     if uncited or summary["unresolved_items"]:
         print(f"누락이나 오판을 다시 분석하려면 같은 범위에 --requirements --recheck {entry['id']} 옵션을 쓰세요. "
               "새 후보 분석에는 토큰이 듭니다.")
@@ -147,7 +152,7 @@ def _result(saved, materials, choice, entry, *, reused):
     return {"operation": "wiki.reconstruct", "stage": "requirements", "status": _review_status(summary, opinions),
             "analysis": choice, "review": summary,
             "analysis_ref": entry.input_ref, "record": entry.summary(), "items": items, "usage": saved["usage"],
-            "reused": reused,
+            "reused": reused, "can_resume": saved["scope"] is not None and bool(open_items(saved["feedback"])),
             "review_ref": saved["feedback"].reference, "feedback": opinions,
             "message": ("동일 입력의 후보를 다시 열었습니다. 추가 분석은 없었습니다." if reused
                         else "요구사항 후보의 인용 위치를 확인했습니다. 내용은 검토가 필요합니다.")}, 0
@@ -202,9 +207,12 @@ def _select_records(records, number):
     return matches
 
 
-def reopen(connection, args, plan, inputs, store):
+def reopen(connection, args, plan, inputs, store, *, pending=None):
     """현재 연결과 원문에 일치하는 기록만 로컬에서 검토한다. 실행기나 계정 조회는 하지 않는다."""
     source_ref = inputs.source_reference(store, plan)
+    if pending and pending.record.source_ref != source_ref:
+        raise Problem("resume_source_changed", "원문 또는 문서 선택이 달라졌습니다. 이전 의견은 유지했습니다. "
+                      "변경한 범위를 확인한 뒤 현재 자료의 요구사항을 검토하세요.", 3)
     matches = _select_records(store.records(source_ref), args.review_id)
     if len(matches) > 1 or not matches[0].received:
         inputs.check_current(store.root, connection, args.feature)
@@ -218,6 +226,9 @@ def reopen(connection, args, plan, inputs, store):
 
     entry = matches[0]
     saved = store.load(entry)
+    if pending and (pending.record != entry or pending.scope != saved["scope"]
+                    or pending.reference != saved["feedback"].reference):
+        raise review_changed()
     inputs.check_current(store.root, connection, args.feature)
     choice = {"model_id": entry.model_id, "name": entry.name, "effort": entry.effort,
               "source": "분석 당시 기록", "quality": "not_verified"}
@@ -228,9 +239,11 @@ def reopen(connection, args, plan, inputs, store):
         before = saved["feedback"]
         if args.edit:
             print_review(result)
-            after = feedback.edit(sys.stdin, before, result["items"])
+            after = feedback.edit(sys.stdin, before, result["items"], resuming=bool(pending))
         else:
-            after = feedback.read_response(sys.stdin, before, result["items"])
+            after = feedback.read_response(sys.stdin, before, result["items"], resuming=bool(pending))
+        if pending:
+            check_answers(before, after)
         inputs.check_current(store.root, connection, args.feature)
         if after != before:
             store.save_feedback(entry, before, after)
@@ -239,6 +252,7 @@ def reopen(connection, args, plan, inputs, store):
         if current != after:
             raise review_changed()
         opinions = current.summary(result["items"])
+        result["can_resume"] = saved["scope"] is not None and bool(open_items(current))
         result.update(feedback=opinions, review_ref=current.reference, status=_review_status(result["review"], opinions),
                       message=("검토 의견을 로컬에 저장했습니다. 원래 후보와 WIKI는 그대로입니다."
                                if after != before else "검토 의견에 변경이 없습니다."))
@@ -326,6 +340,9 @@ def run(connection, args, plan, inputs, session):
             except Problem as error:
                 return _rejected_candidate(error, usage)
             saved = record(candidate, usage)
+            scope = ReviewScope.capture(store, inputs.inventory, args)
+            if scope is not None:
+                saved["scope"] = scope
             entry = store.complete(entry, saved)
         inputs.check_current(root, connection, args.feature)
         return _result(store.load(entry), inputs.materials, choice, entry, reused=False)

@@ -12,6 +12,7 @@ class BundleTests(unittest.TestCase):
                             "--set-chat-model", "--approve-analysis", "--continue-analysis", "직접 요청",
                             "--review 번호", "--retry", "이번 재전송", "previous_attempts", "--recheck 번호", "recheck_of",
                             "--input -", "review_ref", "confirm_remaining", "보류",
+                            "--resume --json", "--resume N --json --input -", "번호 없이", "단위와 적용 시점",
                             "$OutputEncoding", "UTF8Encoding", "feedback.answers",
                             "feedback.draft", "from_candidate", "from_user", "`compare`", "verification_gap",
                             "review.source_checks", "review.unresolved_items", "review.uncited_sources",

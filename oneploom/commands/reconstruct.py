@@ -1,19 +1,22 @@
 """상세 WIKI 복원 전에 실제 분석 대상과 Codex 선택지를 사용자에게 보여 준다."""
 
 from collections import Counter
+from copy import copy
 from dataclasses import asdict
 from pathlib import Path
+import sys
 
 from ..codex.discovery import discover_codex
 from ..codex.models import read_model_catalog
 from ..codex.options import parse_options
 from ..errors import Problem
-from ..platforms.windows.files import protected_root
+from ..platforms.windows.files import directory_identity, protected_root
 from ..projects.loading import load_connection
 from ..wiki.analysis_store import AnalysisStore
 from ..wiki.inspection import inspect_inputs
 from ..wiki.mapping import Role
 from ..wiki.requirements import Materials
+from ..wiki.resumption import workspace_key
 from ..wiki.screening import Finding, suspect_text
 from ..wiki.selection import checked_roles, document_choices, select_documents
 from ..wiki.sources import SourceStatus, collect_sources
@@ -165,7 +168,40 @@ def _inspection(args, inventory, checks, unavailable, analysis):
     return result, 3 if pending else 0
 
 
+def _resume(root, connection, args):
+    store = AnalysisStore.open(root, connection)
+    wiki = connection.wiki_root
+    with protected_root(root), protected_root(wiki):
+        key = workspace_key(store, directory_identity(root), directory_identity(wiki))
+        tasks = store.resumable(key, args.review_id)
+    if args.review_id is None:
+        # 1건이어도 조회를 저장 동의나 사용자의 답변으로 취급하지 않는다.
+        records = [{"id": task.record.id, "recheck_of": task.record.recheck_of,
+                    "features": task.scope.features, "scope": task.scope.includes,
+                    "documents": task.scope.documents, "remaining": task.remaining}
+                   for task in tasks]
+        return {"operation": "wiki.reconstruct", "stage": "resume", "status": "ready",
+                "records": records, "message": (
+                    "미검토·보류 기록입니다. --resume 번호로 원문을 대조하고 검토를 이어가세요." if records else
+                    "현재 연결에 재개할 검토 항목이 없습니다. 범위를 저장하지 않은 기록은 원래 조건으로 "
+                    "--review를 사용하세요. 상세 문서 완료 여부는 별도입니다.")}, 0
+    if not tasks:
+        raise Problem("resume_not_found", "현재 연결에서 이 번호로 재개할 검토가 없습니다. "
+                      "--resume으로 미검토·보류 목록을 확인하세요. 새 분석은 시작하지 않았습니다.", 3)
+    task, = tasks
+    scope = task.scope
+    selected = copy(args)
+    selected.feature, selected.document = scope.features, scope.documents
+    selected.scope = scope.includes
+    selected.exclude = scope.excludes + tuple(str(wiki / name) for name in scope.wiki_excludes)
+    selected.max_documents = scope.max_documents
+    selected.edit = args.edit or (not args.json and sys.stdin.isatty())
+    return _collect(root, connection, selected, store=store, pending=task)
+
+
 def run(root, args):
+    if args.resume:
+        return _resume(root, load_connection(root), args)
     selecting = args.plan or args.requirements
     collecting = args.requirements or args.review is not None
     if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting or collecting):
@@ -173,7 +209,8 @@ def run(root, args):
                 "message": "WIKI 복원 준비 · 조회만 하며 AI 분석이나 저장을 시작하지 않습니다.",
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
                              "--choices", "--choices --feature payment", "--inspect --scope src", "--models",
-                             "--plan --scope src --max-documents 1", "--requirements --scope src", "--review --scope src"],
+                             "--plan --scope src --max-documents 1", "--requirements --scope src", "--review --scope src",
+                             "--resume"],
                 "notice": _NOTICE}, 0
     connection = load_connection(root)
     analysis = None
@@ -215,10 +252,22 @@ def run(root, args):
     if args.preview and args.feature and not args.scope:
         raise Problem("feature_scope_required", "기능 이름만으로 코드 범위를 넓히지 않습니다. "
                       "--choices --feature 이름으로 후보를 확인하고 --scope에 경로를 지정하세요.", 3)
+    session = None
+    if args.requirements:
+        store = store or AnalysisStore.open(root, connection)
+        session = requirements.AnalysisSession(installation, options, catalog.context, store, chat)
+    return _collect(root, connection, args, store=store, analysis=analysis, session=session)
+
+
+def _collect(root, connection, args, *, store, analysis=None, session=None, pending=None):
+    selecting = args.plan or args.requirements
+    collecting = args.requirements or args.review is not None or pending is not None
     wiki = connection.wiki_root
     with protected_root(root), protected_root(wiki):
-        inventory = collect_sources(root, wiki, cwd=Path.cwd(),
+        inventory = collect_sources(root, wiki, cwd=root if pending else Path.cwd(),
                                     includes=args.scope or (), excludes=args.exclude or ())
+        if pending:
+            pending.scope.check(inventory)
         choices = None
         if args.choices or args.feature or args.document:
             choices = document_choices(wiki, inventory, args.feature or ())
@@ -243,15 +292,14 @@ def run(root, args):
     if collecting and code == 0:
         inputs = requirements.Inputs(inventory, checks, choices, materials)
         store = store or AnalysisStore.open(root, connection)
-        if args.review is not None:
-            response, code = requirements.reopen(connection, args, result, inputs, store)
+        if args.review is not None or pending:
+            response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)
         else:
-            session = requirements.AnalysisSession(installation, options, catalog.context, store, chat)
             response, code = requirements.run(connection, args, result, inputs, session)
         if response["stage"] == "requirements":
             response["targets"] = result["targets"]
         return response, code
-    if not args.summary and not (args.inspect or selecting):
+    if not args.summary and not (args.inspect or selecting or collecting):
         result.update(project_root=str(root), wiki_root=str(connection.wiki_root))
     return result, code
 
@@ -277,6 +325,11 @@ def _print_targets(result):
 
 
 def print_result(result):
+    if result["stage"] == "resume":
+        for record in result["records"]:
+            label = ", ".join(record["features"] or record["scope"])
+            print(f"  기록 {record['id']} · {label} · 답변 대기 {len(record['remaining'])}건")
+        return
     if result["stage"] == "analysis_rejected":
         return  # CLI가 이미 사유와 사용량, 재개 방법을 출력했다.
     if result["stage"] == "reviews":
