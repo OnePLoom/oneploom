@@ -4,6 +4,8 @@ import ctypes
 from ctypes import wintypes
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -50,6 +52,29 @@ class OwnershipTests(unittest.TestCase):
             self.assertEqual(list(self.root.iterdir()), [])
             self.assertEqual(probe_directory(self.root), "state_busy")
         self.assertEqual(probe_directory(self.root), "acquired:False")
+
+    def test_one_analysis_per_source_does_not_block_another_scope_or_directory(self):
+        probe = """
+import sys
+from oneploom.errors import Problem
+from oneploom.platforms.windows.ownership import analysis_ownership
+try:
+    with analysis_ownership(sys.argv[1]):
+        print('acquired')
+except Problem as error:
+    print(error.reason)
+"""
+        def attempt(key):
+            return subprocess.check_output([sys.executable, "-B", "-c", probe, key],
+                                           cwd=Path(__file__).resolve().parents[3], text=True, timeout=20).strip()
+
+        key = self.base.name
+        with ownership.analysis_ownership(key):
+            self.assertEqual(attempt(key), "analysis_busy")
+            self.assertEqual(attempt(key + "-other"), "acquired")
+            self.assertEqual(probe_directory(self.root), "acquired:False")
+        self.assertEqual(attempt(key), "acquired")
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_case_alias_uses_same_actual_directory_identity(self):
         alias = Path(str(self.root).swapcase())

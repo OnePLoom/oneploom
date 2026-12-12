@@ -21,8 +21,45 @@ def _changed():
 
 
 def _pending():
-    return Problem("analysis_pending", "같은 입력에 대한 분석을 이미 요청했거나 전송 직전에 중단됐습니다. "
-                   "사용량과 응답을 확인할 때까지 같은 원문을 다시 보내지 않습니다.", 3)
+    return Problem("analysis_pending", "이전 요청의 응답을 확인하지 못했습니다. 토큰이 이미 사용됐을 수 있습니다. "
+                   "같은 범위에서 --review로 기록을 확인하세요. 이전 작업이 끝났고 재전송을 원할 때만 "
+                   "원래 --requirements 명령에 --retry를 추가하세요.", 3)
+
+
+def _invalid():
+    return Problem("invalid_analysis_record", "보관한 후보를 확인할 수 없습니다. 상태 DB와 백업을 확인하세요. "
+                   "기존 결과를 덮거나 같은 요청을 반복하지 않습니다.", 3)
+
+
+@dataclass(frozen=True)
+class AnalysisRecord:
+    id: int
+    input_ref: str
+    source_ref: str
+    model_id: str
+    name: str
+    effort: str | None
+    attempts: int
+    received: bool
+
+    def __post_init__(self):
+        labels = (self.model_id, self.name) if self.effort is None else (self.model_id, self.name, self.effort)
+        if (any(not isinstance(item, str) or not item.strip() or not item.isprintable() for item in labels)
+                or type(self.attempts) is not int or self.attempts < 1):
+            raise _invalid()
+
+    def summary(self):
+        return {"id": self.id, "model_id": self.model_id, "name": self.name, "effort": self.effort,
+                "attempts": self.attempts, "received": bool(self.received)}
+
+    def digest(self, text):
+        # 같은 DB의 다른 분석에서 가져온 결과나 모델 정보를 현재 후보로 표시하지 않는다.
+        bound = [self.input_ref, self.source_ref, self.model_id, self.name, self.effort, self.attempts, text]
+        return sha256(json.dumps(bound).encode()).hexdigest()
+
+
+_RECORD = ("SELECT analysis_id,input_ref,source_ref,model_id,model_name,effort,attempts,"
+           "candidate IS NOT NULL FROM requirement_analyses ")
 
 
 @dataclass(frozen=True)
@@ -55,7 +92,8 @@ class AnalysisStore:
             saved = read_settings(db, root=root)
             if resolve_connection(root, saved.values) != connection:
                 raise _changed()
-            if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='requirement_analyses'").fetchone():
+            columns = {row[1] for row in db.execute("PRAGMA table_info(requirement_analyses)")}
+            if not {"source_ref", "analysis_id", "attempts", "model_id", "model_name", "effort"} <= columns:
                 raise Problem("analysis_store_missing", "현재 상태 DB에서 복원 기록 구조를 확인하지 못했습니다. "
                               "기존 자료를 보존하고 설치본과 상태 DB를 확인하세요.", 3)
             identifier, = db.execute("SELECT db_id FROM metadata").fetchone()
@@ -113,37 +151,53 @@ class AnalysisStore:
         with self._write() as db:
             self._save_settings(db, chat, settings)
 
-    def previous(self, ref):
+    def records(self, source_ref):
         with self._read() as db:
-            row = db.execute("SELECT candidate, result_sha256 FROM requirement_analyses WHERE input_ref=?", (ref,)).fetchone()
-        if row is None:
-            return None
+            rows = db.execute(_RECORD + "WHERE source_ref=? ORDER BY analysis_id DESC", (source_ref,))
+            return [AnalysisRecord(*row) for row in rows]
+
+    def load(self, entry):
+        with self._read() as db:
+            row = db.execute("SELECT candidate,result_sha256 FROM requirement_analyses "
+                             "WHERE analysis_id=? AND input_ref=? AND source_ref=? AND attempts=?",
+                             (entry.id, entry.input_ref, entry.source_ref, entry.attempts)).fetchone()
+        if not row:
+            raise _changed()
         text, digest = row
         if text is None:
             raise _pending()
         try:
-            if not isinstance(text, str) or sha256(text.encode()).hexdigest() != digest:
+            if not isinstance(text, str) or entry.digest(text) != digest:
                 raise ValueError
             result = parse_json(text)
             if not isinstance(result, dict) or result.keys() != {"items", "usage"}:
                 raise ValueError
             return result
         except (ValueError, RecursionError) as error:
-            raise Problem("invalid_analysis_record", "보관한 후보를 확인할 수 없습니다. 상태 DB와 백업을 확인하세요. "
-                          "기존 결과를 덮거나 같은 요청을 반복하지 않습니다.", 3) from error
+            raise _invalid() from error
 
-    def reserve(self, ref, *, chat=None, settings=None):
+    def reserve(self, ref, source_ref, choice, previous, *, chat=None, settings=None):
         with self._write() as db:
             if chat is not None:
                 self._save_settings(db, chat, settings)
-            cursor = db.execute("INSERT INTO requirement_analyses(input_ref) VALUES (?) ON CONFLICT(input_ref) DO NOTHING", (ref,))
+            labels = (choice["model_id"], choice["name"], choice["effort"])
+            if previous is None:
+                cursor = db.execute("INSERT INTO requirement_analyses(input_ref,source_ref,model_id,model_name,effort) "
+                                    "VALUES(?,?,?,?,?) ON CONFLICT(input_ref) DO NOTHING", (ref, source_ref, *labels))
+            else:
+                cursor = db.execute("UPDATE requirement_analyses SET approved_at=CURRENT_TIMESTAMP, attempts=attempts+1, "
+                                    "model_id=?,model_name=?,effort=? WHERE input_ref=? AND source_ref=? "
+                                    "AND analysis_id=? AND attempts=? AND candidate IS NULL",
+                                    (*labels, ref, source_ref, previous.id, previous.attempts))
             if cursor.rowcount != 1:
                 raise _pending()
+            return AnalysisRecord(*db.execute(_RECORD + "WHERE input_ref=?", (ref,)).fetchone())
 
-    def complete(self, ref, result):
+    def complete(self, entry, result):
         text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
         with self._write() as db:
             cursor = db.execute("UPDATE requirement_analyses SET candidate=?, result_sha256=?, received_at=CURRENT_TIMESTAMP "
-                                "WHERE input_ref=? AND candidate IS NULL", (text, sha256(text.encode()).hexdigest(), ref))
+                                "WHERE input_ref=? AND source_ref=? AND attempts=? AND candidate IS NULL",
+                                (text, entry.digest(text), entry.input_ref, entry.source_ref, entry.attempts))
             if cursor.rowcount != 1:
                 raise _pending()

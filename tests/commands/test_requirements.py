@@ -17,6 +17,18 @@ from tests.test_cli import Terminal
 
 
 class RequirementsArgumentsTests(unittest.TestCase):
+    def test_local_review_and_retry_cannot_be_combined_with_unrelated_actions(self):
+        review = ["reconstruct", "--scope", ".", "--review"]
+        for invalid in (["--retry"], ["--requirements"], ["--chat", "--json"], ["--review"],
+                        ["--model-id", "simple"], ["--summary"], ["--history", "1"], ["--max-documents", "1"],
+                        ["--", "--profile=example"], ["-1"], ["0"], ["abc"], ["list"]):
+            with self.subTest(invalid=invalid), self.assertRaises(Problem):
+                parse_args([*review, *invalid])
+        for invalid in (["--plan", "--retry"], ["--requirements", "--chat", "--json", "--retry",
+                                               "--continue-analysis", "ref"]):
+            with self.assertRaises(Problem):
+                parse_args(["reconstruct", "--scope", ".", *invalid])
+
     def test_chat_approval_cannot_be_used_from_an_unrelated_mode(self):
         flags = ["--requirements", "--scope", ".", "--json", "--continue-analysis", "ref"]
         for invalid in (flags, [*flags, "--chat", "--approve-analysis", "ref"], ["--chat", "--models"],
@@ -156,6 +168,112 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         result = self.query(code=0)
         self.assertTrue(result["reused"])
         self.assertEqual(result["analysis"]["name"], "Updated")
+        self.send.assert_called_once()
+
+    def use_local_review(self):
+        self.args = self.args[:3] + self.args[4:self.args.index("--model-id")] + ["--review"]
+        for action in ("discover_codex", "read_model_catalog"):
+            self.enterContext(patch("oneploom.commands.reconstruct." + action, side_effect=AssertionError(action)))
+        self.policy.side_effect = AssertionError("local review must not inspect a Codex policy")
+
+    def test_local_review_is_independent_of_codex_and_preserves_source_boundaries(self):
+        ref = self.query()["analysis_ref"]
+        original = self.query("--approve-analysis", ref, code=0)
+        self.use_local_review()
+        before = self.files()
+        review = self.query(code=0)
+        self.assertEqual(review["analysis"]["model_id"], "simple")
+        self.assertTrue(review["record"]["received"])
+        for key in ("review", "items", "usage", "analysis_ref"):
+            self.assertEqual(review[key], original[key])
+        self.assertIn("분석 당시", self.query(terminal=Terminal(""), code=0))
+        self.assertEqual(before, self.files())
+        self.assertEqual(self.query("--exclude", str(self.code.parent / "AGENTS.md"))["reason"], "review_not_found")
+        self.code.write_bytes(b"price = 900\n")
+        self.assertEqual(self.query()["reason"], "review_not_found")
+        self.code.write_bytes(b"price = 100\n")
+        self.document.write_bytes(b"# Pay\n200\n# Return\nEXCLUDED_REFUND\n")
+        self.assertEqual(self.query()["reason"], "review_not_found")
+        self.send.assert_called_once()
+
+    def test_mixed_models_require_selecting_a_record_and_detect_changed_metadata(self):
+        ref = self.query()["analysis_ref"]
+        self.query("--approve-analysis", ref, code=0)
+        self.args[-1] = "second"
+        second = self.query("--effort", "small")["analysis_ref"]
+        self.query("--effort", "small", "--approve-analysis", second, code=0)
+        self.use_local_review()
+        records = self.query()
+        self.assertEqual(records["required"], "review_id")
+        self.assertNotIn("items", records)
+        first = next(r for r in records["records"] if r["model_id"] == "simple")
+        selected = self.query(str(first["id"]), code=0)
+        self.assertEqual(selected["analysis_ref"], ref)
+        self.assertEqual(self.query("9999")["reason"], "review_not_found")
+        with self.tx(write=True) as db:
+            db.execute("UPDATE requirement_analyses SET model_name='Changed'")
+        self.assertEqual(self.query(str(first["id"]))["reason"], "invalid_analysis_record")
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_one_explicit_retry_per_approval_after_lost_result(self):
+        self.assertEqual(self.query("--retry")["reason"], "retry_unavailable")
+        self.send.side_effect = Problem("analysis_unconfirmed", "미수신", 3)
+        first = self.query()["analysis_ref"]
+        self.assertEqual(self.query("--approve-analysis", first)["reason"], "analysis_unconfirmed")
+        self.assertEqual(self.query("--retry", "--approve-analysis", first)["reason"], "analysis_changed")
+        retry = self.query("--retry")
+        self.assertEqual(retry["previous_attempts"], 1)
+        self.assertIn("추가 비용", retry["message"])
+        self.assertIn("Enter=취소", self.query("--retry", terminal=Terminal("\n"), code=4))
+        self.send.assert_called_once()
+        self.query("--retry", "--approve-analysis", retry["analysis_ref"])
+        self.assertEqual(self.query("--retry", "--approve-analysis", retry["analysis_ref"])["reason"], "analysis_changed")
+        self.send.side_effect = None
+        current = self.query("--retry")
+        self.assertEqual(current["previous_attempts"], 2)
+        self.query("--retry", "--approve-analysis", current["analysis_ref"], code=0)
+        self.assertEqual(self.query("--retry")["reason"], "retry_unavailable")
+        self.assertTrue(self.query(code=0)["reused"])
+        self.use_local_review()
+        self.assertEqual(self.query(code=0)["record"]["attempts"], 3)
+        self.assertEqual(self.send.call_count, 3)
+
+    def test_chat_retry_requires_consent_and_a_changed_source_cannot_be_retried(self):
+        self.chat_catalog()
+        self.send.side_effect = Problem("analysis_unconfirmed", "미수신", 3)
+        self.query("--approve-analysis", self.query()["analysis_ref"])
+        retry = self.query("--retry")
+        self.assertEqual(retry["required"], "analysis_consent")
+        self.assertIn("이번 재전송", retry["chat_consent"])
+        self.assertEqual(retry["model_scope"], "once")
+        self.assertNotIn("model_help", retry)
+        self.code.write_bytes(b"price = 900\n")
+        self.assertEqual(self.query("--retry", "--approve-analysis", retry["analysis_ref"])["reason"], "retry_unavailable")
+        self.send.assert_called_once()
+
+    def test_retry_of_one_time_choice_keeps_chat_default(self):
+        self.chat_catalog()
+        request, self.args = self.args, self.args[:3]
+        self.query("--set-chat-model", "--model-id", "first", code=0)
+        self.args = request + ["--model-id", "simple"]
+        self.send.side_effect = KeyboardInterrupt
+        self.query("--approve-analysis", self.query()["analysis_ref"], code=4)
+        self.send.side_effect = None
+        retry = self.query("--retry")
+        self.query("--retry", "--approve-analysis", retry["analysis_ref"], code=0)
+        self.args = self.args[:3]
+        settings = self.query("--models", "--chat", code=0)
+        self.assertEqual(settings["analysis"]["model_id"], "first")
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_unconfirmed_is_not_an_empty_or_successful_review(self):
+        self.send.side_effect = KeyboardInterrupt
+        self.query("--approve-analysis", self.query()["analysis_ref"], code=4)
+        self.use_local_review()
+        result = self.query()
+        self.assertEqual(result["required"], "check_previous_attempt")
+        self.assertFalse(result["records"][0]["received"])
+        self.assertNotIn("items", result)
         self.send.assert_called_once()
 
     def test_reuse_after_explicit_consent_is_not_a_second_call_or_wiki_write(self):

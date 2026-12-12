@@ -1,4 +1,4 @@
-"""같은 실제 디렉토리를 대상으로 하는 짧은 반영 구간의 실행을 조정한다."""
+"""작업 폴더별 반영과 복원 입력별 분석을 서로 독립적으로 조정한다."""
 
 from contextlib import contextmanager
 import ctypes
@@ -29,6 +29,39 @@ def _mutex_name(api, directory):
 
 
 @contextmanager
+def _mutex(api, name, busy):
+    # 기본 접근권을 유지하고 자식 상속/초기 소유를 요청하지 않는다.
+    mutex = api.CreateMutexExW(None, name, 0, win32.SYNCHRONIZE | win32.MUTEX_MODIFY_STATE)
+    if not mutex:
+        error = ctypes.get_last_error()
+        if error == win32.ERROR_ACCESS_DENIED:
+            raise Problem("state_owner_access_denied", "실행 소유에 접근하지 못했습니다. 다른 이름이나 권한 변경으로 우회하지 않습니다.", 3)
+        if error == win32.ERROR_INVALID_HANDLE:
+            raise Problem("state_owner_conflict", "실행 소유 이름에 다른 종류의 객체가 있습니다. 임의로 제거하지 않습니다.", 3)
+        raise Problem("state_owner_failed", f"실행 소유를 준비하지 못했습니다. Windows 오류: {error}.")
+    try:
+        result = api.WaitForSingleObject(mutex, 0)
+        if result == win32.WAIT_TIMEOUT:
+            raise busy
+        if result not in (win32.WAIT_OBJECT_0, win32.WAIT_ABANDONED):
+            raise Problem("state_owner_failed", "실행 소유의 획득 여부를 확인하지 못했습니다. 반영하지 않습니다.")
+        try:
+            yield result == win32.WAIT_ABANDONED
+        finally:
+            if not api.ReleaseMutex(mutex):
+                raise Problem("state_owner_release_failed", "실행 소유의 반환을 확인하지 못했습니다. 실제 작업 상태를 확인해 주세요.")
+    finally:
+        if not api.CloseHandle(mutex):
+            raise Problem("state_owner_close_failed", "실행 소유 핸들을 닫지 못했습니다. 실제 작업 상태를 확인해 주세요.")
+
+
+def analysis_ownership(source_ref: str):
+    """같은 분석 원문에 한해 실행을 직렬화한다. 프로젝트 반영과 다른 범위를 막지 않는다."""
+    busy = Problem("analysis_busy", "같은 범위를 분석 중입니다. 실행이 끝난 뒤 같은 범위에서 --review로 확인하세요.", 3)
+    return _mutex(_ownership_api(), "Global\\OnepLoom.Analysis." + source_ref, busy)
+
+
+@contextmanager
 def directory_ownership(path: Path):
     """실제 폴더의 소유를 얻고 이전 소유자의 비정상 종료 관측 여부를 반환한다.
 
@@ -46,29 +79,9 @@ def directory_ownership(path: Path):
         try:
             check_handle(api, directory, path, directory=True)
             name = _mutex_name(api, directory)
-            # 기본 접근권을 유지하고 자식 상속/초기 소유를 요청하지 않는다.
-            mutex = api.CreateMutexExW(None, name, 0, win32.SYNCHRONIZE | win32.MUTEX_MODIFY_STATE)
-            if not mutex:
-                error = ctypes.get_last_error()
-                if error == win32.ERROR_ACCESS_DENIED:
-                    raise Problem("state_owner_access_denied", "작업 폴더의 실행 소유에 접근하지 못했습니다. 다른 이름이나 권한 변경으로 우회하지 않습니다.", 3)
-                if error == win32.ERROR_INVALID_HANDLE:
-                    raise Problem("state_owner_conflict", "실행 소유 이름에 다른 종류의 객체가 있습니다. 임의로 제거하지 않습니다.", 3)
-                raise Problem("state_owner_failed", f"실행 소유를 준비하지 못했습니다. Windows 오류: {error}.")
-            try:
-                result = api.WaitForSingleObject(mutex, 0)
-                if result == win32.WAIT_TIMEOUT:
-                    raise Problem("state_busy", "같은 작업 폴더에서 다른 반영 작업이 진행 중입니다. 기존 작업의 상태를 확인해 주세요.", 3)
-                if result not in (win32.WAIT_OBJECT_0, win32.WAIT_ABANDONED):
-                    raise Problem("state_owner_failed", "실행 소유의 획득 여부를 확인하지 못했습니다. 반영하지 않습니다.")
-                try:
-                    check_handle(api, directory, path, directory=True)
-                    yield result == win32.WAIT_ABANDONED
-                finally:
-                    if not api.ReleaseMutex(mutex):
-                        raise Problem("state_owner_release_failed", "실행 소유의 반환을 확인하지 못했습니다. 실제 작업 상태를 확인해 주세요.")
-            finally:
-                if not api.CloseHandle(mutex):
-                    raise Problem("state_owner_close_failed", "실행 소유 핸들을 닫지 못했습니다. 실제 작업 상태를 확인해 주세요.")
+            busy = Problem("state_busy", "같은 작업 폴더에서 다른 반영 작업이 진행 중입니다. 기존 작업의 상태를 확인해 주세요.", 3)
+            with _mutex(api, name, busy) as abandoned:
+                check_handle(api, directory, path, directory=True)
+                yield abandoned
         finally:
             close_handle(api, directory)
