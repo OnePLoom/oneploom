@@ -4,6 +4,7 @@ import argparse
 
 from ..errors import Problem
 from .._version import __version__
+from ..wiki.history import MAX_HISTORY_LIMIT
 from ..wiki.mapping import Role
 
 
@@ -56,10 +57,12 @@ def parse_args(argv):
     preview.add_argument("--models", action="store_true", help="현재 Codex의 인증 상태와 모델 목록 조회. AI 분석 없음")
     preview.add_argument("--choices", action="store_true", help="등록 기능과 문서, 관련 코드 경로 후보 조회")
     preview.add_argument("--preview", action="store_true", help="분석할 파일 목록과 제외 범위 확인. 파일 변경 없음")
+    preview.add_argument("--inspect", action="store_true", help="지정한 코드 범위와 연결 문서의 본문을 로컬에서 점검. AI 호출과 파일 변경 없음")
+    reconstruct.add_argument("--history", metavar="N", type=int, action="append", help="--inspect에서 현재 코드 경로의 관련 커밋을 최대 N개 점검")
     reconstruct.add_argument("--feature", action="append", metavar="NAME", help="위치표에 등록한 기능 이름. 코드 경로는 --scope로 지정")
     reconstruct.add_argument("--document", action="append", metavar="PATH", help="후보 중 선택할 WIKI 상대 경로. 여러 번 지정 가능")
     reconstruct.add_argument("--max-documents", metavar="N", type=int, action="append", help="전체 목표를 유지하고 이번 착수량만 제한")
-    reconstruct.add_argument("--summary", action="store_true", help="--preview에서 경로와 파일 목록 대신 코드와 WIKI의 상태별 건수만 표시")
+    reconstruct.add_argument("--summary", action="store_true", help="미리보기나 본문 점검에서 경로와 파일 목록 없이 집계만 표시")
     reconstruct.add_argument("--scope", action="append", metavar="PATH", help="분석할 파일/폴더. 생략하면 현재 위치가 범위 후보")
     reconstruct.add_argument("--exclude", action="append", metavar="PATH", help="코드 범위에서 제외할 파일/폴더")
     reconstruct.add_argument("--codex", action="append", metavar="PATH", help="모델 목록을 조회할 공식 Codex 경로")
@@ -117,10 +120,16 @@ def parse_args(argv):
         if args.command == "docs" and args.list and args.scope:
             parser.error("list does not filter")
         if args.command == "reconstruct":
-            if not args.preview and (args.summary or args.document or args.max_documents):
-                parser.error("document selection requires preview")
-            if not (args.preview or args.choices) and (args.scope or args.exclude or args.feature):
-                parser.error("source selection requires preview or choices")
+            if not (args.preview or args.inspect) and (args.summary or args.document or args.max_documents):
+                parser.error("document selection requires preview or inspection")
+            if not (args.preview or args.choices or args.inspect) and (args.scope or args.exclude or args.feature):
+                parser.error("source selection requires preview, inspection or choices")
+            if args.inspect and not args.scope:
+                raise Problem("scope_required", "본문을 확인할 코드 경로를 --scope로 지정하세요. 현재 폴더는 --scope . 입니다.", 2)
+            if args.history is not None:
+                if not args.inspect or len(args.history) != 1 or not 1 <= args.history[0] <= MAX_HISTORY_LIMIT:
+                    raise Problem("invalid_history", "--inspect와 함께 --history에 점검할 양의 커밋 수를 한 번 지정하세요.", 2)
+                args.history = args.history[0]
             if args.max_documents is not None:
                 if len(args.max_documents) != 1 or args.max_documents[0] < 1:
                     parser.error("positive limit required")

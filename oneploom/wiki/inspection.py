@@ -1,0 +1,87 @@
+"""사용자가 선택한 현재 원문과 선택적 코드 이력을 로컬에서만 검사한다."""
+
+from dataclasses import dataclass
+import os
+from pathlib import PureWindowsPath
+
+from ..errors import Problem
+from ..platforms.windows.files import FileObservation, observe_stream, protected_file
+from ..projects.git import GitQuery
+from .history import HistoryCheck, check_history
+from .screening import Finding, MAX_INPUT_BYTES, check_content, suspect_text
+from .sources import SourceEntry, SourceStatus, collect_sources
+
+
+@dataclass(frozen=True)
+class FileCheck:
+    entry: SourceEntry
+    observation: FileObservation | None
+    finding: Finding | None
+
+
+@dataclass(frozen=True)
+class Inspection:
+    files: tuple[FileCheck, ...]
+    history: HistoryCheck | None
+
+
+def _changed():
+    return Problem("source_changed", "점검 도중 자료가 바뀌었습니다. 현재 파일과 Git 상태를 확인한 뒤 같은 범위를 다시 점검하세요.", 3)
+
+
+def _check_file(root, entry):
+    if entry.reason == "git_conflict":
+        return FileCheck(entry, None, Finding.CONFLICT)
+    if entry.status != SourceStatus.AVAILABLE:
+        return FileCheck(entry, None, Finding.UNAVAILABLE)
+    if suspect_text(entry.path):
+        return FileCheck(entry, None, Finding.SENSITIVE)
+    if entry.size > MAX_INPUT_BYTES:
+        return FileCheck(entry, None, Finding.LARGE)
+    path = root / entry.path
+    try:
+        with protected_file(path, read_shared=True) as stream:
+            # 목록을 만든 뒤 큰 파일로 바뀐 경우에도 전체를 메모리에 읽지 않는다.
+            if os.fstat(stream.fileno()).st_size != entry.size:
+                raise _changed()
+            observation, body = observe_stream(stream, path, read_content=True)
+    except (Problem, OSError) as error:
+        if isinstance(error, Problem) and error.reason in ("file_changed", "source_changed"):
+            raise _changed() from error
+        return FileCheck(entry, None, Finding.UNAVAILABLE)
+    finding = check_content(body)
+    return FileCheck(entry, None if finding else observation, finding)
+
+
+def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None):
+    """None은 WIKI 전체, 빈 집합은 WIKI 본문 없음이다. 파일의 검사와 수정 허용은 별개다."""
+    roots = {"code": root, "wiki": wiki}
+    allowed = None if documents is None else {PureWindowsPath(doc.path) for doc in documents}
+    checks = []
+    for entry in inventory.entries:
+        if entry.status == SourceStatus.EXCLUDED and entry.reason != "git_conflict":
+            continue
+        if entry.root == "wiki" and allowed is not None and PureWindowsPath(entry.path) not in allowed:
+            continue
+        checks.append(_check_file(roots[entry.root], entry))
+    history = None
+    if history_limit is not None:
+        paths = {item.entry.path for item in checks if item.entry.root == "code"
+                 and item.entry.tracked and item.observation is not None}
+        history = check_history(GitQuery(root), inventory.head, paths, history_limit)
+
+    # 도중에 이름, HEAD, 선택 범위 등이 바뀌거나 같은 길이로 편집된 파일을 그대로 채택하지 않는다.
+    current = collect_sources(root, wiki, cwd=root, includes=inventory.includes, excludes=inventory.excludes)
+    if current != inventory:
+        raise _changed()
+    for item in checks:
+        if item.observation is not None:
+            try:
+                path = roots[item.entry.root] / item.entry.path
+                with protected_file(path, read_shared=True) as stream:
+                    observed, _ = observe_stream(stream, path)
+            except (Problem, OSError) as error:
+                raise _changed() from error
+            if observed != item.observation:
+                raise _changed()
+    return Inspection(tuple(checks), history)

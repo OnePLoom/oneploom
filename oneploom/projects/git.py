@@ -67,6 +67,8 @@ def _git_environment(directory):
         for name in ("GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
             env.pop(name, None)
         env["GIT_OPTIONAL_LOCKS"] = "0"
+        # 자료 목록 조회 중에도 누락된 객체를 원격에서 자동으로 받아오지 않는다.
+        env["GIT_NO_LAZY_FETCH"] = "1"
         return git, env
     except (OSError, UnicodeError, subprocess.CalledProcessError) as error:
         raise Problem("project_lookup_failed", "Git의 저장소 조회 환경을 확인하지 못했습니다.", 3) from error
