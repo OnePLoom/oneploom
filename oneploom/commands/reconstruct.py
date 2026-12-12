@@ -14,6 +14,7 @@ from ..wiki.inspection import inspect_inputs
 from ..wiki.screening import Finding, suspect_text
 from ..wiki.selection import document_choices, select_documents
 from ..wiki.sources import SourceStatus, collect_sources
+from . import reconstruction_plan
 
 
 _NOTICE = ("AI 복원은 토큰을 사용하며 한도에 도달하면 중단될 수 있습니다. "
@@ -51,12 +52,25 @@ def _choices(choices):
             "notice": _NOTICE, **asdict(choices)}, 3 if unknown else 0
 
 
+def _display_path(value):
+    return "(경로 생략)" if suspect_text(value) else value
+
+
+def _document_summary(doc):
+    references = [{"role": ref.role, "scope": "(생략)" if suspect_text(ref.scope) else ref.scope,
+                   "section": "(생략)" if suspect_text(ref.section) else ref.section}
+                  for ref in doc.references]
+    return {"path": _display_path(doc.path), "references": references}
+
+
 def _targets(args, choices, selected):
     targets = {"goal": "selected" if selected else "all_core", "max_documents": args.max_documents,
                "selected_count": len(selected), "feature_count": len(set(args.feature or ())),
                "unavailable": choices.unavailable if choices else None}
     if not args.summary and not args.inspect:
-        targets.update(features=sorted(set(args.feature or ())), documents=[asdict(doc) for doc in selected])
+        features = sorted(set(args.feature or ()))
+        targets.update(features=["(생략)" if suspect_text(name) else name for name in features],
+                       documents=[_document_summary(doc) for doc in selected])
     return targets
 
 
@@ -71,7 +85,7 @@ _GUIDANCE = {
 }
 
 
-def _inspection(args, inventory, checks, unavailable):
+def _inspection(args, inventory, checks, unavailable, analysis):
     findings = Counter(item.finding for item in checks.files if item.finding)
     history = checks.history
     result = {"operation": "wiki.reconstruct", "stage": "inspect", "notice": _NOTICE,
@@ -96,6 +110,17 @@ def _inspection(args, inventory, checks, unavailable):
         result["guidance"].append("위치표에서 확인할 수 없는 문서가 있습니다. 연결과 제외 범위를 확인하세요.")
     if history and (history.more or history.shallow):
         result["guidance"].append("조회 한도나 얕은 복제로 확인하지 못한 이력이 있습니다. 필요한 범위를 확인하세요.")
+    if analysis is not None:
+        result.update(stage="plan", analysis=analysis, tokens="unknown",
+                      bytes=sum(item.entry.size for item in checks.files if item.observation is not None),
+                      conditions="현재 Codex 설정과 권한을 유지합니다. 분석은 별도 동의가 필요합니다. "
+                                 "요구사항 후보를 먼저 검토하고 후속 문서는 단계별로 확인합니다. "
+                                 "문서 목표와 착수 한도는 AI 호출 수나 토큰 예산이 아닙니다.")
+        if not args.summary:
+            result.update(scope=[_display_path(value) for value in inventory.includes],
+                          exclude=[_display_path(value) for value in inventory.excludes])
+        if not result["checked"]["code"]:
+            result["guidance"].append("확인한 코드 자료가 없습니다. --scope와 제외 조건을 확인하세요. 없는 근거를 생성하지 않습니다.")
     pending = bool(result["guidance"])
     result["status"] = "needs_input" if pending else "checked"
     result["message"] = ("보류한 자료가 있습니다. " if pending else "") + "로컬 점검만 수행했습니다. AI 분석과 저장은 시작하지 않았습니다."
@@ -103,20 +128,36 @@ def _inspection(args, inventory, checks, unavailable):
 
 
 def run(root, args):
-    if not (args.models or args.preview or args.choices or args.inspect):
+    if not (args.models or args.preview or args.choices or args.inspect or args.plan):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
                 "message": "WIKI 복원 준비 · 조회만 하며 AI 분석이나 저장을 시작하지 않습니다.",
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
-                             "--choices", "--choices --feature payment", "--inspect --scope src", "--models"],
+                             "--choices", "--choices --feature payment", "--inspect --scope src", "--models",
+                             "--plan --scope src --max-documents 1"],
                 "notice": _NOTICE}, 0
     connection = load_connection(root)
-    if args.models:
-        installation = discover_codex(explicit_path=args.codex, saved_path=connection.codex_path)
+    analysis = None
+    if args.models or args.plan:
         options = parse_options(args.forwarded, root=root, wiki_root=connection.wiki_root, cwd=Path.cwd())
-        catalog = read_model_catalog(installation, root, options)
-        return {"operation": "wiki.reconstruct", "stage": "models", "status": "ready",
-                "message": "현재 Codex 모델 목록을 조회했습니다. AI 분석은 시작하지 않았습니다.",
-                "catalog": asdict(catalog), "quality": "not_verified"}, 0
+        if args.plan:
+            reconstruction_plan.check_lookup_options(args.forwarded, options)
+        installation = discover_codex(explicit_path=args.codex, saved_path=connection.codex_path)
+        try:
+            catalog = read_model_catalog(installation, root, options)
+        except Problem as error:
+            if error.reason == "codex_query_failed":
+                return reconstruction_plan.lookup_failed()
+            raise
+        if args.models:
+            return {"operation": "wiki.reconstruct", "stage": "models", "status": "ready",
+                    "message": "현재 Codex 모델 목록을 조회했습니다. AI 분석은 시작하지 않았습니다.",
+                    "catalog": asdict(catalog), "quality": "not_verified"}, 0
+        analysis, needed = reconstruction_plan.choose_analysis(catalog, args)
+        if needed:
+            return {"operation": "wiki.reconstruct", "stage": "plan", "status": "needs_input",
+                    "notice": _NOTICE, **needed}, 3
+        if load_connection(root) != connection:
+            raise Problem("connection_changed", "모델 선택 중 WIKI 또는 Codex 연결이 바뀌었습니다. 현재 연결을 확인하고 다시 선택하세요.", 3)
     if args.preview and args.feature and not args.scope:
         raise Problem("feature_scope_required", "기능 이름만으로 코드 범위를 넓히지 않습니다. "
                       "--choices --feature 이름으로 후보를 확인하고 --scope에 경로를 지정하세요.", 3)
@@ -130,17 +171,17 @@ def run(root, args):
         if args.choices:
             return _choices(choices)
         selected = select_documents(choices, args.document or ()) if choices else ()
-        if args.inspect:
+        if args.inspect or args.plan:
             documents = (selected or choices.documents) if choices else None
             checks = inspect_inputs(root, wiki, inventory, documents=documents, history_limit=args.history)
             if choices and document_choices(wiki, inventory, args.feature or ()) != choices:
                 raise Problem("source_changed", "점검 도중 문서 선택지가 바뀌었습니다. --choices로 다시 확인하세요.", 3)
-            result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0)
+            result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0, analysis)
         else:
             result, code = _preview(inventory, summary=args.summary), 0
-    if args.feature or args.document or args.max_documents:
+    if args.plan or args.feature or args.document or args.max_documents:
         result["targets"] = _targets(args, choices, selected)
-    if not args.summary and not args.inspect:
+    if not args.summary and not (args.inspect or args.plan):
         result.update(project_root=str(root), wiki_root=str(connection.wiki_root))
     return result, code
 
@@ -167,14 +208,14 @@ def print_result(result):
         print(result["notice"])
         return
     if result["stage"] == "models":
-        catalog = result["catalog"]
-        print(f"인증 방식: {catalog['authentication'] or '현재 공급자의 설정'}")
-        for index, model in enumerate(catalog["models"], 1):
-            efforts = ", ".join(model["efforts"]) or "추론 강도 선택 없음"
-            print(f"  {index}. {model['name']} ({model['id']}) — {efforts}")
-        print("목록 조회는 해당 모델의 WIKI 복원 품질 검증을 뜻하지 않습니다.")
+        if "catalog" in result:
+            reconstruction_plan.print_catalog(result["catalog"])
         return
-    if result["stage"] == "inspect":
+    if result["stage"] == "plan":
+        reconstruction_plan.print_plan(result)
+        if "required" in result:
+            return
+    if result["stage"] in ("inspect", "plan"):
         print(f"본문 점검 통과: 코드 {result['checked']['code']}개, WIKI {result['checked']['wiki']}개. 목록 제외 {result['excluded']}건")
         for item in result.get("files", ()):
             if item["finding"]:
@@ -207,6 +248,8 @@ def print_result(result):
         _print_documents(targets.get("documents", []))
         if targets["max_documents"]:
             print(f"이번 착수 한도: {targets['max_documents']}개 문서 (AI 호출 수나 토큰 상한과 다름)")
+        elif result["stage"] == "plan":
+            print("이번 착수 한도: 별도 문서 수 제한 없음")
         if targets["unavailable"]:
             print(f"확인하지 못한 문서: {targets['unavailable']}개")
     print(result["notice"])

@@ -88,11 +88,16 @@ def read_model_catalog(installation, root, options):
         return ModelCatalog(authentication, required, tuple(models.values()))
 
 
-def select_model(catalog, identifier, effort):
-    """화면 또는 저장된 선택을 현재 목록에 대조한다. 사라진 선택을 자동 교체하지 않는다."""
+def model_by_id(catalog, identifier):
     model = next((item for item in catalog.models if item.id == identifier), None)
     if model is None:
-        raise Problem("codex_model_selection_required", "선택한 모델이 현재 목록에 없습니다. 현재 목록에서 모델을 다시 선택해 주세요.", 3)
+        raise Problem("codex_model_selection_required", "선택한 모델이 현재 목록에 없습니다. --models에서 모델을 다시 선택해 주세요.", 3)
+    return model
+
+
+def select_model(catalog, identifier, effort):
+    """화면 또는 저장된 선택을 현재 목록에 대조한다. 사라진 선택을 자동 교체하지 않는다."""
+    model = model_by_id(catalog, identifier)
     if effort not in model.efforts and not (effort is None and not model.efforts):
-        raise Problem("codex_effort_selection_required", "선택한 추론 강도를 현재 모델에서 확인하지 못했습니다. 목록에서 다시 선택해 주세요.", 3)
+        raise Problem("codex_effort_selection_required", "선택한 추론 강도를 현재 모델에서 확인하지 못했습니다. --models 목록에서 다시 선택해 주세요.", 3)
     return model
