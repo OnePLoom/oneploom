@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from ..errors import Problem
+from ..platforms.windows.files import protected_root
 from ..projects.config import parse_json
 from ..projects.connection import resolve_connection
 from ..projects.exclusion import protected_state_exclusion
@@ -89,7 +90,7 @@ class AnalysisStore:
         path = find_state_database(root)
         if path is None:
             raise _changed()
-        with inspect_database(path) as db:
+        with protected_root(root), inspect_database(path) as db:
             saved = read_settings(db, root=root)
             if resolve_connection(root, saved.values) != connection:
                 raise _changed()
@@ -104,7 +105,7 @@ class AnalysisStore:
 
     @contextmanager
     def _write(self):
-        with protected_state_exclusion(self.root):
+        with protected_root(self.root), protected_state_exclusion(self.root):
             path = find_state_database(self.root)
             if path is None:
                 raise _changed()
@@ -119,7 +120,7 @@ class AnalysisStore:
         path = find_state_database(self.root)
         if path is None:
             raise _changed()
-        with inspect_database(path) as db:
+        with protected_root(self.root), inspect_database(path) as db:
             saved = read_settings(db, root=self.root, project_id=self.project_id)
             if (saved.revision != self.revision or
                     db.execute("SELECT db_id FROM metadata").fetchone()[0] != self.db_id):

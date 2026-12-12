@@ -11,6 +11,7 @@ from oneploom.codex.analysis import Policy
 from oneploom.codex.model_context import ModelContext
 from oneploom.commands.arguments import parse_args
 from oneploom.errors import Problem
+from oneploom.platforms.windows import files
 from oneploom.wiki.analysis_store import AnalysisStore
 from tests.commands.test_reconstruction_plan import CATALOG
 from tests.projects.fixtures import ConnectionFixture
@@ -234,6 +235,30 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
         self.use_local_review()
         return first
+
+    def test_local_review_needs_no_handles_above_project_or_wiki(self):
+        first = self.reviewed_fixture()
+        original_open = files.open_existing
+        opened = set()
+
+        def restricted_open(api, path, **options):
+            if path in self.root.parents or path in self.wiki.parents:
+                raise Problem("file_access_denied", "작업 폴더의 상위 경로입니다.")
+            opened.add(path)
+            return original_open(api, path, **options)
+
+        text = "15,000원부터 무료 배송"
+        request = {"review_ref": first["review_ref"], "changes": [
+            {"action": "correct", "item": 1, "text": text}, {"action": "defer", "item": 3}]}
+        with patch.object(files, "open_existing", side_effect=restricted_open):
+            self.assertEqual(self.query(code=0)["review_ref"], first["review_ref"])
+            saved = self.query("--input", "-", body=json.dumps(request, ensure_ascii=False), code=0)
+            answers = self.query(code=0)["feedback"]["answers"]
+        self.assertEqual(saved["feedback"]["answers"], answers)
+        self.assertEqual(answers[0]["text"], text)
+        self.assertEqual(answers[1]["decision"], "deferred")
+        self.assertTrue({self.root, self.wiki, self.path.parent, self.path, self.root / ".gitignore"} <= opened)
+        self.send.assert_called_once()
 
     def test_record_answers_without_modifying_analysis_or_wiki(self):
         first = self.reviewed_fixture()
