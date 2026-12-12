@@ -105,8 +105,8 @@ def main(argv=None):
         result = {"operation": operation, "stage": "catalog" if operation == "projects.list" else stage,
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],
                   "reason": error.reason, "message": str(error)}
-        # 대화용 요약은 조회에 실패해도 로컬 경로를 덧붙이지 않는다.
-        if root is not None and not (operation == "reconstruct" and (args.summary or args.choices or args.inspect)):
+        # 복원에서는 상세 파일 미리보기에만 프로젝트 경로를 표시한다.
+        if root is not None and (operation != "reconstruct" or (args.preview and not args.summary)):
             result["project_root"] = str(root)
         if connection is not None:
             result["wiki_root"] = str(connection.wiki_root)

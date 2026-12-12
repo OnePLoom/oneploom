@@ -126,7 +126,7 @@ oneploom reconstruct --preview --scope src/payment --feature payment --document 
 
 경로 후보는 이름이 일치하는 위치다. 실제 분석할 코드 범위는 `--scope`로 지정한다. `--document`를 생략하면 요구사항 검토 뒤 범위에 필요한 핵심 문서 전체가 목표다. `--max-documents`는 이번에 시작할 문서 수만 제한한다. 위치표가 없는 프로젝트도 코드 경로만으로 규모를 확인할 수 있다.
 
-새 하네스를 적용한 프로젝트의 Codex에서는 `/skills`에서 `oneploom-reconstruct`를 선택하거나 `$oneploom-reconstruct src 폴더에서 private 폴더는 빼고 규모만 보여 줘`처럼 요청한다. 이 개발본은 조회와 로컬 점검까지 지원한다. 명령 자체는 추가 AI 분석을 호출하지 않는다. 대화 자체는 Codex 사용량에 포함될 수 있다.
+새 하네스를 적용한 프로젝트의 Codex에서는 `/skills`에서 `oneploom-reconstruct`를 선택하거나 `$oneploom-reconstruct src 폴더에서 private 폴더는 빼고 규모만 보여 줘`처럼 요청한다. 이 개발본은 복원 계획 확인까지 지원한다. 명령 자체는 추가 AI 분석을 호출하지 않는다. 대화 자체는 Codex 사용량에 포함될 수 있다.
 
 ### 본문과 이력 점검
 
@@ -138,6 +138,16 @@ oneploom reconstruct --inspect --scope src/payment --exclude src/payment/private
 ```
 
 `--history`를 생략하면 과거 본문을 읽지 않는다. 본문, 커밋 메시지와 의심값은 출력하지 않는다. 의심 자료, 읽기 실패나 남은 이력이 있으면 안내와 종료 코드 3을 확인한다. 점검은 비밀값이 없다는 보장이나 AI 전송 승인을 뜻하지 않는다. 이 명령으로 WIKI를 변경하지 않는다.
+
+### 모델과 작업량 확인
+
+```powershell
+oneploom reconstruct --plan --scope src/payment --exclude src/payment/private --max-documents 1
+```
+
+현재 Codex가 제공하는 목록에서 모델과 해당 모델의 추론 강도를 번호로 선택한다. 선택을 취소하려면 `n`을 입력한다. 위 예시는 결제 범위를 로컬에서 점검하고, 요구사항 검토 후 필요한 핵심 문서 중 이번에 한 문서까지 시작하는 조건을 보여 준다. 분석 요청, 계획 저장과 문서 변경은 하지 않는다.
+
+채팅 등 비대화형 환경에서는 `--json`을 사용한다. 종료 코드 3과 `required`가 나오면 같은 범위에 목록에서 고른 `--model-id`와 지원하는 경우 `--effort`를 지정한다. `required`가 `model_catalog`이면 일반 터미널에서 기존 설정으로 `oneploom reconstruct --models`를 확인한 뒤 같은 계획 명령을 실행한다. 파일만 점검하려면 모델 선택 없이 `--inspect`를 사용한다.
 
 ## 개발 문서
 

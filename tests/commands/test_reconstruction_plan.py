@@ -1,0 +1,188 @@
+"""준비 화면에서 선택한 값, 보류할 자료와 읽기·실행 경계를 대조한다."""
+
+import contextlib
+import io
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from oneploom.cli import main
+from oneploom.codex.models import ModelCatalog, ModelOption
+from oneploom.commands.arguments import parse_args
+from oneploom.errors import Problem
+from oneploom.projects.connection import Connection
+from oneploom.wiki.inspection import inspect_inputs
+from tests.projects.fixtures import ConnectionFixture
+from tests.test_cli import Terminal
+
+
+CATALOG = ModelCatalog("chatgpt", True, (
+    ModelOption("first", "first-engine", "First", ("suggested",), "suggested", True),
+    ModelOption("second", "second-engine", "Second", ("small", "large"), "small", False),
+    ModelOption("simple", "simple-engine", "Simple", (), None, False),
+))
+
+
+class PlanParsingTests(unittest.TestCase):
+    def test_no_selection_overrides_or_implicit_read(self):
+        for flags in (["--plan"], ["--model-id", "first"], ["--models", "--effort", "x"],
+                      ["--preview", "--scope", ".", "--model-id", "first"],
+                      ["--plan", "--scope", ".", "--inspect"],
+                      ["--plan", "--scope", ".", "--model-id", ""],
+                      ["--plan", "--scope", ".", "--effort", "small"],
+                      ["--plan", "--scope", ".", "--model-id", "a", "--model-id", "b"],
+                      ["--plan", "--scope", ".", "--model-id", "b", "--effort", "x", "--effort", "y"]):
+            with self.subTest(flags=flags), self.assertRaises(Problem):
+                parse_args(["reconstruct", *flags])
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 설치와 프로젝트 연결")
+class PlanTests(ConnectionFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
+        (self.root / ".gitignore").write_text("/.oneploom/\n")
+        self.src = self.root / "결제 예제"
+        self.src.mkdir()
+        (self.src / "amount.py").write_bytes(b"price = 100\n")
+        self.omit = self.src / "unused.py"
+        self.omit.write_bytes(b"token = SYNTHETIC_VALUE")
+        (self.wiki / "amount.md").write_bytes(b"amount\n")
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", path="amount.md", scope="payment", role="contract"),
+        ]})
+        self.args = ["reconstruct", "--project", str(self.root), "--plan", "--scope", str(self.src),
+                     "--exclude", str(self.omit), "--feature", "payment"]
+        self.options = ["--model-id", "second", "--effort", "large"]
+        self.lookup = self.enterContext(patch("oneploom.commands.reconstruct.read_model_catalog", return_value=CATALOG))
+        self.discover = self.enterContext(patch("oneploom.commands.reconstruct.discover_codex"))
+        self.inspect = self.enterContext(patch("oneploom.commands.reconstruct.inspect_inputs",
+                                               wraps=inspect_inputs))
+
+    def query(self, *flags, code=0, stream=None, terminal=False):
+        before = self.files()
+        output = Terminal() if terminal else io.StringIO()
+        with patch("sys.stdin", stream if stream is not None else io.StringIO()), contextlib.redirect_stdout(output):
+            status = main([*self.args, *flags])
+        text = output.getvalue()
+        self.assertEqual(status, code, text)
+        self.assertEqual(self.files(), before)
+        self.assertNotIn("SYNTHETIC_VALUE", text)
+        self.assertNotIn(str(self.base), text)
+        return json.loads(text) if "--json" in flags else text
+
+    def test_model_and_effort_are_selected_from_the_same_list(self):
+        result = self.query("--max-documents", "1", stream=Terminal("\n5\n2\n0\n2\n"), terminal=True)
+        self.assertIn("기본값 없음", result)
+        self.assertEqual(result.count("목록의 번호가 필요합니다."), 3)
+        self.assertIn("Second (second) · 추론 강도: large", result)
+        self.assertIn("결제 예제", result)
+        self.assertIn("unused.py", result)
+        self.assertIn("범위 내 핵심 문서 전체", result)
+        self.assertIn("이번 착수 한도: 1개", result)
+        self.assertIn("토큰", result)
+        self.assertIn("요구사항", result)
+        self.lookup.assert_called_once()
+        self.inspect.assert_called_once()
+
+    def test_machine_missing_input_is_not_interactive_or_authorized(self):
+        tty = Terminal("1\n1\n")
+        result = self.query("--json", "--summary", code=3, terminal=True, stream=tty)
+        self.assertEqual(tty.tell(), 0)
+        self.assertEqual((result["required"], result["status"]), ("model_id", "needs_input"))
+        self.assertEqual([m["id"] for m in result["catalog"]["models"]], ["first", "second", "simple"])
+        effort = self.query("--json", "--model-id", "second", code=3)
+        self.assertEqual((effort["required"], effort["efforts"]), ("effort", ["small", "large"]))
+        self.assertNotIn("catalog", effort)
+        pipe = io.StringIO("1\n1\n")
+        self.assertIn("--model-id", self.query(code=3, stream=pipe))
+        self.assertEqual(pipe.tell(), 0)
+        self.inspect.assert_not_called()
+
+    def test_decline_interrupt_and_eof_never_start_inspection(self):
+        for answer, code in (("N\n", 4), ("2\nq\n", 4), ("", 3), ("2\n", 3)):
+            self.query(stream=Terminal(answer), terminal=True, code=code)
+        with patch.object(Terminal, "readline", side_effect=KeyboardInterrupt):
+            self.query(stream=Terminal(), terminal=True, code=4)
+        self.inspect.assert_not_called()
+
+    def test_noninteractive_matching_scope_effort_and_limit_without_paths(self):
+        result = self.query("--json", "--summary", *self.options, "--document", "amount.md",
+                            "--max-documents", "1", "--", "--profile=chosen")
+        self.assertEqual(self.lookup.call_args.args[2].profile, "chosen")
+        self.assertEqual((result["stage"], result["status"]), ("plan", "checked"))
+        self.assertEqual(result["checked"], {"code": 1, "wiki": 1})
+        self.assertEqual(result["bytes"], len(b"price = 100\namount\n"))
+        self.assertEqual((result["analysis"]["model_id"], result["analysis"]["model"],
+                          result["analysis"]["effort"]), ("second", "second-engine", "large"))
+        self.assertEqual(result["analysis"]["quality"], "not_verified")
+        self.assertEqual(result["tokens"], "unknown")
+        self.assertEqual(result["targets"]["selected_count"], 1)
+        self.assertEqual(result["targets"]["max_documents"], 1)
+        for private in ("amount.md", "결제 예제", "unused.py", "chosen", "payment"):
+            self.assertNotIn(private, json.dumps(result, ensure_ascii=False))
+        self.assertIn("별도 동의", result["conditions"])
+
+    def test_no_effort_choice_for_model_without_levels_and_explicit_history(self):
+        result = self.query("--json", "--model-id", "simple", "--history", "1")
+        self.assertIsNone(result["analysis"]["effort"])
+        self.assertEqual(result["history"]["limit"], 1)
+        self.assertEqual(result["history"]["commits"], 0)
+        self.assertEqual(result["targets"]["goal"], "all_core")
+        self.assertIsNone(result["targets"]["max_documents"])
+
+    def test_unknown_values_cannot_fall_back_to_first_or_recommended(self):
+        for options, reason in ((["--model-id", "gone"], "codex_model_selection_required"),
+                                (["--model-id", "second", "--effort", "gone"], "codex_effort_selection_required"),
+                                (["--model-id", "simple", "--effort", "small"], "codex_effort_selection_required")):
+            result = self.query("--json", *options, code=3)
+            self.assertEqual(result["reason"], reason)
+            self.assertNotIn("project_root", result)
+        self.inspect.assert_not_called()
+
+    def test_unconsumed_runtime_options_are_not_silently_ignored(self):
+        for forwarded in (["--profile=a", "--profile=b"], ["--model=x"], ["--sandbox=read-only"], ["--profile="]):
+            result = self.query("--json", *self.options, "--", *forwarded, code=2)
+            self.assertEqual(result["reason"], "invalid_plan_options")
+        self.discover.assert_not_called()
+
+    def test_failed_query_keeps_auth_and_sources_separate_and_gives_next_action(self):
+        self.lookup.side_effect = Problem("codex_query_failed", "SYNTHETIC_VALUE", 3)
+        result = self.query("--json", *self.options, code=3)
+        self.assertEqual(result["required"], "model_catalog")
+        self.assertEqual(result["reason"], "codex_query_failed")
+        self.assertEqual(result["status"], "needs_input")
+        self.assertIn("--models", result["message"])
+        self.assertIn("--inspect", result["message"])
+        self.assertNotIn("analysis", result)
+        self.lookup.assert_called_once()
+        self.inspect.assert_not_called()
+        self.lookup.side_effect = Problem("codex_login_required", "로그인이 필요합니다.", 3)
+        result = self.query("--json", code=3)
+        self.assertEqual(result["reason"], "codex_login_required")
+        self.assertNotIn("catalog", result)
+
+    def test_suspect_names_are_not_echoed_in_the_plan(self):
+        path = self.root / "token=SYNTHETIC_VALUE.py"
+        path.write_bytes(b"print(1)")
+        result = self.query("--json", *self.options, "--scope", str(path), code=3)
+        self.assertIn("sensitive_content", result["findings"])
+        self.assertIn("(경로 생략)", result["scope"])
+
+    def test_changed_connection_does_not_use_a_different_wiki(self):
+        with patch("oneploom.commands.reconstruct.load_connection",
+                   side_effect=[Connection(self.wiki, None), Connection(self.old, None)]):
+            result = self.query("--json", *self.options, code=3)
+        self.assertEqual(result["reason"], "connection_changed")
+        self.inspect.assert_not_called()
+
+    def test_sensitive_content_or_no_eligible_code_never_looks_ready(self):
+        (self.src / "amount.py").write_bytes(b"token = SYNTHETIC_VALUE")
+        result = self.query("--json", *self.options, code=3)
+        self.assertIn("sensitive_content", result["findings"])
+        self.assertEqual(result["status"], "needs_input")
+        result = self.query("--json", *self.options, "--exclude", str(self.src), code=3)
+        self.assertEqual(result["checked"]["code"], 0)
+        self.assertTrue(result["guidance"])
