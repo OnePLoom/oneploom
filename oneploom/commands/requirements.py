@@ -87,6 +87,7 @@ def display_consent(result):
 
 
 _SOURCE_LABELS = {SourceRole.VERIFICATION: "검사 근거", SourceRole.CONTEXT: "참고 자료",
+                  SourceRole.VERIFICATION_GAP: "검증 미확인",
                   SourceRole.UNRESOLVED: "미해결 조건"}
 
 
@@ -136,7 +137,7 @@ def _result(saved, materials, choice, ref, *, reused):
     candidate = {"items": saved["items"], "source_checks": saved["source_checks"]}
     items, checks = review(candidate, materials.sources, stored=True)
     summary = materials.review_summary(candidate, checks)
-    opinions = saved["feedback"].summary()
+    opinions = saved["feedback"].summary(items)
     return {"operation": "wiki.reconstruct", "stage": "requirements", "status": _review_status(summary, opinions),
             "analysis": choice, "review": summary,
             "analysis_ref": ref, "items": items, "usage": saved["usage"], "reused": reused,
@@ -227,7 +228,7 @@ def reopen(connection, args, plan, inputs, store):
         inputs.check_current(store.root, connection, args.feature)
         if current != after:
             raise review_changed()
-        opinions = current.summary()
+        opinions = current.summary(result["items"])
         result.update(feedback=opinions, review_ref=current.reference, status=_review_status(result["review"], opinions),
                       message=("검토 의견을 로컬에 저장했습니다. 원래 후보와 WIKI는 그대로입니다."
                                if after != before else "검토 의견에 변경이 없습니다."))

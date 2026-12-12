@@ -307,7 +307,7 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(response["feedback"]["counts"]["pending"], 1)
         self.assertEqual(answers[0]["text"], request["changes"][0]["text"])
         self.assertEqual(response["feedback"]["draft"], {
-            "from_candidate": [2], "from_user": [1, 5], "pending": [4], "deferred": [3]})
+            "from_candidate": [2], "from_user": [1, 5], "compare": [], "pending": [4], "deferred": [3]})
         self.assertEqual(response["targets"]["goal"], "all_core")
         self.assertEqual(response["targets"]["features"], ["payment"])
         self.assertEqual(len(response["items"]), 4)
@@ -345,7 +345,7 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         screen = self.query("--edit", terminal=Terminal("보류 1 5\n저장\n"), code=0)
         saved = self.query(code=0)
         self.assertEqual(saved["feedback"]["draft"], {
-            "from_candidate": [2], "from_user": [], "pending": [], "deferred": [1, 3, 4, 5]})
+            "from_candidate": [2], "from_user": [], "compare": [], "pending": [], "deferred": [1, 3, 4, 5]})
         self.assertEqual(saved["status"], "deferred")
         self.assertEqual(saved["items"], initial["items"])
         final = screen.rsplit("채택한 기대 동작", 1)[-1]
@@ -446,6 +446,59 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(final["review"], first["review"])
         self.assertEqual(final["status"], "needs_review")
         self.assertEqual(self.query(code=0)["feedback"]["counts"]["confirmed"], 1)
+        self.send.assert_called_once()
+
+    def test_corrected_threshold_keeps_conflicting_observations_for_comparison(self):
+        self.code.write_bytes(b"def fee(total):\n    if total < 0: raise ValueError\n    return 0 if total >= 25000 else 2500\n")
+        self.document.write_bytes(b"# Pay\nFree over 15000; regular fee 2500\n# Return\nEXCLUDED_REFUND\n")
+        wiki = {"source": 2, "line": 2, "quote": "15000"}
+        code = {"source": 1, "line": 3, "quote": "25000"}
+        self.candidate["items"] = [
+            {"basis": "documented", "statement": "문서는 15,000원 기준입니다.", "evidence": [wiki]},
+            {"basis": "observed", "statement": "코드는 25,000원 기준입니다.", "evidence": [code]},
+            {"basis": "observed", "statement": "음수는 거절합니다.",
+             "evidence": [{"source": 1, "line": 2, "quote": "ValueError"}]},
+            {"basis": "conflict", "statement": "무료 배송 기준이 다릅니다.", "evidence": [wiki, code]},
+            {"basis": "documented", "statement": "기본 배송비는 2,500원입니다.",
+             "evidence": [dict(wiki, quote="2500")]}]
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        self.use_local_review()
+        changes = [{"action": "correct", "item": 4, "text": "15,000원부터 무료 배송"}]
+        body = json.dumps({"review_ref": first["review_ref"], "changes": changes, "confirm_remaining": True})
+        result = self.query("--input", "-", body=body, code=0)
+        self.assertEqual(result["status"], "reviewed")
+        draft = result["feedback"]["draft"]
+        self.assertEqual(draft["from_user"], [4])
+        self.assertEqual(draft["from_candidate"], [3])
+        self.assertEqual(draft["compare"], [{"item": i, "conflicts": [4]} for i in (1, 2, 5)])
+        self.assertEqual(result["feedback"]["counts"]["confirmed"], 4)
+        self.assertEqual(result["items"], first["items"])
+        self.assertEqual(self.query(code=0)["feedback"]["draft"], draft)
+        screen = self.query(terminal=Terminal(""), code=0)
+        accepted, compared = screen.split("충돌과 근거가 겹치는 확인 항목")
+        self.assertNotIn("25,000원", accepted)
+        self.assertIn("15,000원부터 무료 배송", accepted)
+        self.assertIn("25,000원", compared)
+        self.assertIn("2,500원", compared)
+        self.assertIn("음수는 거절", accepted)
+        self.send.assert_called_once()
+
+    def test_missing_boundary_test_is_not_a_missing_policy(self):
+        self.candidate["items"].append({"basis": "documented", "statement": "기본가는 100원입니다.",
+                                        "evidence": [{"source": 2, "line": 2, "quote": "100"}]})
+        self.candidate["source_checks"] = [
+            {"role": "verification_gap", "related": [1, 2], "reason": "0원 경계 검사는 확인하지 못했습니다.",
+             "evidence": self.candidate["items"][0]["evidence"][0]}]
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        self.assertEqual(first["review"]["unresolved_items"], [])
+        self.use_local_review()
+        body = json.dumps({"review_ref": first["review_ref"], "confirm_remaining": True})
+        current = self.query("--input", "-", body=body, code=0)
+        self.assertEqual(current["status"], "reviewed")
+        self.assertEqual(current["review"]["source_checks"][0]["role"], "verification_gap")
+        display = self.query(terminal=Terminal(""), code=0)
+        self.assertIn("검증 미확인", display)
+        self.assertIn("0원 경계 검사", display)
         self.send.assert_called_once()
 
     def test_feedback_rejects_bad_inputs_and_preserves_original(self):
