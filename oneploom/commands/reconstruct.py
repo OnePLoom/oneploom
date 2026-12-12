@@ -277,6 +277,8 @@ def _print_targets(result):
 
 
 def print_result(result):
+    if result["stage"] == "analysis_rejected":
+        return  # CLI가 이미 사유와 사용량, 재개 방법을 출력했다.
     if result["stage"] == "reviews":
         for entry in result["records"]:
             effort = entry["effort"] or "강도 선택 없음"

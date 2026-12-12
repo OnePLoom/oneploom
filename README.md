@@ -183,6 +183,8 @@ oneploom reconstruct --review --scope src/payment --exclude src/payment/private
 
 응답이 확인되지 않으면 이전 작업이 끝났는지, 토큰이 이미 사용됐는지 먼저 확인한다. 다시 보내려면 처음 실행한 `--requirements` 명령에 `--retry`를 붙인다. 추가 사용량 안내를 확인하고 동의하면 한 번 전송한다. Enter를 누르면 취소한다. 같은 범위의 작업이 아직 진행 중이거나 결과가 이미 있으면 재전송하지 않는다.
 
+응답의 근거가 원문과 일치하지 않으면 `analysis_rejected`와 함께 사유와 확인된 토큰 사용량을 표시한다. 후보나 WIKI는 저장하지 않는다. `--review`에서 기록을 확인한 뒤 필요한 경우에만 위 절차로 재시도한다.
+
 ### 후보에 정정이나 보류를 남기려면
 
 `oneploom reconstruct --review --edit --scope src/delivery`로 배송 범위의 후보를 열어 번호를 확인한다. 여러 기록이 있으면 `--review 2 --edit`처럼 기록을 고른다. 아래는 1번에 배송비 기준 충돌, 2번에 도서산간 요금이 있는 경우의 예다.

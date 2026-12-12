@@ -98,6 +98,54 @@ class RequirementsTests(unittest.TestCase):
         with self.assertRaises(Problem):
             review(stored, self.materials.sources, stored=True)
 
+    def test_boundary_test_can_support_other_claims_and_expose_a_missing_case(self):
+        self.add("code", "payment/test_fee.py", 3,
+                 "def test_boundary():\n    assert fee(24999) == 2500\n    assert fee(25000) == 0\n")
+        lower = {"source": 3, "line": 4, "quote": "fee(24999)"}
+        upper = {"source": 3, "line": 5, "quote": "fee(25000)"}
+        items = [{"basis": "observed", "statement": "요금 경계 검사입니다.", "evidence": [lower, upper]},
+                 {"basis": "unknown", "statement": "예외 검사는 미확인입니다.", "evidence": [lower]}]
+        support = {"role": "verification", "related": [1, 2], "reason": "경계값 검사입니다.",
+                   "evidence": {"source": 3, "line": 3, "quote": "test_boundary"}}
+        missing = {"role": "unresolved", "related": [2], "reason": "음수 검사는 확인할 수 없습니다.",
+                   "evidence": upper}
+        proposal = {"items": items, "source_checks": [support, missing]}
+        checked = review(proposal, self.materials.sources)
+        saved = record(proposal, None)
+        stored = {key: saved[key] for key in proposal}
+        self.assertEqual(review(stored, self.materials.sources, stored=True), checked)
+        summary = self.materials.review_summary(saved, checked[1])
+        self.assertEqual(summary["unresolved_items"], [2])
+        self.assertEqual(len(summary["uncited_sources"]), 2)
+        self.assertNotIn("quote", str(saved))
+
+    def test_same_line_can_support_a_different_requirement_but_not_duplicate_a_link(self):
+        items = [{"basis": "observed", "statement": "상품 가격입니다.", "evidence": [self.code]},
+                 {"basis": "documented", "statement": "계약 가격입니다.", "evidence": [self.document]}]
+        note = {"role": "context", "related": [1], "reason": "계약 가격을 함께 검토합니다.",
+                "evidence": self.document}
+        issue = dict(note, role="unresolved", reason="새 가격 적용일이 불명확합니다.")
+        proposal = {"items": items, "source_checks": [note, issue]}
+        _, checks = review(proposal, self.materials.sources)
+        self.assertEqual(len(checks), 2)
+        for extra in (dict(note, reason="같은 근거"), dict(note, related=[2]), dict(issue)):
+            with self.subTest(extra=extra), self.assertRaises(Problem):
+                review(dict(proposal, source_checks=[note, issue, extra]), self.materials.sources)
+
+    def test_overlapping_unresolved_conditions_keep_each_reason_and_count_each_item_once(self):
+        items = [{"basis": "documented", "statement": statement, "evidence": [self.document]}
+                 for statement in ("계약 금액", "할인", "환불")]
+        first = {"role": "unresolved", "related": [1, 2], "reason": "할인 적용 순서가 없습니다.",
+                 "evidence": self.document}
+        second = dict(first, related=[1, 3], reason="환불 기준이 없습니다.")
+        proposal = {"items": items, "source_checks": [first, second]}
+        _, checks = review(proposal, self.materials.sources)
+        self.assertEqual([check["reason"] for check in checks], [first["reason"], second["reason"]])
+        summary = self.materials.review_summary(record(proposal, None), checks)
+        self.assertEqual(summary["unresolved_items"], [1, 2, 3])
+        with self.assertRaises(Problem):
+            review(dict(proposal, source_checks=[first, dict(first, related=[2, 1])]), self.materials.sources)
+
     def test_never_truncate_or_send_suspect_reference(self):
         with patch("oneploom.wiki.requirements.MAX_INPUT_BYTES", self.materials.size), self.assertRaises(Problem):
             self.add("code", "next.py", 1, "x")
