@@ -244,9 +244,13 @@ def run(root, args):
         inputs = requirements.Inputs(inventory, checks, choices, materials)
         store = store or AnalysisStore.open(root, connection)
         if args.review is not None:
-            return requirements.reopen(connection, args, result, inputs, store)
-        session = requirements.AnalysisSession(installation, options, catalog.context, store, chat)
-        return requirements.run(connection, args, result, inputs, session)
+            response, code = requirements.reopen(connection, args, result, inputs, store)
+        else:
+            session = requirements.AnalysisSession(installation, options, catalog.context, store, chat)
+            response, code = requirements.run(connection, args, result, inputs, session)
+        if response["stage"] == "requirements":
+            response["targets"] = result["targets"]
+        return response, code
     if not args.summary and not (args.inspect or selecting):
         result.update(project_root=str(root), wiki_root=str(connection.wiki_root))
     return result, code
@@ -257,6 +261,19 @@ def _print_documents(documents):
         labels = [f"{ref['scope']} / {ref['role']}" + (f" / {ref['section']}" if ref["section"] else "")
                   for ref in item["references"]]
         print(f"  {number}. {item['path']} ({', '.join(labels)})")
+
+
+def _print_targets(result):
+    targets = result["targets"]
+    goal = f"선택 문서 {targets['selected_count']}개" if targets["selected_count"] else "범위 내 핵심 문서 전체"
+    print(f"요구사항 검토 후 목표: {goal}")
+    _print_documents(targets.get("documents", []))
+    if targets["max_documents"]:
+        print(f"이번 착수 한도: {targets['max_documents']}개 문서 (AI 호출 수나 토큰 상한과 다름)")
+    elif result["stage"] == "plan":
+        print("이번 착수 한도: 별도 문서 수 제한 없음")
+    if targets["unavailable"]:
+        print(f"확인하지 못한 문서: {targets['unavailable']}개")
 
 
 def print_result(result):
@@ -270,6 +287,7 @@ def print_result(result):
         requirements.display_consent(result)
         return
     if result["stage"] == "requirements":
+        _print_targets(result)
         requirements.print_review(result)
         return
     if result["stage"] == "guide":
@@ -335,14 +353,5 @@ def print_result(result):
     if result["stage"] == "preview":
         print(f"자료 후보: {result['files']}개, {result['bytes']:,} bytes. 예상 토큰 수는 아직 알 수 없습니다.")
     if "targets" in result:
-        targets = result["targets"]
-        goal = f"선택 문서 {targets['selected_count']}개" if targets["selected_count"] else "범위 내 핵심 문서 전체"
-        print(f"요구사항 검토 후 목표: {goal}")
-        _print_documents(targets.get("documents", []))
-        if targets["max_documents"]:
-            print(f"이번 착수 한도: {targets['max_documents']}개 문서 (AI 호출 수나 토큰 상한과 다름)")
-        elif result["stage"] == "plan":
-            print("이번 착수 한도: 별도 문서 수 제한 없음")
-        if targets["unavailable"]:
-            print(f"확인하지 못한 문서: {targets['unavailable']}개")
+        _print_targets(result)
     print(result["notice"])

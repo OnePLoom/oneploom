@@ -50,11 +50,22 @@ class Feedback:
 
     def summary(self):
         counts = {action: 0 for action in Decision}
-        for answer in self.answers:
+        # 번호로 원문과 의견을 참조한다. 보류 뒤에도 남겨 둔 정정 문장은 채택하지 않는다.
+        draft = {"from_candidate": [], "from_user": [], "pending": [], "deferred": []}
+        answers = []
+        for number, answer in enumerate(self.answers, 1):
             counts[answer.decision] += 1
-        answers = [{"item": number, **asdict(answer)} for number, answer in enumerate(self.answers, 1)
-                   if answer.decision != Decision.PENDING]
-        return {"revision": self.revision, "counts": counts, "answers": answers}
+            if answer.decision == Decision.PENDING:
+                draft["pending"].append(number)
+                continue
+            answers.append({"item": number, **asdict(answer)})
+            if answer.decision == Decision.DEFERRED:
+                draft["deferred"].append(number)
+            elif answer.decision == Decision.CONFIRMED:
+                draft["from_candidate"].append(number)
+            elif answer.decision in (Decision.CORRECTED, Decision.ADDED):
+                draft["from_user"].append(number)
+        return {"revision": self.revision, "counts": counts, "answers": answers, "draft": draft}
 
     @classmethod
     def restore(cls, candidate_hash, items, revision, values):

@@ -13,6 +13,7 @@ class BundleTests(unittest.TestCase):
                             "--review 번호", "--retry", "이번 재전송", "previous_attempts",
                             "--input -", "review_ref", "confirm_remaining", "보류",
                             "$OutputEncoding", "UTF8Encoding", "feedback.answers",
+                            "feedback.draft", "from_candidate", "from_user",
                             "context_action", "set_chat_model", "reset_chat_model", "별도 실행 승인"):
             self.assertIn(instruction, body)
 
