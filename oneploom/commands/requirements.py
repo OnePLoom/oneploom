@@ -123,6 +123,15 @@ def _review_status(summary, opinions):
     return "deferred" if opinions["counts"][Decision.DEFERRED] else "reviewed"
 
 
+def _rejected_candidate(error, usage):
+    counts = usage or {}
+    message = (f"{error} 입력 {counts.get('input_tokens', '미확인')} · 출력 {counts.get('output_tokens', '미확인')} 토큰. "
+               "후보를 저장하거나 자동 재전송하지 않았습니다. 같은 범위로 --review에서 기록을 확인하세요. "
+               "추가 비용을 감수하고 다시 분석하려면 원래 --requirements 명령에 --retry를 붙이세요.")
+    return {"operation": "wiki.reconstruct", "stage": "analysis_rejected", "status": "needs_input",
+            "reason": error.reason, "message": message, "usage": usage}, error.code
+
+
 def _result(saved, materials, choice, ref, *, reused):
     candidate = {"items": saved["items"], "source_checks": saved["source_checks"]}
     items, checks = review(candidate, materials.sources, stored=True)
@@ -288,7 +297,10 @@ def run(connection, args, plan, inputs, session):
             inputs.check_current(root, connection, args.feature)
             entry = store.reserve(ref, source_ref, choice, previous, chat=chat, settings=settings)
             candidate, usage = analysis.analyze(installation, options, directory, choice, SCHEMA, prompt)
-            review(candidate, inputs.materials.sources)
+            try:
+                review(candidate, inputs.materials.sources)
+            except Problem as error:
+                return _rejected_candidate(error, usage)
             saved = record(candidate, usage)
             store.complete(entry, saved)
         inputs.check_current(root, connection, args.feature)

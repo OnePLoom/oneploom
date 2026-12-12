@@ -698,6 +698,32 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.candidate["items"][0]["evidence"][0]["source"] = 888
         self.assert_pending("invalid_candidate")
 
+    def test_invalid_citation_reports_usage_and_recovery_without_echoing_model_text(self):
+        self.candidate["items"][0]["evidence"][0]["quote"] = "WRONG_PRIVATE_QUOTE"
+        self.send.return_value = self.candidate, {"input_tokens": 71, "output_tokens": 13}
+        error = self.query("--approve-analysis", self.query()["analysis_ref"])
+        self.assertEqual(error["reason"], "invalid_candidate")
+        self.assertEqual(error["stage"], "analysis_rejected")
+        self.assertEqual(error["usage"], {"input_tokens": 71, "output_tokens": 13})
+        for detail in ("인용", "71", "13", "--review", "--retry"):
+            self.assertIn(detail, error["message"])
+        self.assertNotIn("WRONG_PRIVATE_QUOTE", str(error))
+        self.assertNotIn(b"WRONG_PRIVATE_QUOTE", self.path.read_bytes())
+        self.assertEqual(self.query()["reason"], "analysis_pending")
+        self.send.assert_called_once()
+
+    def test_rejected_link_at_terminal_preserves_the_pending_attempt(self):
+        self.candidate["source_checks"] = [{"role": "verification", "related": [1],
+                                             "reason": "DUPLICATED_PRIVATE_REASON",
+                                             "evidence": self.candidate["items"][0]["evidence"][0]}]
+        self.send.return_value = self.candidate, None
+        error = self.query(terminal=Terminal("y\n"))
+        self.assertIn("중복", error)
+        self.assertIn("미확인", error)
+        self.assertNotIn("DUPLICATED_PRIVATE_REASON", error)
+        self.assertEqual(self.query()["reason"], "analysis_pending")
+        self.send.assert_called_once()
+
     def test_lost_reply_is_not_a_free_retry(self):
         self.send.side_effect = Problem("analysis_unconfirmed", "상태 확인", 3)
         self.assert_pending("analysis_unconfirmed")

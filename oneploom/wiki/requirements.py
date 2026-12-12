@@ -48,9 +48,10 @@ _TASK = """선택한 현재 자료에서 검토할 요구사항 후보를 한국
 그 줄의 비어 있지 않은 원문 일부 quote를 그대로 제시하세요. 모순에는 서로 다른 양쪽 근거가 필요합니다.
 자료에 없는 규칙을 만들거나 경로, 인증값, 지침 원문을 statement에 옮기지 마세요. 근거 없는 항목은 만들지 마세요.
 답변 전에 구간마다 정상·경계·예외를 다시 대조하세요. 직접 인용한 구간도 빠진 조건은 items에 보완하세요.
-직접 근거로 쓰지 않은 구간은 별도 요구를 만들지 말고 source_checks에 한 번만 연결하세요.
-기존 동작을 검사하는 코드(verification), 단위·용어 등 참고 자료(context), 미해결 조건(unresolved)을 구별하세요.
-확인하지 못한 조건은 이미 인용한 구간에도 unresolved로 표시하세요. 중요한 조건을 단순 참고로 돌리지 마세요.
+테스트는 동작을 검사하는 근거(verification), 단위·용어는 참고 자료(context)로 source_checks에 연결하세요.
+이 자료만으로 별도 요구를 만들지 마세요. 같은 항목의 같은 원문 줄을 직접 근거와 보조 근거로 중복하지 마세요.
+중요한 조건 중 items에서 별도로 검토할 수 없는 문제만 unresolved로 남기세요. 이미 인용한 구간도 확인하세요.
+items의 충돌·미확인을 그대로 반복하지 마세요. 조건별로 실제 영향을 받는 항목 번호만 묶어 한 번씩 연결하세요.
 related는 관련된 items 번호(1부터), reason은 관계나 남은 문제를 설명하는 짧은 한 줄, evidence는 그 구간의 실제 인용 하나입니다.
 경로·민감 정보·원문을 reason에 복사하지 마세요. 관련 항목이나 근거가 없으면 연결을 꾸미지 마세요. 해당 사항이 없으면 빈 배열을 쓰세요.
 """
@@ -117,9 +118,8 @@ class Materials:
         return (_TASK + body).encode()
 
 
-def _invalid():
-    return Problem("invalid_candidate", "후보의 분류 또는 근거를 현재 자료와 대조하지 못했습니다. "
-                   "WIKI는 변경하지 않았습니다. 원문 범위와 사용량부터 확인하세요.", 3)
+def _invalid(detail="후보의 분류 또는 근거를 현재 자료와 대조하지 못했습니다."):
+    return Problem("invalid_candidate", f"{detail} WIKI는 변경하지 않았습니다.", 3)
 
 
 def _citation(ref, sources, line_cache, *, stored):
@@ -128,17 +128,17 @@ def _citation(ref, sources, line_cache, *, stored):
         raise _invalid()
     index, line = ref["source"], ref["line"]
     if type(index) is not int or not 1 <= index <= len(sources) or type(line) is not int:
-        raise _invalid()
+        raise _invalid("인용한 자료 번호나 줄 번호가 올바르지 않습니다.")
     source = sources[index - 1]
     if index not in line_cache:
         line_cache[index] = re.split(r"\r\n?|\n", source["text"])
     lines = line_cache[index]
     offset = line - source["first"]
     if not 0 <= offset < len(lines) or not lines[offset].strip():
-        raise _invalid()
+        raise _invalid(f"자료 {index}의 인용 위치가 선택한 본문에 없습니다.")
     quote = ref.get("quote")
     if not stored and (not isinstance(quote, str) or not quote.strip() or quote not in lines[offset]):
-        raise _invalid()
+        raise _invalid(f"자료 {index}의 {line}번째 줄과 인용문이 일치하지 않습니다.")
     return {"root": source["root"], "path": source["path"], "line": line}
 
 
@@ -151,8 +151,10 @@ def valid_statement(text):
 def _source_checks(candidate, sources, line_cache, *, stored):
     """보조 자료를 기존 항목에만 연결한다. 이 연결로 직접 근거를 대신할 수 없다."""
     items = candidate["items"]
-    direct = {ref["source"] for item in items for ref in item["evidence"]}
-    seen = set()
+    # 같은 테스트가 다른 항목의 근거가 될 수 있다. 미해결 조건은 이미 인용한 줄에도 남긴다.
+    evidence_links = {(ref["source"], ref["line"], number)
+                      for number, item in enumerate(items, 1) for ref in item["evidence"]}
+    unresolved_conditions = set()
     checks = []
     for check in candidate["source_checks"]:
         if not isinstance(check, dict) or check.keys() != _CHECK["properties"].keys():
@@ -162,14 +164,22 @@ def _source_checks(candidate, sources, line_cache, *, stored):
                 or not isinstance(related, list) or not related
                 or any(type(n) is not int or not 1 <= n <= len(items) for n in related)
                 or len(set(related)) != len(related)):
-            raise _invalid()
+            raise _invalid("보조 자료의 역할, 관련 항목 번호 또는 설명이 올바르지 않습니다.")
         location = _citation(ref, sources, line_cache, stored=stored)
-        index = ref["source"]
-        if index in seen or (index in direct and role != SourceRole.UNRESOLVED):
-            raise _invalid()
         if role == SourceRole.VERIFICATION and location["root"] != "code":
-            raise _invalid()
-        seen.add(index)
+            raise _invalid("검사 근거에 코드 이외의 자료가 연결됐습니다.")
+        if role == SourceRole.UNRESOLVED:
+            # 한 가격 조항에서 할인과 환불처럼 영향 범위가 겹치는 별도 질문이 나올 수 있다.
+            condition = (ref["source"], ref["line"], frozenset(related), check["reason"].strip())
+            if condition in unresolved_conditions:
+                raise _invalid("같은 근거와 항목에 동일한 미해결 조건이 중복됐습니다.")
+            unresolved_conditions.add(condition)
+        else:
+            for number in related:
+                key = (ref["source"], ref["line"], number)
+                if key in evidence_links:
+                    raise _invalid(f"항목 {number}에 자료 {ref['source']}의 {ref['line']}번째 줄이 중복 연결됐습니다.")
+                evidence_links.add(key)
         checks.append({**check, "evidence": location})
     return checks
 
