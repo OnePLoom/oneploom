@@ -10,7 +10,7 @@ class BundleTests(unittest.TestCase):
         body = bundle.assets()[".agents/skills/oneploom-reconstruct/SKILL.md"].decode()
         for instruction in ("복원 모델 목록 보여줘", "이번 복원만", "앞으로 이 대화", "Codex 설정에 다시",
                             "--set-chat-model", "--approve-analysis", "--continue-analysis", "직접 요청",
-                            "--review 번호", "--retry", "이번 재전송", "previous_attempts",
+                            "--review 번호", "--retry", "이번 재전송", "previous_attempts", "--recheck 번호", "recheck_of",
                             "--input -", "review_ref", "confirm_remaining", "보류",
                             "$OutputEncoding", "UTF8Encoding", "feedback.answers",
                             "feedback.draft", "from_candidate", "from_user", "`compare`", "verification_gap",

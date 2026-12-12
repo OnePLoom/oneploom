@@ -63,6 +63,8 @@ def parse_args(argv):
     preview.add_argument("--review", metavar="N", nargs="?", type=int, action="append",
                          help="같은 범위와 원문의 요구사항 후보를 로컬에서 검토. 여러 건이면 표시된 기록 번호로 선택")
     reconstruct.add_argument("--retry", action="store_true", help="--requirements에서 응답이 확인되지 않은 분석 한 건의 재전송 동의 요청")
+    reconstruct.add_argument("--recheck", metavar="N", type=int, action="append",
+                             help="--requirements에서 기록 N과 같은 원문의 누락과 오판을 별도 후보로 검토")
     feedback = reconstruct.add_mutually_exclusive_group()
     feedback.add_argument("--edit", action="store_true", help="--review에서 요구사항을 확인·정정·추가·보류. 로컬 검토 의견만 저장")
     feedback.add_argument("--input", choices=["-"], action="append", help="--review --json에서 검토 의견을 UTF-8 표준 입력으로 전달")
@@ -148,6 +150,11 @@ def parse_args(argv):
                     raise Problem("invalid_review", "--review에 표시된 양의 기록 번호를 사용하세요.", 2)
             if args.retry and (not args.requirements or args.continue_analysis):
                 raise Problem("invalid_retry", "재전송은 --requirements --retry에서 비용을 다시 확인한 뒤에만 진행합니다.", 2)
+            if args.recheck is not None:
+                if not args.requirements or len(args.recheck) != 1 or args.recheck[0] < 1:
+                    raise Problem("invalid_recheck", "추가 검토는 --requirements --recheck 뒤에 "
+                                  "기존 후보의 기록 번호 한 개를 지정하세요.", 2)
+                args.recheck = args.recheck[0]
             args.chat = args.chat or args.set_chat_model
             if args.chat and not (args.json and (select_model or args.models or args.set_chat_model)):
                 raise Problem("invalid_chat", "대화별 설정은 복원 스킬에서 --json과 함께 사용하세요.", 2)
