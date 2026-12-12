@@ -12,10 +12,11 @@ from ..platforms.windows.files import protected_root
 from ..projects.loading import load_connection
 from ..wiki.inspection import inspect_inputs
 from ..wiki.mapping import Role
+from ..wiki.requirements import Materials
 from ..wiki.screening import Finding, suspect_text
 from ..wiki.selection import checked_roles, document_choices, select_documents
 from ..wiki.sources import SourceStatus, collect_sources
-from . import reconstruction_plan
+from . import reconstruction_plan, requirements
 
 
 _NOTICE = ("AI 복원은 토큰을 사용하며 한도에 도달하면 중단될 수 있습니다. "
@@ -164,18 +165,19 @@ def _inspection(args, inventory, checks, unavailable, analysis):
 
 
 def run(root, args):
-    if not (args.models or args.preview or args.choices or args.inspect or args.plan):
+    selecting = args.plan or args.requirements
+    if not (args.models or args.preview or args.choices or args.inspect or selecting):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
                 "message": "WIKI 복원 준비 · 조회만 하며 AI 분석이나 저장을 시작하지 않습니다.",
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
                              "--choices", "--choices --feature payment", "--inspect --scope src", "--models",
-                             "--plan --scope src --max-documents 1"],
+                             "--plan --scope src --max-documents 1", "--requirements --scope src"],
                 "notice": _NOTICE}, 0
     connection = load_connection(root)
     analysis = None
-    if args.models or args.plan:
+    if args.models or selecting:
         options = parse_options(args.forwarded, root=root, wiki_root=connection.wiki_root, cwd=Path.cwd())
-        if args.plan:
+        if selecting:
             reconstruction_plan.check_lookup_options(args.forwarded, options)
         installation = discover_codex(explicit_path=args.codex, saved_path=connection.codex_path)
         try:
@@ -210,10 +212,11 @@ def run(root, args):
         if args.choices:
             return _choices(choices)
         selected = select_documents(choices, args.document or ()) if choices else ()
-        if args.inspect or args.plan:
+        if args.inspect or selecting:
             documents = (selected or choices.documents) if choices else None
+            materials = Materials() if args.requirements else None
             checks = inspect_inputs(root, wiki, inventory, documents=documents, history_limit=args.history,
-                                    prepare=args.plan)
+                                    prepare=selecting, collect=materials.add if materials else None)
             if choices and document_choices(wiki, inventory, args.feature or ()) != choices:
                 raise Problem("source_changed", "점검 도중 문서 선택지가 바뀌었습니다. --choices로 다시 확인하세요.", 3)
             result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0, analysis)
@@ -222,9 +225,12 @@ def run(root, args):
                 result["wiki_references"] = _reference_summary(roles, summary=args.summary)
         else:
             result, code = _preview(inventory, summary=args.summary), 0
-    if args.plan or args.feature or args.document or args.max_documents:
+    if selecting or args.feature or args.document or args.max_documents:
         result["targets"] = _targets(args, choices, selected)
-    if not args.summary and not (args.inspect or args.plan):
+    if args.requirements and code == 0:
+        inputs = requirements.Inputs(inventory, checks, choices, materials)
+        return requirements.run(root, connection, args, result, inputs, installation, options)
+    if not args.summary and not (args.inspect or selecting):
         result.update(project_root=str(root), wiki_root=str(connection.wiki_root))
     return result, code
 
@@ -237,6 +243,12 @@ def _print_documents(documents):
 
 
 def print_result(result):
+    if result["stage"] == "analysis_consent":
+        requirements.display_consent(result)
+        return
+    if result["stage"] == "requirements":
+        requirements.print_review(result)
+        return
     if result["stage"] == "guide":
         for example in result["examples"]:
             print(f"  oneploom reconstruct {example}")

@@ -65,7 +65,7 @@ def lookup_failed():
 
 
 def print_plan(result):
-    if "required" in result:
+    if result.get("required") in ("model_id", "effort"):
         if result["required"] == "model_id":
             print_catalog(result["catalog"])
         else:

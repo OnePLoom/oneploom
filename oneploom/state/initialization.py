@@ -31,7 +31,8 @@ def initialize_database(path: Path, *, db_id: str, task: TaskPlan, prepare=None)
         schema_root = files(__package__).joinpath("sql")
         schema = "\n".join(schema_root.joinpath(name).read_text(encoding="utf-8")
                            for name in ("schema.sql", "connection.sql", "plan_decisions.sql", "repair.sql",
-                                        "registration.sql", "file_edits.sql", "harness.sql", "handoff_cleanup.sql"))
+                                        "registration.sql", "file_edits.sql", "harness.sql", "handoff_cleanup.sql",
+                                        "reconstruction.sql"))
     except (OSError, UnicodeError) as error:
         raise Problem("state_schema_unavailable", "DB 구조 정의를 읽지 못했습니다. 배포 파일을 확인해 주세요.", 3) from error
 
