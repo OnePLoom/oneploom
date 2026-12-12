@@ -1,6 +1,8 @@
 -- 같은 동의에 대한 중복 전송을 막는다. 응답을 확인하기 전에는 실행 여부를 단정할 수 없다.
 CREATE TABLE requirement_analyses (
     analysis_id INTEGER PRIMARY KEY,
+    recheck_of INTEGER REFERENCES requirement_analyses(analysis_id)
+        CHECK (recheck_of IS NULL OR (recheck_of > 0 AND recheck_of < analysis_id)),
     input_ref TEXT UNIQUE NOT NULL CHECK (length(input_ref) = 64),
     source_ref TEXT NOT NULL CHECK (length(source_ref) = 64),
     model_id TEXT NOT NULL CHECK (length(model_id) > 0),

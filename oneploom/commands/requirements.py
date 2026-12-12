@@ -93,6 +93,9 @@ _SOURCE_LABELS = {SourceRole.VERIFICATION: "검사 근거", SourceRole.CONTEXT: 
 
 def print_review(result):
     print_model(result["analysis"])
+    entry = result["record"]
+    label = f" · 기록 {entry['recheck_of']}의 추가 검토" if entry["recheck_of"] else ""
+    print(f"요구사항 기록 {entry['id']}{label}")
     summary = result["review"]
     uncited = summary["uncited_sources"]
     print(f"원래 분석 · 충돌 {summary['conflicts']}건 · 미확인 {summary['unknowns']}건 · "
@@ -113,7 +116,10 @@ def print_review(result):
             print(f"  {source['root']}/{source['path']}:{source['first']}~{source['last']}")
     usage = result["usage"] or {}
     print(f"후보 생성 시 입력 {usage.get('input_tokens', '미확인')} · 출력 {usage.get('output_tokens', '미확인')} 토큰")
-    print("의견을 바꾸거나 빠진 요구를 추가하려면 같은 범위로 --review --edit를 사용하세요.")
+    print(f"의견을 바꾸거나 빠진 요구를 추가하려면 같은 범위로 --review {entry['id']} --edit를 사용하세요.")
+    if uncited or summary["unresolved_items"]:
+        print(f"누락이나 오판을 다시 분석하려면 같은 범위에 --requirements --recheck {entry['id']} 옵션을 쓰세요. "
+              "새 후보 분석에는 토큰이 듭니다.")
     print("상세 복원과 WIKI 저장은 진행하지 않았습니다.")
 
 
@@ -133,14 +139,15 @@ def _rejected_candidate(error, usage):
             "reason": error.reason, "message": message, "usage": usage}, error.code
 
 
-def _result(saved, materials, choice, ref, *, reused):
+def _result(saved, materials, choice, entry, *, reused):
     candidate = {"items": saved["items"], "source_checks": saved["source_checks"]}
     items, checks = review(candidate, materials.sources, stored=True)
     summary = materials.review_summary(candidate, checks)
     opinions = saved["feedback"].summary(items)
     return {"operation": "wiki.reconstruct", "stage": "requirements", "status": _review_status(summary, opinions),
             "analysis": choice, "review": summary,
-            "analysis_ref": ref, "items": items, "usage": saved["usage"], "reused": reused,
+            "analysis_ref": entry.input_ref, "record": entry.summary(), "items": items, "usage": saved["usage"],
+            "reused": reused,
             "review_ref": saved["feedback"].reference, "feedback": opinions,
             "message": ("동일 입력의 후보를 다시 열었습니다. 추가 분석은 없었습니다." if reused
                         else "요구사항 후보의 인용 위치를 확인했습니다. 내용은 검토가 필요합니다.")}, 0
@@ -155,7 +162,7 @@ def _chat_notice(request, chat, *, continuing, temporary):
         return request
     if continuing:
         request.update(stage="analysis_ready", status="ready", required="continue_analysis",
-                       message="같은 대화에서 직접 요청한 복원입니다. 범위와 모델을 알리고 이번 분석 번호로 진행하세요.")
+                       message=request["message"] + " 같은 대화에서 직접 요청한 범위와 모델을 알리고 이번 분석 번호로 진행하세요.")
     else:
         request["chat_consent"] = (
             "동의하면 같은 대화에서 직접 요청한 다음 복원도 해당 범위의 원문을 보내 토큰을 사용합니다. "
@@ -187,15 +194,18 @@ def _confirmed_at_terminal(request, args, session, connection, directory, policy
         raise _changed()
 
 
-def reopen(connection, args, plan, inputs, store):
-    """현재 연결과 원문에 일치하는 기록만 로컬에서 검토한다. 실행기나 계정 조회는 하지 않는다."""
-    source_ref = inputs.source_reference(store, plan)
-    matches = store.records(source_ref)
-    if args.review_id is not None:
-        matches = [entry for entry in matches if entry.id == args.review_id]
+def _select_records(records, number):
+    matches = records if number is None else [entry for entry in records if entry.id == number]
     if not matches:
         raise Problem("review_not_found", "현재 연결과 원문에 일치하는 기록이 없습니다. 처음 사용한 --scope, "
                       "--exclude, 기능과 문서 선택을 확인하세요. 새 분석은 시작하지 않았습니다.", 3)
+    return matches
+
+
+def reopen(connection, args, plan, inputs, store):
+    """현재 연결과 원문에 일치하는 기록만 로컬에서 검토한다. 실행기나 계정 조회는 하지 않는다."""
+    source_ref = inputs.source_reference(store, plan)
+    matches = _select_records(store.records(source_ref), args.review_id)
     if len(matches) > 1 or not matches[0].received:
         inputs.check_current(store.root, connection, args.feature)
         multiple = len(matches) > 1
@@ -211,9 +221,9 @@ def reopen(connection, args, plan, inputs, store):
     inputs.check_current(store.root, connection, args.feature)
     choice = {"model_id": entry.model_id, "name": entry.name, "effort": entry.effort,
               "source": "분석 당시 기록", "quality": "not_verified"}
-    result, code = _result(saved, inputs.materials, choice, entry.input_ref, reused=True)
-    result.update(record=entry.summary(), message="같은 원문의 기존 후보입니다. 모델은 분석 당시 기록입니다. "
-                  "현재 모델 목록을 조회하거나 원문을 다시 보내지 않았습니다.")
+    result, code = _result(saved, inputs.materials, choice, entry, reused=True)
+    result["message"] = ("같은 원문의 기존 후보입니다. 모델은 분석 당시 기록입니다. "
+                         "현재 모델 목록을 조회하거나 원문을 다시 보내지 않았습니다.")
     if args.edit or args.input:
         before = saved["feedback"]
         if args.edit:
@@ -235,10 +245,12 @@ def reopen(connection, args, plan, inputs, store):
     return result, code
 
 
-def _input_reference(source_ref, choice, policy, prompt, context):
+def _input_reference(source_ref, choice, policy, prompt, context, parent):
     # 표시명과 후속 문서 착수량이 달라져도 같은 분석이다.
     values = [source_ref, [choice[key] for key in ("model_id", "model", "effort", "authentication")],
               context.account_key if context else None, policy.fingerprint, SCHEMA, sha256(prompt).hexdigest()]
+    if parent:
+        values.append([parent.id, parent.input_ref])
     return sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
@@ -255,16 +267,22 @@ def _confirmation(ref, chat, args, previous):
 
 
 def run(connection, args, plan, inputs, session):
-    prompt = inputs.materials.prompt()
     store, chat = session.store, session.chat
     root, installation, options = store.root, session.installation, session.options
     source_ref = inputs.source_reference(store, plan)
+    records = store.records(source_ref)
+    parent = None
+    prior = None
+    if args.recheck is not None:
+        parent, = _select_records(records, args.recheck)
+        prior = store.load(parent)
+        review({key: prior[key] for key in ("items", "source_checks")}, inputs.materials.sources, stored=True)
+    prompt = inputs.materials.prompt(recheck=prior)
     with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
         directory = Path(folder).resolve(strict=True)
         choice = plan["analysis"]
         policy = analysis.inspect_policy(installation, options, root, connection.wiki_root, directory, choice["model"])
-        ref = _input_reference(source_ref, choice, policy, prompt, session.context)
-        records = store.records(source_ref)
+        ref = _input_reference(source_ref, choice, policy, prompt, session.context, parent)
         previous = next((row for row in records if row.input_ref == ref), None)
         confirmation = _confirmation(ref, chat, args, previous)
         environment = policy.environment or policy.fingerprint
@@ -276,10 +294,15 @@ def run(connection, args, plan, inputs, session):
         if previous is not None and not args.retry:
             saved = store.load(previous)
             inputs.check_current(root, connection, args.feature)
-            return _result(saved, inputs.materials, choice, ref, reused=True)
+            return _result(saved, inputs.materials, choice, previous, reused=True)
 
         if not supplied:
             request = _consent(plan, policy, inputs.materials, confirmation)
+            if parent:
+                request.update(recheck_of=parent.id,
+                               message=f"기록 {parent.id}의 누락과 오판을 살피는 추가 검토입니다. "
+                                       "같은 범위의 원문을 한 번 분석합니다. 이전 답변과 검토 의견은 전송하지 않습니다. "
+                                       "기존 후보와 별도로 저장하고 자동 채택하지 않습니다.")
             if args.retry:
                 request.update(previous_attempts=previous.attempts,
                                message="이전 응답이 확인되지 않았습니다. 기존 요청으로 토큰이 사용됐을 수 있습니다. "
@@ -296,13 +319,13 @@ def run(connection, args, plan, inputs, session):
                 choice["model_id"], choice["model"], choice["effort"], environment)
         with analysis_ownership(source_ref):
             inputs.check_current(root, connection, args.feature)
-            entry = store.reserve(ref, source_ref, choice, previous, chat=chat, settings=settings)
+            entry = store.reserve(ref, source_ref, choice, previous, parent=parent, chat=chat, settings=settings)
             candidate, usage = analysis.analyze(installation, options, directory, choice, SCHEMA, prompt)
             try:
                 review(candidate, inputs.materials.sources)
             except Problem as error:
                 return _rejected_candidate(error, usage)
             saved = record(candidate, usage)
-            store.complete(entry, saved)
+            entry = store.complete(entry, saved)
         inputs.check_current(root, connection, args.feature)
-        return _result(store.load(entry), inputs.materials, choice, ref, reused=False)
+        return _result(store.load(entry), inputs.materials, choice, entry, reused=False)

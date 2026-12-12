@@ -43,25 +43,28 @@ class AnalysisRecord:
     effort: str | None
     attempts: int
     received: bool
+    recheck_of: int | None
 
     def __post_init__(self):
         labels = (self.model_id, self.name) if self.effort is None else (self.model_id, self.name, self.effort)
         if (any(not isinstance(item, str) or not item.strip() or not item.isprintable() for item in labels)
-                or type(self.attempts) is not int or self.attempts < 1):
+                or type(self.attempts) is not int or self.attempts < 1
+                or self.recheck_of is not None and (type(self.recheck_of) is not int or not 0 < self.recheck_of < self.id)):
             raise _invalid()
 
     def summary(self):
         return {"id": self.id, "model_id": self.model_id, "name": self.name, "effort": self.effort,
-                "attempts": self.attempts, "received": bool(self.received)}
+                "attempts": self.attempts, "received": bool(self.received), "recheck_of": self.recheck_of}
 
     def digest(self, text):
         # 같은 DB의 다른 분석에서 가져온 결과나 모델 정보를 현재 후보로 표시하지 않는다.
-        bound = [self.input_ref, self.source_ref, self.model_id, self.name, self.effort, self.attempts, text]
+        bound = [self.input_ref, self.source_ref, self.model_id, self.name, self.effort, self.attempts,
+                 self.recheck_of, text]
         return sha256(json.dumps(bound).encode()).hexdigest()
 
 
 _RECORD = ("SELECT analysis_id,input_ref,source_ref,model_id,model_name,effort,attempts,"
-           "candidate IS NOT NULL FROM requirement_analyses ")
+           "candidate IS NOT NULL, recheck_of FROM requirement_analyses ")
 
 
 @dataclass(frozen=True)
@@ -96,7 +99,7 @@ class AnalysisStore:
                 raise _changed()
             columns = {row[1] for row in db.execute("PRAGMA table_info(requirement_analyses)")}
             expected = {"source_ref", "analysis_id", "attempts", "model_id", "model_name", "effort",
-                        "review_revision", "feedback", "review_ref"}
+                        "review_revision", "feedback", "review_ref", "recheck_of"}
             if not expected <= columns:
                 raise Problem("analysis_store_missing", "현재 상태 DB에서 복원 기록 구조를 확인하지 못했습니다. "
                               "기존 자료를 보존하고 설치본과 상태 DB를 확인하세요.", 3)
@@ -200,19 +203,27 @@ class AnalysisStore:
             if cursor.rowcount != 1:
                 raise review_changed()
 
-    def reserve(self, ref, source_ref, choice, previous, *, chat=None, settings=None):
+    def reserve(self, ref, source_ref, choice, previous, *, parent=None, chat=None, settings=None):
         with self._write() as db:
+            if parent is not None:
+                row = db.execute(_RECORD + "WHERE analysis_id=? AND source_ref=?",
+                                 (parent.id, source_ref)).fetchone()
+                if not row or not parent.received or AnalysisRecord(*row) != parent:
+                    raise _changed()
             if chat is not None:
                 self._save_settings(db, chat, settings)
             labels = (choice["model_id"], choice["name"], choice["effort"])
+            recheck_of = parent.id if parent else None
             if previous is None:
-                cursor = db.execute("INSERT INTO requirement_analyses(input_ref,source_ref,model_id,model_name,effort) "
-                                    "VALUES(?,?,?,?,?) ON CONFLICT(input_ref) DO NOTHING", (ref, source_ref, *labels))
+                cursor = db.execute("INSERT INTO requirement_analyses"
+                                    "(input_ref,source_ref,model_id,model_name,effort,recheck_of) "
+                                    "VALUES(?,?,?,?,?,?) ON CONFLICT(input_ref) DO NOTHING",
+                                    (ref, source_ref, *labels, recheck_of))
             else:
                 cursor = db.execute("UPDATE requirement_analyses SET approved_at=CURRENT_TIMESTAMP, attempts=attempts+1, "
                                     "model_id=?,model_name=?,effort=? WHERE input_ref=? AND source_ref=? "
-                                    "AND analysis_id=? AND attempts=? AND candidate IS NULL",
-                                    (*labels, ref, source_ref, previous.id, previous.attempts))
+                                    "AND analysis_id=? AND attempts=? AND recheck_of IS ? AND candidate IS NULL",
+                                    (*labels, ref, source_ref, previous.id, previous.attempts, recheck_of))
             if cursor.rowcount != 1:
                 raise _pending()
             return AnalysisRecord(*db.execute(_RECORD + "WHERE input_ref=?", (ref,)).fetchone())
@@ -221,7 +232,8 @@ class AnalysisStore:
         text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
         with self._write() as db:
             cursor = db.execute("UPDATE requirement_analyses SET candidate=?, result_sha256=?, received_at=CURRENT_TIMESTAMP "
-                                "WHERE input_ref=? AND source_ref=? AND attempts=? AND candidate IS NULL",
-                                (text, entry.digest(text), entry.input_ref, entry.source_ref, entry.attempts))
+                                "WHERE input_ref=? AND source_ref=? AND attempts=? AND recheck_of IS ? AND candidate IS NULL",
+                                (text, entry.digest(text), entry.input_ref, entry.source_ref, entry.attempts, entry.recheck_of))
             if cursor.rowcount != 1:
                 raise _pending()
+            return AnalysisRecord(*db.execute(_RECORD + "WHERE analysis_id=?", (entry.id,)).fetchone())

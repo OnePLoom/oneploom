@@ -70,6 +70,12 @@ def _instruction(entry):
             or (entry.root == "wiki" and parts[-1] == "map.json"))
 
 
+def _cited_sources(saved):
+    numbers = {ref["source"] for item in saved["items"] for ref in item["evidence"]}
+    numbers.update(check["evidence"]["source"] for check in saved["source_checks"])
+    return numbers
+
+
 @dataclass
 class Materials:
     sources: list = field(default_factory=list, repr=False)
@@ -99,8 +105,7 @@ class Materials:
     def review_summary(self, saved, checks):
         """검사한 직접 근거와 보조 자료는 따로 표시하고, 미해결 조건은 인용 수와 무관하게 남긴다."""
         items = saved["items"]
-        cited = {ref["source"] for item in items for ref in item["evidence"]}
-        cited.update(check["evidence"]["source"] for check in saved["source_checks"])
+        cited = _cited_sources(saved)
         unresolved = {number for check in checks if check["role"] == SourceRole.UNRESOLVED
                       for number in check["related"]}
         return {
@@ -112,7 +117,7 @@ class Materials:
             "uncited_sources": [span for number, span in enumerate(self.source_ranges(), 1) if number not in cited],
         }
 
-    def prompt(self):
+    def prompt(self, *, recheck=None):
         if not any(s["root"] == "code" and s["text"].strip() for s in self.sources):
             raise Problem("code_required", "지침과 서식을 제외하면 현재 코드 근거가 없습니다. --scope를 확인하세요.", 3)
         for source in self.sources:
@@ -120,7 +125,15 @@ class Materials:
                 if suspect_text(ref["scope"]) or suspect_text(ref["section"]):
                     raise Problem("sensitive_reference", "문서 연결 정보의 민감한 값을 확인한 뒤 다시 선택하세요.", 3)
         body = json.dumps({"sources": self.sources}, ensure_ascii=False, separators=(",", ":"))
-        return (_TASK + body).encode()
+        if recheck is None:
+            return (_TASK + body).encode()
+        # 이전 답변과 로컬 검토 의견은 전송하지 않는다. 같은 원문에서 재확인할 위치만 제공한다.
+        cited = _cited_sources(recheck)
+        missing = [str(part["source"]) for part in self.sources if part["source"] not in cited]
+        focus = ("같은 범위를 독립적으로 다시 검토합니다. 호출부와 경계, 예외를 대조해 누락이나 오판을 확인하고 "
+                 "범위 전체의 후보를 작성하세요. 이전에 인용하지 않은 구간도 실제 역할을 판별하세요.\n"
+                 f"미인용 자료 번호: {', '.join(missing) or '없음'}\n")
+        return (focus + _TASK + body).encode()
 
 
 def _invalid(detail="후보의 분류 또는 근거를 현재 자료와 대조하지 못했습니다."):

@@ -283,7 +283,8 @@ def print_result(result):
         for entry in result["records"]:
             effort = entry["effort"] or "강도 선택 없음"
             status = "후보 있음" if entry["received"] else "응답 미확인"
-            print(f"  {entry['id']}. {entry['name']} ({entry['model_id']}, {effort}) · {status} · 시도 {entry['attempts']}회")
+            label = f" · 기록 {entry['recheck_of']}의 추가 검토" if entry["recheck_of"] else ""
+            print(f"  {entry['id']}. {entry['name']} ({entry['model_id']}, {effort}) · {status} · 시도 {entry['attempts']}회{label}")
         return
     if result["stage"] == "analysis_consent":
         requirements.display_consent(result)

@@ -20,6 +20,13 @@ from tests.test_cli import Terminal
 
 
 class RequirementsArgumentsTests(unittest.TestCase):
+    def test_recheck_needs_one_received_record_number_in_requirements_mode(self):
+        for options in (["--review", "--recheck", "1"], ["--plan", "--recheck", "1"],
+                        ["--requirements", "--recheck", "0"], ["--requirements", "--recheck", "-1"],
+                        ["--requirements", "--recheck", "1", "--recheck", "2"]):
+            with self.subTest(options=options), self.assertRaises(Problem):
+                parse_args(["reconstruct", "--scope", ".", *options])
+
     def test_local_review_and_retry_cannot_be_combined_with_unrelated_actions(self):
         review = ["reconstruct", "--scope", ".", "--review"]
         for invalid in (["--retry"], ["--requirements"], ["--chat", "--json"], ["--review"],
@@ -554,6 +561,83 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(self.query(code=0)["status"], "reviewed")
         self.assertIn("100", self.document.read_text())
         self.send.assert_called_once()
+
+    def test_recheck_keeps_original_opinions_private_and_reuses_each_request(self):
+        previous = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        initial = str(previous["record"]["id"])
+        self.assertIsNone(previous["record"]["recheck_of"])
+        analysis_args = self.args
+        self.args = self.args[:3] + self.args[4:-2] + ["--review", initial]
+        correction = "기존 기획안 한정 80원"
+        stored = self.query("--input", "-", body=json.dumps({"review_ref": previous["review_ref"],
+                            "changes": [{"action": "correct", "item": 1, "text": correction}]}), code=0)
+        self.args = analysis_args
+        args = ["--recheck", initial]
+        request = self.query(*args)
+        self.assertIn("추가 검토", request["message"])
+        self.assertEqual(request["recheck_of"], int(initial))
+        self.assertNotIn(correction, str(request))
+        self.assertNotEqual(request["analysis_ref"], previous["analysis_ref"])
+        self.assertEqual(self.query(*args, "--approve-analysis", previous["analysis_ref"])["reason"], "analysis_changed")
+        self.assertIn("Enter=취소", self.query(*args, terminal=Terminal("\n"), code=4))
+        self.send.assert_called_once()
+
+        self.candidate["items"].append({"basis": "documented", "statement": "가격은 100원입니다.",
+                                        "evidence": [{"source": 2, "line": 2, "quote": "100"}]})
+        extra = self.query(*args, "--approve-analysis", request["analysis_ref"], code=0)
+        self.assertEqual(extra["record"]["recheck_of"], int(initial))
+        self.assertEqual(extra["review"]["uncited_sources"], [])
+        self.assertEqual(extra["feedback"]["draft"]["pending"], [1, 2])
+        prompt = self.send.call_args.args[-1].decode()
+        self.assertIn("미인용 자료 번호: 2", prompt)
+        for private in (correction, previous["items"][0]["statement"], "EXCLUDED_"):
+            self.assertNotIn(private, prompt)
+        self.assertTrue(self.query(*args, code=0)["reused"])
+        self.assertEqual(self.query(code=0)["feedback"], stored["feedback"])
+        self.assertEqual(self.send.call_count, 2)
+        self.use_local_review()
+        self.assertEqual(self.query()["records"], [extra["record"], previous["record"]])
+        self.assertEqual(self.query(initial, code=0)["feedback"], stored["feedback"])
+        self.assertEqual(self.query(str(extra["record"]["id"]), code=0)["items"], extra["items"])
+        self.assertIn("추가 검토", self.query(terminal=Terminal("")))
+
+    def test_recheck_is_scoped_and_an_unreceived_recheck_requires_its_own_retry(self):
+        self.assertEqual(self.query("--recheck", "1")["reason"], "review_not_found")
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        flags = ["--recheck", str(first["record"]["id"])]
+        self.code.write_bytes(b"price = 200\n")
+        self.assertEqual(self.query(*flags)["reason"], "review_not_found")
+        self.code.write_bytes(b"price = 100\n")
+        self.assertEqual(self.query(*flags, "--retry")["reason"], "retry_unavailable")
+        ref = self.query(*flags)["analysis_ref"]
+        self.send.side_effect = Problem("analysis_unconfirmed", "미수신", 3)
+        self.assertEqual(self.query(*flags, "--approve-analysis", ref)["reason"], "analysis_unconfirmed")
+        self.send.side_effect = None
+        self.assertEqual(self.query(*flags)["reason"], "analysis_pending")
+        self.assertEqual(self.query("--recheck", "2")["reason"], "analysis_pending")
+        self.assertEqual(self.query("--retry")["reason"], "retry_unavailable")
+        self.assertEqual(self.query(code=0)["items"], first["items"])
+        self.assertEqual(self.send.call_count, 2)
+        retry = self.query(*flags, "--retry")
+        self.assertEqual(retry["previous_attempts"], 1)
+        new = self.query(*flags, "--retry", "--approve-analysis", retry["analysis_ref"], code=0)
+        self.assertEqual(new["record"]["attempts"], 2)
+        self.assertEqual(new["record"]["recheck_of"], first["record"]["id"])
+        self.assertEqual(self.send.call_count, 3)
+
+    def test_recheck_in_same_chat_requires_the_new_request_reference(self):
+        self.chat_catalog()
+        ref = self.query()["analysis_ref"]
+        first = self.query("--approve-analysis", ref, code=0)
+        flags = ["--recheck", str(first["record"]["id"])]
+        plan = self.query(*flags, code=0)
+        self.assertEqual(plan["required"], "continue_analysis")
+        self.assertIn("추가 검토", plan["message"])
+        self.assertEqual(self.query(*flags, "--continue-analysis", ref)["reason"], "analysis_changed")
+        extra = self.query(*flags, "--continue-analysis", plan["analysis_ref"], code=0)
+        self.assertEqual(extra["record"]["recheck_of"], first["record"]["id"])
+        self.assertNotEqual(extra["review_ref"], first["review_ref"])
+        self.assertEqual(self.send.call_count, 2)
 
     def test_one_explicit_retry_per_approval_after_lost_result(self):
         self.assertEqual(self.query("--retry")["reason"], "retry_unavailable")
