@@ -26,6 +26,7 @@ _RESTRICTIONS = (*[arg for name in _DISABLED for arg in ("--disable", name)],
 class Policy:
     fingerprint: str
     instructions: tuple[str, ...]
+    environment: str = ""
 
 
 def _uncertain():
@@ -135,7 +136,8 @@ def inspect_policy(installation, options, root, wiki, directory, model):
     except (KeyError, OSError, ValueError, TypeError, AttributeError, Problem) as error:
         raise _uncertain() from error
     catalog = prepare_catalog(installation.command, directory, args, model, common)
-    return Policy(sha256((payload + catalog).encode()).hexdigest(), tuple(instructions))
+    return Policy(sha256((payload + catalog).encode()).hexdigest(), tuple(instructions),
+                  sha256(payload.encode()).hexdigest())
 
 
 def _interrupted():

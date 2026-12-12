@@ -125,7 +125,7 @@ class MetadataSession:
             self.child.stdout.close()
 
 
-def _thread_identity(thread, root):
+def thread_identity(thread, root):
     if not isinstance(thread, dict) or not isinstance(thread.get("id"), str) or not isinstance(thread.get("cwd"), str):
         raise Problem("codex_thread_invalid", "대화의 식별자와 작업 위치를 확인하지 못했습니다.", 3)
     try:
@@ -173,9 +173,9 @@ def resolve_session(installation, root, selected, options):
                 cursors.add(cursor)
             if len(matches) != 1:
                 raise Problem("session_selection_required", "정확한 이름의 유일한 대화를 확인하지 못했습니다. 대화 ID 또는 ID 없는 resume 선택 화면을 사용해 주세요.", 3)
-            identifier = _thread_identity(next(iter(matches.values())), root)
+            identifier = thread_identity(next(iter(matches.values())), root)
         response = host.request("thread/read", {"threadId": identifier, "includeTurns": False})
-        actual = _thread_identity(response.get("thread"), root)
+        actual = thread_identity(response.get("thread"), root)
         if actual != identifier:
             raise Problem("codex_thread_invalid", "조회 결과의 대화 식별자가 요청과 다릅니다.", 3)
         if by_name and response["thread"].get("name") != selected:

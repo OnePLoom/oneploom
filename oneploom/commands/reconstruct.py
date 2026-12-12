@@ -10,6 +10,7 @@ from ..codex.options import parse_options
 from ..errors import Problem
 from ..platforms.windows.files import protected_root
 from ..projects.loading import load_connection
+from ..wiki.analysis_store import AnalysisStore
 from ..wiki.inspection import inspect_inputs
 from ..wiki.mapping import Role
 from ..wiki.requirements import Materials
@@ -166,7 +167,7 @@ def _inspection(args, inventory, checks, unavailable, analysis):
 
 def run(root, args):
     selecting = args.plan or args.requirements
-    if not (args.models or args.preview or args.choices or args.inspect or selecting):
+    if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
                 "message": "WIKI 복원 준비 · 조회만 하며 AI 분석이나 저장을 시작하지 않습니다.",
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
@@ -175,13 +176,15 @@ def run(root, args):
                 "notice": _NOTICE}, 0
     connection = load_connection(root)
     analysis = None
-    if args.models or selecting:
+    store = None
+    chat = None
+    if args.models or args.set_chat_model or selecting:
         options = parse_options(args.forwarded, root=root, wiki_root=connection.wiki_root, cwd=Path.cwd())
-        if selecting:
+        if selecting or args.chat:
             reconstruction_plan.check_lookup_options(args.forwarded, options)
         installation = discover_codex(explicit_path=args.codex, saved_path=connection.codex_path)
         try:
-            catalog = read_model_catalog(installation, root, options)
+            catalog = read_model_catalog(installation, root, options, defaults=selecting, chat=args.chat)
         except Problem as error:
             if error.reason == "codex_user_context_required":
                 return {"operation": "wiki.reconstruct", "stage": "models", "status": "needs_input",
@@ -189,16 +192,26 @@ def run(root, args):
             if error.reason == "codex_query_failed":
                 return reconstruction_plan.lookup_failed()
             raise
-        if args.models:
+        if args.chat:
+            store = AnalysisStore.open(root, connection)
+            chat = store.chat(catalog.context.thread_key)
+        if args.models and not chat:
             return {"operation": "wiki.reconstruct", "stage": "models", "status": "ready",
                     "message": "현재 Codex 모델 목록을 조회했습니다. AI 분석은 시작하지 않았습니다.",
-                    "catalog": asdict(catalog), "quality": "not_verified"}, 0
-        analysis, needed = reconstruction_plan.choose_analysis(catalog, args)
+                    "catalog": catalog.public(), "quality": "not_verified"}, 0
+        if args.models:
+            return reconstruction_plan.chat_models(catalog, args, chat)
+        analysis, needed = reconstruction_plan.choose_analysis(catalog, args, chat)
         if needed:
             return {"operation": "wiki.reconstruct", "stage": "plan", "status": "needs_input",
                     "notice": _NOTICE, **needed}, 3
         if load_connection(root) != connection:
             raise Problem("connection_changed", "모델 선택 중 WIKI 또는 Codex 연결이 바뀌었습니다. 현재 연결을 확인하고 다시 선택하세요.", 3)
+        if args.set_chat_model:
+            store.set_chat_model(chat, analysis)
+            return {"operation": "wiki.reconstruct", "stage": "chat_model", "status": "ready",
+                    "analysis": analysis, "message": "이 대화의 복원 기본값만 변경했습니다. "
+                    "일반 Codex 설정은 그대로이며 분석은 시작하지 않았습니다."}, 0
     if args.preview and args.feature and not args.scope:
         raise Problem("feature_scope_required", "기능 이름만으로 코드 범위를 넓히지 않습니다. "
                       "--choices --feature 이름으로 후보를 확인하고 --scope에 경로를 지정하세요.", 3)
@@ -229,7 +242,9 @@ def run(root, args):
         result["targets"] = _targets(args, choices, selected)
     if args.requirements and code == 0:
         inputs = requirements.Inputs(inventory, checks, choices, materials)
-        return requirements.run(root, connection, args, result, inputs, installation, options)
+        session = requirements.AnalysisSession(installation, options, catalog.context,
+                                               store or AnalysisStore.open(root, connection), chat)
+        return requirements.run(connection, args, result, inputs, session)
     if not args.summary and not (args.inspect or selecting):
         result.update(project_root=str(root), wiki_root=str(connection.wiki_root))
     return result, code

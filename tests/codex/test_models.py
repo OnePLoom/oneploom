@@ -4,6 +4,7 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -26,6 +27,10 @@ for line in sys.stdin:
     method=request['method']
     if method=='initialize':result={}
     elif method=='account/read':result=scenario['account']
+    elif method=='config/read':result={'config':scenario['config']}
+    elif method=='configRequirements/read':result={'requirements':scenario.get('requirements')}
+    elif method=='modelProvider/list':result={'defaultProviderId':'example'}
+    elif method=='thread/read':result={'thread':scenario['thread']}
     elif method=='model/list':
         cursor=request['params']['cursor']
         result=scenario['pages'][int(cursor or 0)]
@@ -58,9 +63,9 @@ class ModelTests(unittest.TestCase):
         self.data = {"account": {"requiresOpenaiAuth": True, "account": {"type": "chatgpt", "email": "private-value"}},
                      "pages": [{"data": [model()], "nextCursor": None}]}
 
-    def read(self):
+    def read(self, **options):
         self.scenario.write_text(json.dumps(self.data), encoding="utf-8")
-        return read_model_catalog(self.installation, self.root, self.options)
+        return read_model_catalog(self.installation, self.root, self.options, **options)
 
     def requests(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
@@ -96,6 +101,41 @@ class ModelTests(unittest.TestCase):
         requests = self.requests()
         self.assertEqual([item["method"] for item in requests], ["initialize", "initialized", "account/read", "model/list"])
         self.assertEqual(requests[2]["params"], {"refreshToken": False})
+
+    def test_chat_uses_only_matching_thread_metadata_and_keeps_identity_private(self):
+        subprocess.run(["git", "init", "--quiet", str(self.root)], check=True, capture_output=True)
+        thread_id = "00000000-0000-7000-8000-000000000001"
+        self.data["config"] = {"model": "other", "model_provider": None}
+        self.data["thread"] = {"id": thread_id, "modelProvider": "example", "cwd": str(self.root),
+                               "model": "model-a-backend", "reasoningEffort": "future-effort",
+                               "status": {"type": "notLoaded"}}
+        with patch.dict(os.environ, CODEX_THREAD_ID=thread_id):
+            catalog = self.read(chat=True)
+            self.assertEqual(catalog.context.model, "model-a-backend")
+            self.assertIn("저장", catalog.context.source)
+            self.assertNotIn("private-value", str(catalog))
+            self.assertNotIn(thread_id, str(catalog))
+            self.assertNotIn("context", catalog.public())
+            self.assertEqual(next(r["params"] for r in self.requests() if r["method"] == "thread/read"),
+                             {"threadId": thread_id, "includeTurns": False})
+            self.data["thread"]["status"]["type"] = "active"
+            self.assertIn("현재 대화", self.read(chat=True).context.source)
+            self.data["account"]["account"]["email"] = "different"
+            self.assertNotEqual(catalog.context.thread_key, self.read(chat=True).context.thread_key)
+            self.data["thread"]["modelProvider"] = "other"
+            with self.assertRaises(Problem) as caught:
+                self.read(chat=True)
+            self.assertEqual(caught.exception.reason, "chat_mismatch")
+
+    def test_terminal_ignores_thread_and_respects_managed_and_explicit_defaults(self):
+        self.data["config"] = {"model": "other", "model_reasoning_effort": "low"}
+        self.data["requirements"] = {"models": {"newThread": {"model": "managed", "modelReasoningEffort": "high"}}}
+        context = self.read(defaults=True).context
+        self.assertEqual((context.model, context.effort), ("managed", "high"))
+        self.options = RuntimeOptions((), ('--config=model="other"',), None)
+        context = self.read(defaults=True).context
+        self.assertEqual((context.model, context.effort), ("other", "low"))
+        self.assertNotIn("thread/read", [r["method"] for r in self.requests()])
 
     def test_all_pages_and_hidden_filter_with_extra_fields(self):
         self.data["pages"] = [

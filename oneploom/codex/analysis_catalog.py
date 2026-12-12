@@ -77,6 +77,8 @@ def prepare_catalog(command, directory, args, model, common):
             raise _unsupported()
         preview = _query(command, directory, restricted, "prompt-input", "oneploom-analysis-check")
         _check_preview(preview, common)
-        return sha256(text.encode()).hexdigest()
+        # 표시 이름 변경은 같은 실행 모델의 분석 조건을 바꾸지 않는다.
+        contract = {key: value for key, value in selected.items() if key != "display_name"}
+        return sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest()
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, AttributeError, TypeError, RecursionError) as error:
         raise _unsupported() from error

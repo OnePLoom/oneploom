@@ -60,7 +60,11 @@ def parse_args(argv):
     preview.add_argument("--inspect", action="store_true", help="지정한 코드 범위와 연결 문서의 본문을 로컬에서 점검. AI 호출과 파일 변경 없음")
     preview.add_argument("--plan", action="store_true", help="현재 Codex 목록에서 모델을 고르고 범위·착수량과 본문 점검 결과 확인. 분석과 저장 없음")
     preview.add_argument("--requirements", action="store_true", help="현재 원문과 공통 지침 확인 후 동의한 경우만 요구사항 후보 분석. WIKI 저장 없음")
-    reconstruct.add_argument("--approve-analysis", action="append", metavar="REF", help="--requirements --json에서 사용자가 전송에 동의한 분석 번호")
+    preview.add_argument("--set-chat-model", action="store_true", help="현재 대화의 복원 모델만 설정. 모델을 생략하면 Codex 설정을 다시 확인")
+    reconstruct.add_argument("--chat", action="store_true", help="복원 스킬에서 현재 대화의 모델과 동의 범위 확인 (--json)")
+    approval = reconstruct.add_mutually_exclusive_group()
+    approval.add_argument("--approve-analysis", action="append", metavar="REF", help="--requirements --json에서 사용자가 전송에 동의한 분석 번호")
+    approval.add_argument("--continue-analysis", action="append", metavar="REF", help="동일 대화에서 직접 요청한 후속 복원의 확인 번호")
     reconstruct.add_argument("--model-id", action="append", metavar="ID", help="계획 또는 분석에서 현재 목록의 모델 ID 선택")
     reconstruct.add_argument("--effort", action="append", metavar="LEVEL", help="선택한 모델이 지원하는 추론 강도")
     reconstruct.add_argument("--history", metavar="N", type=int, action="append", help="--inspect 또는 --plan에서 현재 코드 경로의 관련 커밋을 최대 N개 점검")
@@ -127,6 +131,14 @@ def parse_args(argv):
         if args.command == "reconstruct":
             select_model = args.plan or args.requirements
             check_contents = args.inspect or select_model
+            args.chat = args.chat or args.set_chat_model
+            if args.chat and not (args.json and (select_model or args.models or args.set_chat_model)):
+                raise Problem("invalid_chat", "대화별 설정은 복원 스킬에서 --json과 함께 사용하세요.", 2)
+            if args.continue_analysis is not None:
+                if not (args.requirements and args.chat and len(args.continue_analysis) == 1
+                        and args.continue_analysis[0].strip()):
+                    raise Problem("invalid_approval", "현재 대화의 후속 복원에서 확인한 분석 번호 한 개가 필요합니다.", 2)
+                args.continue_analysis = args.continue_analysis[0]
             if args.requirements and (args.summary or args.history is not None):
                 raise Problem("invalid_analysis", "요구사항 분석은 현재 원문을 사용합니다. --summary와 --history는 조회에서만 사용하세요.", 2)
             if args.approve_analysis is not None:
@@ -145,7 +157,7 @@ def parse_args(argv):
             for option in ("model_id", "effort"):
                 values = getattr(args, option)
                 if values is not None:
-                    if not select_model or len(values) != 1 or not values[0].strip():
+                    if not (select_model or args.set_chat_model) or len(values) != 1 or not values[0].strip():
                         raise Problem("invalid_model_choice", "계획 또는 분석에서 모델과 추론 강도는 한 번씩만 지정하세요.", 2)
                     setattr(args, option, values[0])
             if args.history is not None:
@@ -156,6 +168,6 @@ def parse_args(argv):
                 if len(args.max_documents) != 1 or args.max_documents[0] < 1:
                     parser.error("positive limit required")
                 args.max_documents = args.max_documents[0]
-            if not (args.models or select_model) and (args.codex or args.forwarded):
+            if not (args.models or select_model or args.set_chat_model) and (args.codex or args.forwarded):
                 parser.error("file preview does not run Codex")
     return args

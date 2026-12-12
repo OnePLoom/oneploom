@@ -126,7 +126,7 @@ oneploom reconstruct --preview --scope src/payment --feature payment --document 
 
 경로 후보는 이름이 일치하는 위치다. 실제 분석할 코드 범위는 `--scope`로 지정한다. `--document`를 생략하면 요구사항 검토 뒤 범위에 필요한 핵심 문서 전체가 목표다. `--max-documents`는 이번에 시작할 문서 수만 제한한다. 위치표가 없는 프로젝트도 코드 경로만으로 규모를 확인할 수 있다.
 
-새 하네스를 적용한 프로젝트의 Codex에서는 `/skills`에서 `oneploom-reconstruct`를 선택하거나 `$oneploom-reconstruct src 폴더에서 private 폴더는 빼고 규모만 보여 줘`처럼 요청한다. 이 개발본은 복원 계획 확인까지 지원한다. 명령 자체는 추가 AI 분석을 호출하지 않는다. 대화 자체는 Codex 사용량에 포함될 수 있다.
+새 하네스를 적용한 Codex 대화에서는 `/skills`에서 `oneploom-reconstruct`를 선택하거나 `$oneploom-reconstruct src 폴더에서 private 폴더는 빼고 규모만 보여 줘`처럼 요청한다. 미리보기와 모델 조회는 별도 AI 분석을 시작하지 않는다. 대화 자체는 Codex 사용량에 포함될 수 있다.
 
 ### 본문과 이력 점검
 
@@ -149,9 +149,25 @@ oneploom reconstruct --inspect --scope src/payment --exclude src/payment/private
 oneploom reconstruct --plan --scope src/payment --exclude src/payment/private --max-documents 1
 ```
 
-현재 Codex가 제공하는 목록에서 모델과 해당 모델의 추론 강도를 번호로 선택한다. 선택을 취소하려면 `n`을 입력한다. 위 예시는 결제 범위를 로컬에서 점검하고, 요구사항 검토 후 필요한 핵심 문서 중 이번에 한 문서까지 시작하는 조건을 보여 준다. 분석 요청, 계획 저장과 문서 변경은 하지 않는다.
+위 명령은 결제 범위를 로컬에서 점검한다. 터미널에서는 Codex 실행 설정과 기본값을 사용한다. 유효한 조합을 확인할 수 없으면 목록에서 선택한다. 계획 확인은 분석이나 저장을 시작하지 않는다.
 
-채팅 등 비대화형 환경에서는 `--json`을 사용한다. 종료 코드 3과 `required`가 나오면 같은 범위에 목록에서 고른 `--model-id`와 지원하는 경우 `--effort`를 지정한다. `required`가 `model_catalog`이면 일반 터미널에서 기존 설정으로 `oneploom reconstruct --models`를 확인한 뒤 같은 계획 명령을 실행한다. 파일만 점검하려면 모델 선택 없이 `--inspect`를 사용한다.
+### 복원 모델을 바꾸려면
+
+**Codex 대화**에서 `$oneploom-reconstruct 복원 모델 목록 보여줘`를 입력한다. 현재 모델과 강도를 확인하고, 방금 본 목록에서 2번을 골랐다면 다음처럼 말한다.
+
+| 원하는 동작 | 같은 채팅에 입력할 예시 |
+| --- | --- |
+| 이번에만 변경 | 이번 결제 복원만 2번으로 해줘 |
+| 이 대화의 다음 복원에도 사용 | 앞으로 이 대화에서는 2번으로 복원해줘 |
+| Codex 설정을 다시 적용 | 복원 모델을 Codex 설정에 다시 맞춰줘 |
+
+모델 이름과 목록에 나온 추론 강도를 직접 말해도 된다. 일반 개발에 사용하는 Codex 모델은 그대로 유지된다. 같은 프로젝트와 계정으로 같은 대화를 재개하면 저장한 선택을 이어 쓴다. 새 대화는 해당 대화의 설정으로 시작한다. 현재 설정을 확인할 수 없어 마지막으로 저장된 값을 사용하면 출처도 함께 표시한다.
+
+**터미널**에서 `oneploom reconstruct --models`로 ID와 강도를 확인한다. 원래 명령 끝에 `--model-id 모델ID --effort 강도`를 추가한다. 강도 선택이 없는 모델은 `--effort`를 생략한다. 이 선택은 해당 명령에만 적용된다.
+
+`oneploom reconstruct --requirements --scope src/payment`로 요구사항 후보를 만들 수 있다. 모델과 강도에 따라 품질과 토큰 사용량이 달라지고 한도에 도달하면 중단될 수 있다. 터미널에서 원문 전송 확인에 빈 Enter를 누르면 취소한다. 채팅에서 첫 분석에 동의하면 같은 대화에서 직접 복원을 요청한 다음 범위도 모델과 대상을 알린 뒤 분석한다. 조회와 설정 변경은 분석 동의가 아니다. 후보를 검토한 후의 상세 복원과 WIKI 저장은 아직 개발 중이다.
+
+자동화에서 `--json`을 쓸 때는 종료 코드와 `required`를 함께 확인한다. `model_id` 또는 `effort`가 필요하면 같은 범위에 선택한 모델과 강도를 지정한다. `model_catalog`이면 일반 터미널에서 기존 설정으로 `oneploom reconstruct --models`를 확인한 뒤 같은 계획 명령을 실행한다. `analysis_consent`이면 원문 전송 동의를 기다린다. 파일만 점검하려면 모델 선택 없이 `--inspect`를 사용한다.
 
 Windows에서 `required`가 `user_context`이면 현재 명령이 평소와 다른 사용자 폴더를 보고 있다. 별도로 로그인하거나 DB를 옮길 필요가 없다. Codex가 같은 조회의 실행 승인을 요청하면 명령과 범위를 확인한다. 해당 절차를 사용할 수 없으면 평소 Codex를 여는 터미널의 같은 폴더에서 같은 명령을 실행한다. 조회 승인은 분석과 저장을 허용하지 않는다.
 

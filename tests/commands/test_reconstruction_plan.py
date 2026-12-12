@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from oneploom.cli import main
 from oneploom.codex.models import ModelCatalog, ModelOption
+from oneploom.codex.model_context import ModelContext
+from oneploom.commands.reconstruction_plan import choose_analysis
 from oneploom.commands.arguments import parse_args
 from oneploom.errors import Problem
 from oneploom.projects.connection import Connection
@@ -25,6 +27,24 @@ CATALOG = ModelCatalog("chatgpt", True, (
 
 
 class PlanParsingTests(unittest.TestCase):
+    def test_resolve_default_by_engine_and_decline_ambiguous_recommendation(self):
+        args = parse_args(["reconstruct", "--plan", "--scope", ".", "--json"])
+        for slug, effort, expected in [("second-engine", "large", ("second", "large")),
+                                       ("second-engine", None, ("second", "small")),
+                                       (None, None, ("first", "suggested"))]:
+            context = ModelContext(slug, effort, "설정", "local")
+            catalog = ModelCatalog("chatgpt", True, CATALOG.models, context)
+            selected, needed = choose_analysis(catalog, args)
+            self.assertIsNone(needed)
+            self.assertEqual((selected["model_id"], selected["effort"]), expected)
+        second = ModelOption("another", "other", "Other", (), None, True)
+        for slug, models in [("gone", CATALOG.models), (None, (*CATALOG.models, second))]:
+            context = ModelContext(slug, None, "설정", "local")
+            selected, needed = choose_analysis(ModelCatalog("chatgpt", True, models, context), args)
+            self.assertIsNone(selected)
+            self.assertEqual(needed["required"], "model_id")
+            self.assertNotIn("account_key", str(needed))
+
     def test_no_selection_overrides_or_implicit_read(self):
         for flags in (["--plan"], ["--model-id", "first"], ["--models", "--effort", "x"],
                       ["--preview", "--scope", ".", "--model-id", "first"],
