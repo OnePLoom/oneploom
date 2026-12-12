@@ -166,3 +166,60 @@ class SelectionTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(json.loads(stream.getvalue())["reason"], "map_changed")
         self.assertNotIn(self.base.name, stream.getvalue())
+
+    def test_mixed_roles_do_not_substitute_one_features_contract_for_another(self):
+        args = ("--inspect", "--scope", "src", "--feature", "payment", "--feature", "refund")
+        rows = [self.entries[3], dict(root="wiki", path="amount.md", scope="payment", role="contract"),
+                dict(root="wiki", path="refund.md", scope="refund", role="requirements")]
+        self.write_json(self.mapping, {"entries": rows})
+        inspected = self.query(*args)
+        self.assertEqual(inspected["wiki_references"]["by_scope"], [
+            {"scope": "payment", "roles": ["contract", "requirements"]},
+            {"scope": "refund", "roles": ["requirements"]},
+        ])
+        self.assertEqual(inspected["wiki_references"]["unresolved_contracts"], 1)
+        self.assertEqual(inspected["wiki_references"]["unresolved_requirements"], 0)
+        rows.append(dict(root="wiki", path="amount.md", scope="common", role="contract"))
+        self.write_json(self.mapping, {"entries": rows})
+        summary = self.query(*args, "--summary")
+        self.assertEqual(summary["wiki_references"]["unresolved_contracts"], 1)
+        self.assertNotIn("by_scope", summary["wiki_references"])
+        self.assertNotIn("refund", str(summary))
+        rows.append(dict(root="wiki", path="amount.md", scope="refund", role="contract"))
+        self.write_json(self.mapping, {"entries": rows})
+        ready = self.query(*args)
+        self.assertEqual(ready["wiki_references"]["unresolved_contracts"], 0)
+        self.assertEqual(ready["checked"]["wiki"], 3)
+        partial = self.query(*args, "--document", "refund.md")
+        self.assertEqual(partial["checked"]["wiki"], 1)
+        self.assertEqual(partial["wiki_references"]["unresolved_contracts"], 2)
+        self.assertEqual(partial["wiki_references"]["unresolved_requirements"], 1)
+        self.assertEqual(partial["wiki_references"]["by_scope"][0], {"scope": "payment", "roles": []})
+        self.assertNotIn("amount.md", str(partial))
+
+    def test_document_selection_uses_its_own_scopes_and_masks_suspect_names(self):
+        name = "token=SYNTHETIC_VALUE"
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", path="amount.md", scope=name, role="requirements"),
+            dict(root="code", path="README.md", scope=name, role="contract"),
+        ]})
+        self.assertNotIn(name, str(self.query("--choices")))
+        self.assertNotIn(name, str(self.query("--choices", "--feature", name + "X", code=3)))
+        result = self.query("--inspect", "--scope", ".", "--document", "amount.md")
+        self.assertNotIn(name, str(result))
+        self.assertEqual(result["wiki_references"]["unresolved_contracts"], 1)
+        self.assertEqual(result["wiki_references"]["by_scope"], [{"scope": "(생략)", "roles": ["requirements"]}])
+
+    def test_failed_section_and_excluded_content_cannot_count_as_checked(self):
+        self.write_json(self.mapping, {"entries": [self.entries[0], self.entries[2], self.entries[3]]})
+        args = ("--inspect", "--scope", "src", "--feature", "payment")
+        bad = self.query(*args, code=3)
+        self.assertEqual(bad["findings"], {"section_missing": 1})
+        self.assertEqual(bad["checked"]["wiki"], 1)
+        self.assertEqual(bad["wiki_references"]["by_scope"], [{"scope": "payment", "roles": ["requirements"]}])
+        (self.wiki / "amount.md").write_bytes("# 공통\n원\n# 반환\nREFUND_BODY".encode())
+        ok = self.query(*args)
+        item = next(i for i in ok["files"] if i["path"] == "amount.md")
+        self.assertEqual(item["sections"]["ranges"], [[1, 2]])
+        self.assertNotIn("REFUND_BODY", str(ok))
+        self.assertEqual(ok["wiki_references"]["by_scope"][0], {"scope": "common", "roles": ["contract"]})

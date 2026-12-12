@@ -11,8 +11,9 @@ from ..errors import Problem
 from ..platforms.windows.files import protected_root
 from ..projects.loading import load_connection
 from ..wiki.inspection import inspect_inputs
+from ..wiki.mapping import Role
 from ..wiki.screening import Finding, suspect_text
-from ..wiki.selection import document_choices, select_documents
+from ..wiki.selection import checked_roles, document_choices, select_documents
 from ..wiki.sources import SourceStatus, collect_sources
 from . import reconstruction_plan
 
@@ -49,8 +50,9 @@ def _choices(choices):
                if unknown else "등록 문서와 경로 후보입니다. 코드 범위는 --scope로 지정하세요.")
     return {"operation": "wiki.reconstruct", "stage": "choices",
             "status": "needs_input" if unknown else "ready", "message": message,
-            "notice": _NOTICE, "features": choices.features, "unknown_features": choices.unknown_features,
-            "code_hints": choices.code_hints, "unavailable": choices.unavailable,
+            "notice": _NOTICE, "features": [_display_name(name) for name in choices.features],
+            "unknown_features": [_display_name(name) for name in choices.unknown_features],
+            "code_hints": [_display_path(path) for path in choices.code_hints], "unavailable": choices.unavailable,
             "documents": [_document_summary(doc) for doc in choices.documents]}, 3 if unknown else 0
 
 
@@ -58,9 +60,12 @@ def _display_path(value):
     return "(경로 생략)" if suspect_text(value) else value
 
 
+def _display_name(value):
+    return "(생략)" if suspect_text(value) else value
+
+
 def _document_summary(doc):
-    references = [{"role": ref.role, "scope": "(생략)" if suspect_text(ref.scope) else ref.scope,
-                   "section": "(생략)" if suspect_text(ref.section) else ref.section}
+    references = [{"role": ref.role, "scope": _display_name(ref.scope), "section": _display_name(ref.section)}
                   for ref in doc.references]
     return {"path": _display_path(doc.path), "references": references}
 
@@ -71,7 +76,7 @@ def _targets(args, choices, selected):
                "unavailable": choices.unavailable if choices else None}
     if not args.summary and not args.inspect:
         features = sorted(set(args.feature or ()))
-        targets.update(features=["(생략)" if suspect_text(name) else name for name in features],
+        targets.update(features=[_display_name(name) for name in features],
                        documents=[_document_summary(doc) for doc in selected])
     return targets
 
@@ -87,6 +92,7 @@ _GUIDANCE = {
     Finding.SECTION_MISSING: "위치표의 절을 찾지 못했습니다. 해당 문서의 제목과 위치표의 section을 확인하세요.",
     Finding.SECTION_DUPLICATE: "같은 제목을 여러 곳에서 찾았습니다. 후보 줄을 확인하고 고유한 제목으로 연결하세요.",
     Finding.SECTION_FORMAT: "절의 범위를 확인할 수 없습니다. Markdown 제목 형식과 위치표의 연결을 확인하세요.",
+    Finding.SECTION_EMPTY: "다른 기능의 절을 제외하면 남는 내용이 없습니다. 위치표의 범위와 원문을 확인하세요.",
 }
 
 
@@ -96,6 +102,17 @@ def _file_summary(item):
     if item.sections:
         result["sections"] = {"count": item.sections.count, "ranges": item.sections.ranges,
                               "candidates": item.sections.candidates}
+    return result
+
+
+def _reference_summary(by_scope, *, summary):
+    features = [roles for name, roles in by_scope.items() if name != "common"]
+    result = {"features": len(features),
+              "unresolved_requirements": sum(Role.REQUIREMENTS not in roles for roles in features),
+              "unresolved_contracts": sum(Role.CONTRACT not in roles for roles in features)}
+    if not summary:
+        result["by_scope"] = [{"scope": _display_name(name), "roles": sorted(roles)}
+                              for name, roles in sorted(by_scope.items()) if roles or name != "common"]
     return result
 
 
@@ -195,6 +212,9 @@ def run(root, args):
             if choices and document_choices(wiki, inventory, args.feature or ()) != choices:
                 raise Problem("source_changed", "점검 도중 문서 선택지가 바뀌었습니다. --choices로 다시 확인하세요.", 3)
             result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0, analysis)
+            if choices:
+                roles = checked_roles(documents, checks, args.feature or ())
+                result["wiki_references"] = _reference_summary(roles, summary=args.summary)
         else:
             result, code = _preview(inventory, summary=args.summary), 0
     if args.plan or args.feature or args.document or args.max_documents:
@@ -235,8 +255,15 @@ def print_result(result):
             return
     if result["stage"] in ("inspect", "plan"):
         print(f"본문 점검 통과: 코드 {result['checked']['code']}개, WIKI {result['checked']['wiki']}개. 목록 제외 {result['excluded']}건")
-        if "sections" in result:
-            print(f"위치표와 대조한 절: {result['sections']}개")
+        if result.get("sections"):
+            print(f"위치표와 대조한 선택 절: {result['sections']}개")
+        if "wiki_references" in result:
+            refs = result["wiki_references"]
+            for item in refs.get("by_scope", ()):
+                print(f"  {item['scope']} / {', '.join(item['roles']) or '직접 연결 미확인'}")
+            if refs["unresolved_requirements"] or refs["unresolved_contracts"]:
+                print(f"이번 범위에서 직접 연결이 확인되지 않은 기능: 요구사항 {refs['unresolved_requirements']}개, "
+                      f"계약 {refs['unresolved_contracts']}개. 필요한 경우 공통 원문과 코드를 대조하세요.")
         for item in result.get("files", ()):
             if item["finding"]:
                 print(f"  {item['root']} / {item['path'] or '(경로 생략)'} ({item['finding']})")

@@ -135,6 +135,8 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(self.lookup.call_args.args[2].profile, "chosen")
         self.assertEqual((result["stage"], result["status"]), ("plan", "checked"))
         self.assertEqual(result["checked"], {"code": 1, "wiki": 1})
+        self.assertEqual(result["wiki_references"],
+                         {"features": 1, "unresolved_contracts": 0, "unresolved_requirements": 1})
         self.assertEqual(result["bytes"], len(b"price = 100\namount\n"))
         self.assertEqual((result["analysis"]["model_id"], result["analysis"]["model"],
                           result["analysis"]["effort"]), ("second", "second-engine", "large"))
