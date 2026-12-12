@@ -20,6 +20,7 @@ class Reference:
 class DocumentChoice:
     path: str
     references: tuple[Reference, ...]
+    excluded_sections: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -60,18 +61,26 @@ def document_choices(wiki, inventory, features):
     known = {item.scope for item in entries if item.scope != "common"}
     unknown = tuple(sorted(requested - known))
     grouped = {}
+    excluded = {}
     missing = set()
     for item in entries:
         # 코드 쪽 README 등은 참고 자료다. WIKI 문서 선택으로 쓰기 대상에 넣지 않는다.
-        if unknown or item.root != "wiki" or (requested and item.scope != "common" and item.scope not in requested):
+        if unknown or item.root != "wiki":
             continue
         relative = PureWindowsPath(item.path)
+        if requested and item.scope != "common" and item.scope not in requested:
+            if item.section:
+                excluded.setdefault(relative, set()).add(item.section)
+            continue
         if relative not in available or relative in maps or ".." in relative.parts:
             missing.add(relative)
             continue
         matches = grouped.setdefault(available[relative], set())
         matches.add(Reference(item.scope, item.role, item.section or ""))
-    documents = tuple(DocumentChoice(path, tuple(sorted(refs))) for path, refs in sorted(grouped.items()))
+    documents = tuple(
+        DocumentChoice(path, tuple(sorted(refs)), frozenset(excluded.get(PureWindowsPath(path), ())))
+        for path, refs in sorted(grouped.items())
+    )
     hints = _code_hints(inventory, requested) if requested else ()
     return Choices(tuple(sorted(known)), documents, hints, len(missing), unknown)
 

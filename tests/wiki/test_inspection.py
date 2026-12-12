@@ -78,6 +78,55 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(actual, code, out.getvalue())
         return out.getvalue() if text else json.loads(out.getvalue())
 
+    def test_payment_ranges_leave_out_refund_without_printing_its_title_or_content(self):
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", role="contract", scope=scope, path="금액 계약.md", section=section)
+            for scope, section in (("payment", "승인"), ("common", "단위"), ("refund", "취소"))]})
+        path = self.wiki / "금액 계약.md"
+        path.write_bytes("# 단위\n원\n# 승인\n## 취소\nPRIVATE_VALUE\n## 영수증".encode())
+        args = ("--feature", "payment", "--document", path.name)
+        before = self.files()
+        result = self.run_cli(*args)
+        checked = next(item for item in result["files"] if item["root"] == "wiki")
+        self.assertEqual(checked["sections"], {"count": 2, "ranges": [[1, 3], [6, 6]], "candidates": []})
+        self.assertNotIn("취소", str(result))
+        self.assertIn("1~3, 6~6줄", self.run_cli(*args, text=True))
+        summary = self.run_cli(*args, "--summary")
+        self.assertEqual(summary["sections"], 2)
+        for key in ("files", "ranges", "승인", path.name):
+            self.assertNotIn(key, str(summary))
+        self.assertEqual(before, self.files())
+        path.write_bytes(path.read_bytes() + "\n## 승인".encode())
+        duplicate = self.run_cli(*args, text=True, code=3)
+        self.assertIn("중복 제목 후보 줄: 3, 7", duplicate)
+        self.assertNotIn("선택 구간", duplicate)
+
+    def test_secret_outside_the_selected_section_still_blocks_the_file(self):
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", role="contract", scope="payment", path="금액 계약.md", section="승인")]})
+        (self.wiki / "금액 계약.md").write_bytes("# 승인\n# 기타\ntoken = PRIVATE_VALUE".encode())
+        with patch.object(inspection, "check_sections", side_effect=AssertionError):
+            result = self.run_cli("--feature", "payment", code=3)
+        self.assertEqual(result["findings"], {"sensitive_content": 1})
+        self.assertNotIn("sections", result)
+
+    def test_change_after_resolving_title_invalidates_the_ranges(self):
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", role="contract", scope="payment", path="금액 계약.md", section="승인")]})
+        path = self.wiki / "금액 계약.md"
+        path.write_bytes("# 승인".encode())
+        resolve = inspection.check_sections
+
+        def rename_title(document, body):
+            result = resolve(document, body)
+            path.write_bytes("# 환불".encode())
+            return result
+
+        with patch.object(inspection, "check_sections", side_effect=rename_title):
+            result = self.run_cli("--feature", "payment", code=3)
+        self.assertEqual(result["reason"], "source_changed")
+        self.assertNotIn("sections", result)
+
     def test_filtered_files_and_document_scope_are_checked_without_persisting_data(self):
         skip = self.source / "skip.py"
         for file in (skip, self.root / "else.py", self.source / ".env", self.source / ".npmrc",

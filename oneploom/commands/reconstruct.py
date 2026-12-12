@@ -49,7 +49,9 @@ def _choices(choices):
                if unknown else "등록 문서와 경로 후보입니다. 코드 범위는 --scope로 지정하세요.")
     return {"operation": "wiki.reconstruct", "stage": "choices",
             "status": "needs_input" if unknown else "ready", "message": message,
-            "notice": _NOTICE, **asdict(choices)}, 3 if unknown else 0
+            "notice": _NOTICE, "features": choices.features, "unknown_features": choices.unknown_features,
+            "code_hints": choices.code_hints, "unavailable": choices.unavailable,
+            "documents": [_document_summary(doc) for doc in choices.documents]}, 3 if unknown else 0
 
 
 def _display_path(value):
@@ -82,7 +84,19 @@ _GUIDANCE = {
     Finding.UNAVAILABLE: "누락 또는 접근 실패가 있습니다. 파일과 읽기 권한을 확인하세요.",
     Finding.CONFLICT: "Git 충돌 상태입니다. 해당 파일을 확인한 뒤 다시 점검하세요.",
     Finding.SPECIAL: "과거에 파일 종류나 범위가 달랐습니다. 해당 변경은 별도로 확인하세요.",
+    Finding.SECTION_MISSING: "위치표의 절을 찾지 못했습니다. 해당 문서의 제목과 위치표의 section을 확인하세요.",
+    Finding.SECTION_DUPLICATE: "같은 제목을 여러 곳에서 찾았습니다. 후보 줄을 확인하고 고유한 제목으로 연결하세요.",
+    Finding.SECTION_FORMAT: "절의 범위를 확인할 수 없습니다. Markdown 제목 형식과 위치표의 연결을 확인하세요.",
 }
+
+
+def _file_summary(item):
+    result = {"root": item.entry.root, "path": None if suspect_text(item.entry.path) else item.entry.path,
+              "finding": item.finding}
+    if item.sections:
+        result["sections"] = {"count": item.sections.count, "ranges": item.sections.ranges,
+                              "candidates": item.sections.candidates}
+    return result
 
 
 def _inspection(args, inventory, checks, unavailable, analysis):
@@ -101,9 +115,10 @@ def _inspection(args, inventory, checks, unavailable, analysis):
         if not args.summary:
             result["history"]["revisions"] = history.commits
         findings.update(history.findings)
+    if any(item.sections for item in checks.files):
+        result["sections"] = sum(item.sections.count for item in checks.files if item.sections)
     if not args.summary:
-        result["files"] = [{"root": item.entry.root, "path": None if suspect_text(item.entry.path) else item.entry.path,
-                            "finding": item.finding} for item in checks.files]
+        result["files"] = [_file_summary(item) for item in checks.files]
     result["findings"] = dict(findings)
     result["guidance"] = [_GUIDANCE[reason] for reason in findings]
     if unavailable:
@@ -220,9 +235,17 @@ def print_result(result):
             return
     if result["stage"] in ("inspect", "plan"):
         print(f"본문 점검 통과: 코드 {result['checked']['code']}개, WIKI {result['checked']['wiki']}개. 목록 제외 {result['excluded']}건")
+        if "sections" in result:
+            print(f"위치표와 대조한 절: {result['sections']}개")
         for item in result.get("files", ()):
             if item["finding"]:
                 print(f"  {item['root']} / {item['path'] or '(경로 생략)'} ({item['finding']})")
+            sections = item.get("sections")
+            if sections and sections["candidates"]:
+                print("    중복 제목 후보 줄: " + ", ".join(map(str, sections["candidates"])))
+            if sections and sections["ranges"]:
+                spans = ", ".join(f"{start}~{end}" for start, end in sections["ranges"])
+                print(f"  WIKI / {item['path']} (선택 구간: {spans}줄)")
         history = result["history"]
         if isinstance(history, dict):
             print(f"현재 코드 경로의 로컬 이력: 커밋 {history['commits']}개, 변경 전후 파일 버전 {history['blobs']}개")

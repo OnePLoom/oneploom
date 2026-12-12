@@ -73,6 +73,27 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
         self.assertNotIn(str(self.base), text)
         return json.loads(text) if "--json" in flags else text
 
+    def test_plan_requires_a_unique_section_and_preserves_summary_boundary(self):
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", path="amount.md", scope="payment", role="contract", section="승인")]})
+        path = self.wiki / "amount.md"
+        for body, reason in (("# 보류", "section_missing"), ("# 승인\n# 승인", "section_duplicate")):
+            with self.subTest(reason=reason):
+                path.write_bytes(body.encode())
+                result = self.query("--json", "--summary", *self.options, code=3)
+                self.assertEqual(result["findings"], {reason: 1})
+                self.assertEqual(result["status"], "needs_input")
+                self.assertEqual(result["checked"]["wiki"], 0)
+                self.assertEqual(result["sections"], 0)
+                for hidden in ("승인", "amount.md", "candidates", "files"):
+                    self.assertNotIn(hidden, str(result))
+        path.write_bytes("# 승인\n후불\n# 기타".encode())
+        result = self.query("--json", *self.options)
+        self.assertEqual(result["sections"], 1)
+        checked = next(item for item in result["files"] if item["root"] == "wiki")
+        self.assertEqual(checked["sections"]["ranges"], [[1, 2]])
+        self.assertNotIn("후불", str(result))
+
     def test_model_and_effort_are_selected_from_the_same_list(self):
         result = self.query("--max-documents", "1", stream=Terminal("\n5\n2\n0\n2\n"), terminal=True)
         self.assertIn("기본값 없음", result)
