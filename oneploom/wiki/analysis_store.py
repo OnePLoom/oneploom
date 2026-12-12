@@ -174,7 +174,11 @@ class AnalysisStore:
             if not isinstance(text, str) or entry.digest(text) != digest:
                 raise ValueError
             result = parse_json(text)
-            if (not isinstance(result, dict) or result.keys() != {"items", "usage"}
+            if isinstance(result, dict):
+                # 과거 후보에 없던 보조 근거는 추정하지 않는다.
+                result.setdefault("source_checks", [])
+            if (not isinstance(result, dict) or result.keys() != {"items", "source_checks", "usage"}
+                    or not isinstance(result["source_checks"], list)
                     or not isinstance(result["items"], list) or type(revision) is not int or revision < 0):
                 raise ValueError
             feedback = Feedback.restore(digest, result["items"], revision, parse_json(body) if revision else None)

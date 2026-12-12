@@ -19,7 +19,7 @@ from ..projects.loading import load_connection
 from ..wiki.analysis_store import AnalysisStore, Chat, ChatSettings
 from ..wiki.feedback import Decision, review_changed
 from ..wiki.inspection import Inspection, recheck_inputs
-from ..wiki.requirements import Materials, SCHEMA, record, review
+from ..wiki.requirements import Materials, SCHEMA, SourceRole, record, review
 from ..wiki.selection import Choices, document_choices
 from ..wiki.sources import SourceInventory
 from . import feedback
@@ -86,6 +86,10 @@ def display_consent(result):
     print(result["notice"])
 
 
+_SOURCE_LABELS = {SourceRole.VERIFICATION: "검사 근거", SourceRole.CONTEXT: "참고 자료",
+                  SourceRole.UNRESOLVED: "미해결 조건"}
+
+
 def print_review(result):
     print_model(result["analysis"])
     summary = result["review"]
@@ -93,6 +97,13 @@ def print_review(result):
     print(f"원래 분석 · 충돌 {summary['conflicts']}건 · 미확인 {summary['unknowns']}건 · "
           f"인용되지 않은 구간 {len(uncited)}/{summary['source_count']}개")
     feedback.print_draft(result["items"], result["feedback"])
+    for check in summary["source_checks"]:
+        source = check["evidence"]
+        related = ", ".join(str(number) for number in check["related"])
+        print(f"  [{_SOURCE_LABELS[check['role']]} · 항목 {related}] {check['reason']} "
+              f"({source['root']}/{source['path']}:{source['line']})")
+    if summary["unresolved_items"]:
+        print("미해결 조건이 연결된 항목은 따로 검토합니다. 보류하면 해당 항목을 후속 복원에서 제외합니다.")
     if uncited:
         if not result["feedback"]["draft"]["pending"]:
             print("미답변은 없지만 원래 분석에서 아래 구간을 인용하지 않았습니다.")
@@ -106,14 +117,16 @@ def print_review(result):
 
 
 def _review_status(summary, opinions):
-    if summary["uncited_sources"] or opinions["counts"][Decision.PENDING]:
+    unresolved = set(summary["unresolved_items"]).difference(opinions["draft"]["deferred"])
+    if unresolved or summary["uncited_sources"] or opinions["counts"][Decision.PENDING]:
         return "needs_review"
     return "deferred" if opinions["counts"][Decision.DEFERRED] else "reviewed"
 
 
 def _result(saved, materials, choice, ref, *, reused):
-    items = review({"items": saved["items"]}, materials.sources, stored=True)
-    summary = materials.review_summary(saved["items"])
+    candidate = {"items": saved["items"], "source_checks": saved["source_checks"]}
+    items, checks = review(candidate, materials.sources, stored=True)
+    summary = materials.review_summary(candidate, checks)
     opinions = saved["feedback"].summary()
     return {"operation": "wiki.reconstruct", "stage": "requirements", "status": _review_status(summary, opinions),
             "analysis": choice, "review": summary,

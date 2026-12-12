@@ -12,6 +12,7 @@ from oneploom.codex.model_context import ModelContext
 from oneploom.commands.arguments import parse_args
 from oneploom.errors import Problem
 from oneploom.platforms.windows import files
+from oneploom.projects.loading import load_connection
 from oneploom.wiki.analysis_store import AnalysisStore
 from tests.commands.test_reconstruction_plan import CATALOG
 from tests.projects.fixtures import ConnectionFixture
@@ -81,7 +82,7 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
             self.enterContext(patch("oneploom.commands." + name + ".discover_codex", return_value="test"))
         self.policy = self.enterContext(patch("oneploom.codex.analysis.inspect_policy",
                                               return_value=Policy("policy", ("Codex 공통 AGENTS.md",))))
-        self.candidate = {"items": [{"basis": "observed", "statement": "가격을 100으로 설정합니다.",
+        self.candidate = {"source_checks": [], "items": [{"basis": "observed", "statement": "가격을 100으로 설정합니다.",
                                      "evidence": [{"source": 1, "line": 1, "quote": "price = 100"}]}]}
         self.send = self.enterContext(patch("oneploom.codex.analysis.analyze",
                                             return_value=(self.candidate, {"input_tokens": 135})))
@@ -372,6 +373,81 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertIn("wiki/rules.md:1~2", display)
         self.send.assert_called_once()
 
+    def test_verified_context_and_boundary_test_do_not_require_another_answer_or_analysis(self):
+        (self.code.parent / "test_order.py").write_text("assert total(1) == 100\n", encoding="utf-8")
+        self.document.write_bytes(b"# Pay\nAmounts in won\n# Return\nEXCLUDED_REFUND\n")
+        self.candidate["source_checks"] = [
+            {"role": "context", "related": [1], "reason": "금액 표시 단위입니다.",
+             "evidence": {"source": 3, "line": 2, "quote": "Amounts in won"}},
+            {"role": "verification", "related": [1], "reason": "한 개의 합계를 검사합니다.",
+             "evidence": {"source": 2, "line": 1, "quote": "total(1)"}}]
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        schema, prompt = self.send.call_args.args[-2:]
+        self.assertIn("source_checks", schema["required"])
+        self.assertIn(b"source_checks", prompt)
+        self.assertEqual(first["status"], "needs_review")
+        self.assertEqual(first["review"]["uncited_sources"], [])
+        checks = first["review"]["source_checks"]
+        self.assertEqual([x["role"] for x in checks], ["context", "verification"])
+        self.assertEqual(checks[0]["evidence"], {"root": "wiki", "path": "rules.md", "line": 2})
+        self.assertEqual(len(first["items"]), 1)
+        self.assertNotIn("Amounts in won", str(first))
+        self.assertNotIn(b"Amounts in won", self.path.read_bytes())
+        self.use_local_review()
+        body = json.dumps({"review_ref": first["review_ref"], "confirm_remaining": True})
+        saved = self.query("--input", "-", body=body, code=0)
+        self.assertEqual(saved["status"], "reviewed")
+        self.assertEqual(self.query(code=0)["review"], first["review"])
+        screen = self.query(terminal=Terminal(""), code=0)
+        self.assertIn("검사 근거", screen)
+        self.assertIn("참고 자료", screen)
+        self.assertNotIn("미답변은 없지만", screen)
+        self.assertNotIn("Amounts in won", screen)
+        self.send.assert_called_once()
+
+    def test_missing_condition_holds_only_affected_claim_despite_all_sources_being_cited(self):
+        self.candidate["items"].append({"basis": "documented", "statement": "기본가는 100원입니다.",
+                                        "evidence": [{"source": 2, "line": 2, "quote": "100"}]})
+        self.code.write_bytes(b"price = 100\nif count < 0: raise ValueError()\n")
+        self.candidate["source_checks"] = [
+            {"role": "unresolved", "related": [1], "reason": "음수 수량 예외가 요약에서 빠졌습니다.",
+             "evidence": {"source": 1, "line": 2, "quote": "count < 0"}}]
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        self.use_local_review()
+        body = json.dumps({"review_ref": first["review_ref"], "confirm_remaining": True})
+        result = self.query("--input", "-", body=body, code=0)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertEqual(result["review"]["uncited_sources"], [])
+        self.assertEqual(result["review"]["unresolved_items"], [1])
+        self.assertEqual(result["feedback"]["draft"]["from_candidate"], [1, 2])
+        self.assertIn("음수 수량", self.query(terminal=Terminal(""), code=0))
+        task = {"review_ref": result["review_ref"], "changes": [{"action": "defer", "item": 1}]}
+        deferred = self.query("--input", "-", body=json.dumps(task), code=0)
+        self.assertEqual(deferred["status"], "deferred")
+        self.assertEqual(deferred["feedback"]["draft"]["from_candidate"], [2])
+        self.assertEqual(deferred["review"], result["review"])
+        self.send.assert_called_once()
+
+    def test_previous_review_without_source_checks_keeps_its_opinions_and_gaps(self):
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        self.use_local_review()
+        store = AnalysisStore.open(self.root, load_connection(self.root))
+        with self.tx() as db:
+            source_ref, text = db.execute("SELECT source_ref, candidate FROM requirement_analyses").fetchone()
+        original = json.loads(text)
+        original.pop("source_checks")
+        text = json.dumps(original)
+        entry, = store.records(source_ref)
+        with self.tx(write=True) as db:
+            db.execute("UPDATE requirement_analyses SET candidate=?,result_sha256=?", (text, entry.digest(text)))
+        reopened = self.query(code=0)
+        body = json.dumps({"review_ref": reopened["review_ref"], "confirm_remaining": True})
+        final = self.query("--input", "-", body=body, code=0)
+        self.assertEqual(final["review"], first["review"])
+        self.assertEqual(final["status"], "needs_review")
+        self.assertEqual(self.query(code=0)["feedback"]["counts"]["confirmed"], 1)
+        self.send.assert_called_once()
+
     def test_feedback_rejects_bad_inputs_and_preserves_original(self):
         ref = self.reviewed_fixture()["review_ref"]
         for change in ({"action": "confirm", "item": True}, {"action": "confirm", "item": 900},
@@ -501,6 +577,7 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(result["analysis"]["quality"], "not_verified")
         self.assertEqual(result["review"], {
             "conflicts": 0, "unknowns": 0, "source_count": 2,
+            "source_checks": [], "unresolved_items": [],
             "uncited_sources": [{"root": "wiki", "path": "rules.md", "first": 1, "last": 2}],
         })
         self.assertEqual(result["usage"], {"input_tokens": 135})
@@ -535,6 +612,7 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         result = self.query("--approve-analysis", view["analysis_ref"], code=0)
         self.assertEqual(result["review"], {
             "conflicts": 1, "unknowns": 1, "source_count": 3,
+            "source_checks": [], "unresolved_items": [],
             "uncited_sources": [{"root": "wiki", "path": "rules.md", "first": 1, "last": 2}],
         })
         text = self.query(terminal=Terminal(""), code=0)
