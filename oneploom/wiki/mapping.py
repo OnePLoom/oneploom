@@ -76,8 +76,15 @@ def _issue(reason, source, message, *, position=None):
     return issue
 
 
-def _read_map(wiki, value, observations):
+def _read_map(wiki, value, observations, allowed_maps):
+    relative = _relative_path(value)
+    if allowed_maps is not None:
+        if ".." in relative.parts or relative not in allowed_maps:
+            raise Problem("map_unavailable", "위치표가 없거나 제외됐습니다. 문서 목록을 보려면 위치표를 확인하세요. "
+                          "위치표 없이 코드 규모만 보려면 --preview --scope 경로를 사용하세요.", 3)
     path = _target(wiki, value)
+    if allowed_maps is not None and path != wiki / relative:
+        raise Problem("map_changed", "위치표 경로가 변경됐습니다. 현재 범위를 다시 확인하세요.", 3)
     observation, body = read_observed_file(path)
     data = parse_json(body.decode("utf-8-sig"))
     observations.append((value, path, observation))
@@ -112,13 +119,13 @@ def _entries(data, source, issues):
     return result
 
 
-def _load(wiki):
+def _load(wiki, *, allowed_maps=None):
     issues, entries, observations = [], [], []
     pending = [("map.json", True)]
     visited = set()
     for source, top in pending:
         try:
-            data, path = _read_map(wiki, source, observations)
+            data, path = _read_map(wiki, source, observations, allowed_maps)
             if path in visited:
                 issues.append(_issue("duplicate_map", source, "같은 위치표가 여러 번 연결됐습니다."))
                 continue
@@ -158,6 +165,27 @@ def _load(wiki):
         issues.append(_issue("map_unconfigured", "map.json",
                              "등록된 문서가 없습니다. 기존 문서 또는 새로 작성한 실제 문서를 먼저 연결하세요."))
     return entries, issues, observations
+
+
+def _check_maps(wiki, observations, issues):
+    for source, path, before in observations:
+        try:
+            # 원본 파일이 그대로여도 등록한 junction이 다른 위치를 가리킬 수 있다.
+            if observe_file(path) == before and _target(wiki, source) == path:
+                continue
+        except (Problem, OSError, ValueError):
+            pass
+        issues.append(_issue("map_changed", source,
+                             "조회 중 위치표가 달라졌습니다. 반환 위치를 사용하지 말고 다시 조회하세요."))
+
+
+def registered_entries(wiki, *, allowed_maps):
+    """복원 자료 목록 안에서 위치표만 읽는다. 일부만 읽은 표로 선택지를 확정하지 않는다."""
+    entries, issues, observations = _load(wiki, allowed_maps=allowed_maps)
+    _check_maps(wiki, observations, issues)
+    if issues:
+        raise Problem(issues[0]["reason"], issues[0]["message"], 3)
+    return entries, {path.relative_to(wiki) for _, path, _ in observations}
 
 
 def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=False):
@@ -222,13 +250,5 @@ def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=Fal
             issues.append(_issue("role_not_registered", "map.json",
                                  f"선택 범위에 {role.value} 연결이 없습니다. 문서 자체가 없다는 판정은 아닙니다."))
         result = {"entries": list(documents.values()), "issues": issues}
-    for source, path, before in observations:
-        try:
-            # 원본 파일이 그대로여도 등록한 junction이 다른 위치를 가리킬 수 있다.
-            if observe_file(path) == before and _target(roots["wiki"], source) == path:
-                continue
-        except (Problem, OSError, ValueError):
-            pass
-        result["issues"].append(_issue("map_changed", source,
-                                      "조회 중 위치표가 달라졌습니다. 반환 위치를 사용하지 말고 다시 조회하세요."))
+    _check_maps(roots["wiki"], observations, result["issues"])
     return result

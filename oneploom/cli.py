@@ -106,7 +106,7 @@ def main(argv=None):
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],
                   "reason": error.reason, "message": str(error)}
         # 대화용 요약은 조회에 실패해도 로컬 경로를 덧붙이지 않는다.
-        if root is not None and not (operation == "reconstruct" and args.summary):
+        if root is not None and not (operation == "reconstruct" and (args.summary or args.choices)):
             result["project_root"] = str(root)
         if connection is not None:
             result["wiki_root"] = str(connection.wiki_root)

@@ -170,7 +170,8 @@ def collect_sources(root, wiki, *, cwd, includes=(), excludes=()):
     wiki_query = GitQuery(wiki)
     repository = wiki_query.run("rev-parse", "--is-inside-work-tree", allowed=(0, 128))
     if repository.returncode == 0 and repository.stdout.strip() == b"true":
-        entries.extend(_git_entries(wiki_query, wiki, "wiki", (wiki,), ()))
+        # 내부 WIKI가 코드 목록에서 빠져도 사용자가 제외한 하위 경로는 다시 허용하지 않는다.
+        entries.extend(_git_entries(wiki_query, wiki, "wiki", (wiki,), omitted))
     elif repository.returncode == 128 and not any((parent / ".git").exists() for parent in (wiki, *wiki.parents)):
         entries.extend(_local_entries(wiki))
     else:

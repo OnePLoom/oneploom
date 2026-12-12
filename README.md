@@ -117,7 +117,16 @@ WIKI의 문서 위치표가 없다면 첫 문서 준비/개발 요청에서 Code
 
 연결한 프로젝트에서 `oneploom reconstruct --preview --scope src --summary`를 실행하면 코드와 WIKI의 자료 수, 제외와 접근 실패를 확인할 수 있다. `src`는 현재 위치 기준의 예시 경로다. `--summary`를 빼면 전체 목록을 표시한다. `oneploom reconstruct --models`는 현재 Codex의 모델 목록을 조회한다.
 
-새 하네스를 적용한 프로젝트의 Codex에서는 `/skills`에서 `oneploom-reconstruct`를 선택하거나 `$oneploom-reconstruct --scope src 미리보기`로 요청한다. 이 개발본은 준비 조회까지만 지원한다. 조회 명령은 추가 AI 분석을 호출하지 않는다. 대화 자체는 Codex 사용량에 포함될 수 있다.
+`oneploom reconstruct`는 사용 예시를 안내한다. 기존 위치표에 결제 기능이 `payment`로 등록된 프로젝트라면 다음처럼 범위를 확인할 수 있다. 문서 경로는 첫 명령에 표시된 WIKI 상대 경로를 사용한다.
+
+```powershell
+oneploom reconstruct --choices --feature payment
+oneploom reconstruct --preview --scope src/payment --feature payment --document "금액 계약.md" --max-documents 1
+```
+
+경로 후보는 이름이 일치하는 위치다. 실제 분석할 코드 범위는 `--scope`로 지정한다. `--document`를 생략하면 요구사항 검토 뒤 범위에 필요한 핵심 문서 전체가 목표다. `--max-documents`는 이번에 시작할 문서 수만 제한한다. 위치표가 없는 프로젝트도 코드 경로만으로 규모를 확인할 수 있다.
+
+새 하네스를 적용한 프로젝트의 Codex에서는 `/skills`에서 `oneploom-reconstruct`를 선택하거나 `$oneploom-reconstruct src 폴더에서 private 폴더를 빼고 규모만 보여 줘`처럼 요청한다. 이 개발본은 준비 조회까지만 지원한다. 조회 명령은 추가 AI 분석을 호출하지 않는다. 대화 자체는 Codex 사용량에 포함될 수 있다.
 
 ## 개발 문서
 
