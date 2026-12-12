@@ -118,6 +118,12 @@ def _citation(ref, sources, line_cache, *, stored):
     return {"root": source["root"], "path": source["path"], "line": line}
 
 
+def valid_statement(text):
+    """분석 문장과 사용자 보완에 같은 한 줄·민감 정보 기준을 적용한다."""
+    return (isinstance(text, str) and bool(text.strip()) and text.isprintable() and not suspect_text(text)
+            and not re.search(r"[A-Za-z]:[\\/]|\\\\|/(?:home|Users|mnt)/", text))
+
+
 def review(candidate, sources, *, stored=False):
     """인용 일치만 확인한다. 진술의 의미와 요구 채택 여부는 사용자가 검토한다."""
     if (not isinstance(candidate, dict) or candidate.keys() != {"items"}
@@ -129,9 +135,7 @@ def review(candidate, sources, *, stored=False):
         if not isinstance(item, dict) or item.keys() != _ITEM["properties"].keys():
             raise _invalid()
         basis, text, evidence = item["basis"], item["statement"], item["evidence"]
-        if (basis not in list(Basis) or not isinstance(text, str) or not text.strip() or not text.isprintable()
-                or suspect_text(text) or re.search(r"[A-Za-z]:[\\/]|\\\\|/(?:home|Users|mnt)/", text)
-                or not isinstance(evidence, list) or not evidence):
+        if basis not in list(Basis) or not valid_statement(text) or not isinstance(evidence, list) or not evidence:
             raise _invalid()
         citations = [_citation(ref, sources, line_cache, stored=stored) for ref in evidence]
         if basis == Basis.DOCUMENTED and not any(c["root"] == "wiki" for c in citations):

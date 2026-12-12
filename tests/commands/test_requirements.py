@@ -11,6 +11,7 @@ from oneploom.codex.analysis import Policy
 from oneploom.codex.model_context import ModelContext
 from oneploom.commands.arguments import parse_args
 from oneploom.errors import Problem
+from oneploom.wiki.analysis_store import AnalysisStore
 from tests.commands.test_reconstruction_plan import CATALOG
 from tests.projects.fixtures import ConnectionFixture
 from tests.test_cli import Terminal
@@ -28,6 +29,13 @@ class RequirementsArgumentsTests(unittest.TestCase):
                                                "--continue-analysis", "ref"]):
             with self.assertRaises(Problem):
                 parse_args(["reconstruct", "--scope", ".", *invalid])
+
+    def test_edit_or_input_is_only_valid_with_local_review(self):
+        for flags in (["--edit"], ["--review", "--edit", "--json"], ["--review", "--input", "-"],
+                      ["--review", "--json", "--input", "file"], ["--review", "--json", "--input", "-", "--input", "-"],
+                      ["--json", "--input", "-"], ["--requirements", "--edit"]):
+            with self.subTest(flags=flags), self.assertRaises(Problem):
+                parse_args(["reconstruct", "--scope", ".", *flags])
 
     def test_chat_approval_cannot_be_used_from_an_unrelated_mode(self):
         flags = ["--requirements", "--scope", ".", "--json", "--continue-analysis", "ref"]
@@ -77,10 +85,10 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.send = self.enterContext(patch("oneploom.codex.analysis.analyze",
                                             return_value=(self.candidate, {"input_tokens": 135})))
 
-    def query(self, *flags, code=3, terminal=None):
+    def query(self, *flags, code=3, terminal=None, body=""):
         output = Terminal() if terminal is not None else io.StringIO()
         args = self.args + list(flags) + ([] if terminal is not None else ["--json"])
-        with patch("sys.stdin", terminal or io.StringIO()), contextlib.redirect_stdout(output):
+        with patch("sys.stdin", terminal or io.StringIO(body)), contextlib.redirect_stdout(output):
             status = main(args)
         text = output.getvalue()
         self.assertEqual(status, code, text)
@@ -214,6 +222,109 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
             db.execute("UPDATE requirement_analyses SET model_name='Changed'")
         self.assertEqual(self.query(str(first["id"]))["reason"], "invalid_analysis_record")
         self.assertEqual(self.send.call_count, 2)
+
+    def reviewed_fixture(self):
+        code = self.candidate["items"][0]["evidence"][0]
+        wiki = {"source": 2, "line": 2, "quote": "100"}
+        self.candidate["items"].extend([
+            {"basis": "documented", "statement": "기본 가격은 100원입니다.", "evidence": [wiki]},
+            {"basis": "unknown", "statement": "배송비는 미확인입니다.", "evidence": [code]},
+            {"basis": "inferred", "statement": "쿠폰 차감 전 금액으로 보입니다.", "evidence": [code]},
+        ])
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        self.use_local_review()
+        return first
+
+    def test_record_answers_without_modifying_analysis_or_wiki(self):
+        first = self.reviewed_fixture()
+        wiki = self.document.read_bytes()
+        request = {"review_ref": first["review_ref"], "confirm_remaining": True, "changes": [
+            {"action": "correct", "item": 1, "text": "프로모션 가격은 90원입니다."},
+            {"action": "defer", "item": 3}, {"action": "add", "text": "요금은 원 단위입니다."}]}
+        response = self.query("--input", "-", body=json.dumps(request), code=0)
+        self.assertNotEqual(first["review_ref"], response["review_ref"])
+        self.assertEqual(first["analysis_ref"], response["analysis_ref"])
+        self.assertEqual(first["items"], response["items"])
+        answers = response["feedback"]["answers"]
+        self.assertEqual([a["decision"] for a in answers], ["corrected", "confirmed", "deferred", "added"])
+        self.assertEqual([a["item"] for a in answers], [1, 2, 3, 5])
+        self.assertEqual(response["feedback"]["counts"]["pending"], 1)
+        self.assertEqual(answers[0]["text"], request["changes"][0]["text"])
+        self.assertEqual(self.query("--input", "-", body=json.dumps(request))["reason"], "review_changed")
+        self.assertEqual(self.query(code=0)["feedback"], response["feedback"])
+        self.assertEqual(wiki, self.document.read_bytes())
+        self.send.assert_called_once()
+
+    def test_terminal_edits_save_one_revision_and_cancel_discards_draft(self):
+        original = self.reviewed_fixture()
+        for cancel in ("n\n", "N\n", ""):
+            self.query("--edit", terminal=Terminal("보류 1\n" + cancel), code=4)
+            self.assertEqual(self.query(code=0)["review_ref"], original["review_ref"])
+        command = Terminal("확인 3\n정정 3 15,000원 이상 무료 배송\n추가 도서산간 별도\n보류 1 4\n나머지 확인\n저장\n")
+        screen = self.query("--edit", terminal=command, code=0)
+        self.assertIn("기대 동작", screen)
+        self.assertIn("15,000원 이상 무료 배송", screen)
+        self.assertIn("도서산간 별도", screen)
+        result = self.query(code=0)
+        self.assertEqual(result["feedback"]["revision"], 1)
+        self.assertEqual(result["feedback"]["counts"]["confirmed"], 1)
+        self.assertEqual(result["feedback"]["counts"]["deferred"], 2)
+        self.assertEqual(result["items"], original["items"])
+        self.send.assert_called_once()
+
+    def test_feedback_rejects_bad_inputs_and_preserves_original(self):
+        ref = self.reviewed_fixture()["review_ref"]
+        for change in ({"action": "confirm", "item": True}, {"action": "confirm", "item": 900},
+                       {"action": "add", "text": "invalid\nline"}, {"action": "correct", "item": 1, "text": " "},
+                       {"action": "add", "text": "token=" + "EXCLUDED_FAKE"}, {"action": "correct", "item": 1,
+                       "text": str(self.base)}, {"action": "defer", "item": 1, "extra": 2}):
+            body = json.dumps({"review_ref": ref, "changes": [change]})
+            self.assertEqual(self.query("--input", "-", body=body, code=2)["reason"], "invalid_feedback")
+        for body in ('{"review_ref":"a","review_ref":"b"}', "[]", "", json.dumps({"review_ref": ref}),
+                     json.dumps({"review_ref": ref, "changes": [{"action": "confirm", "item": 1},
+                                                               {"action": "defer", "item": 1}]})):
+            self.assertEqual(self.query("--input", "-", body=body, code=2)["reason"], "invalid_feedback")
+        self.assertEqual(self.query(code=0)["review_ref"], ref)
+        self.send.assert_called_once()
+
+    def test_old_approval_cannot_override_a_concurrent_review_or_damaged_feedback(self):
+        first = self.reviewed_fixture()
+        task = {"review_ref": first["review_ref"], "changes": [{"action": "defer", "item": 1}]}
+        original = AnalysisStore.save_feedback
+
+        def race(store, entry, before, after):
+            original(store, entry, before, before.apply(first["items"], [], True))
+            original(store, entry, before, after)
+
+        with patch.object(AnalysisStore, "save_feedback", race):
+            self.assertEqual(self.query("--input", "-", body=json.dumps(task))["reason"], "review_changed")
+        self.assertEqual(self.query(code=0)["feedback"]["counts"]["confirmed"], 2)
+        with self.tx(write=True) as db:
+            db.execute("UPDATE requirement_analyses SET feedback='[]'")
+        self.assertEqual(self.query()["reason"], "invalid_analysis_record")
+        self.send.assert_called_once()
+
+    def test_conflict_requires_expectation_and_decisions_do_not_imply_wiki_approval(self):
+        self.candidate["items"].append({"basis": "conflict", "statement": "가격 적용 기준이 다릅니다.",
+            "evidence": [self.candidate["items"][0]["evidence"][0], {"source": 2, "line": 2, "quote": "100"}]})
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        self.use_local_review()
+        data = {"review_ref": first["review_ref"], "confirm_remaining": True}
+        partial = self.query("--input", "-", body=json.dumps(data), code=0)
+        self.assertEqual(partial["status"], "needs_review")
+        self.assertEqual(partial["feedback"]["counts"]["pending"], 1)
+        data = {"review_ref": partial["review_ref"], "changes": [{"action": "defer", "item": 2}]}
+        deferred = self.query("--input", "-", body=json.dumps(data), code=0)
+        self.assertEqual(deferred["status"], "deferred")
+        data = {"review_ref": deferred["review_ref"], "changes": [
+            {"action": "correct", "item": 2, "text": "행사 기간에는 90원으로 확정합니다."}]}
+        result = self.query("--input", "-", body=json.dumps(data), code=0)
+        self.assertEqual(result["status"], "reviewed")
+        self.assertEqual(result["items"], first["items"])
+        self.assertEqual(result["review"]["conflicts"], 1)
+        self.assertEqual(self.query(code=0)["status"], "reviewed")
+        self.assertIn("100", self.document.read_text())
+        self.send.assert_called_once()
 
     def test_one_explicit_retry_per_approval_after_lost_result(self):
         self.assertEqual(self.query("--retry")["reason"], "retry_unavailable")

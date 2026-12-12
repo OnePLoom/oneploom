@@ -63,6 +63,9 @@ def parse_args(argv):
     preview.add_argument("--review", metavar="N", nargs="?", type=int, action="append",
                          help="같은 범위와 원문의 요구사항 후보를 로컬에서 검토. 여러 건이면 표시된 기록 번호로 선택")
     reconstruct.add_argument("--retry", action="store_true", help="--requirements에서 응답이 확인되지 않은 분석 한 건의 재전송 동의 요청")
+    feedback = reconstruct.add_mutually_exclusive_group()
+    feedback.add_argument("--edit", action="store_true", help="--review에서 요구사항을 확인·정정·추가·보류. 로컬 검토 의견만 저장")
+    feedback.add_argument("--input", choices=["-"], action="append", help="--review --json에서 검토 의견을 UTF-8 표준 입력으로 전달")
     preview.add_argument("--set-chat-model", action="store_true", help="현재 대화의 복원 모델만 설정. 모델을 생략하면 Codex 설정을 다시 확인")
     reconstruct.add_argument("--chat", action="store_true", help="복원 스킬에서 현재 대화의 모델과 동의 범위 확인 (--json)")
     approval = reconstruct.add_mutually_exclusive_group()
@@ -134,6 +137,9 @@ def parse_args(argv):
         if args.command == "reconstruct":
             select_model = args.plan or args.requirements
             check_contents = args.inspect or select_model or bool(args.review)
+            if (args.edit and (not args.review or args.json)
+                    or args.input and (not args.review or not args.json or len(args.input) != 1)):
+                raise Problem("invalid_feedback_mode", "터미널은 --review --edit, 자동 입력은 --review --json --input -를 사용하세요.", 2)
             if args.review:
                 if len(args.review) != 1 or args.summary or args.history is not None or args.max_documents:
                     raise Problem("invalid_review", "기존 복원 범위와 제외를 유지하고 --review 또는 --review 번호를 한 번만 지정하세요.", 2)
