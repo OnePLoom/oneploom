@@ -78,6 +78,8 @@ def print_plan(result):
     if "scope" in result:
         print("프로젝트 기준 범위: " + ", ".join(result["scope"]))
         print("지정한 제외: " + (", ".join(result["exclude"]) or "없음"))
+        if result.get("wiki_exclude"):
+            print("외부 WIKI에서 제외: " + ", ".join(result["wiki_exclude"]))
     if result["history"] == "not_selected":
         print("코드 이력: 선택하지 않음")
     print(f"현재 파일 점검량: {result['bytes']:,} bytes · 예상 토큰 수 미확인")

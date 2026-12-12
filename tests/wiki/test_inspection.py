@@ -219,6 +219,41 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
         self.assertTrue(result["history"]["shallow"])
         self.assertEqual(result["history"]["revisions"], [head])
 
+    def test_ignore_takes_effect_after_commit_for_body_and_history(self):
+        private = self.source / "local.py"
+        private.write_bytes(b"token = PRIVATE_VALUE")
+        self.commit("setup")
+        private.write_bytes(b"note = 1")
+        self.commit("update")
+        (self.root / ".git/info/exclude").write_text("local.py\n")
+        result = self.run_cli("--history", "2", "--scope", str(private))
+        self.assertEqual(result["checked"]["code"], 1)
+        self.assertEqual(result["history"]["blobs"], 1)
+        self.assertEqual(result["history"]["findings"], {})
+        self.assertNotIn(private.name, str(result))
+
+    def test_external_wiki_exclusions_survive_reinspection_without_reading_the_body(self):
+        private = self.wiki / "refund.md"
+        private.write_bytes(b"token = PRIVATE_VALUE")
+        for versioned in (False, True):
+            if versioned:
+                subprocess.run(["git", "init", "--quiet", str(self.wiki)], check=True, capture_output=True)
+            before = self.files()
+            result = self.run_cli("--exclude", str(private))
+            self.assertEqual(result["checked"]["wiki"], 2)
+            self.assertNotIn(private.name, str(result))
+            self.assertEqual(self.run_cli("--exclude", str(private), "--feature", "refund", code=3)["checked"]["wiki"], 0)
+            self.assertEqual(self.files(), before)
+
+    def test_new_ignore_rule_during_inspection_invalidates_the_previous_scope(self):
+        original = inspection.check_content
+        def change(data):
+            (self.wiki / ".gitignore").write_text("refund.md\n")
+            return original(data)
+
+        with patch.object(inspection, "check_content", side_effect=change):
+            self.assertEqual(self.run_cli(code=3)["reason"], "source_changed")
+
     def test_invalid_git_object_reply_never_authorizes_partial_result(self):
         self.commit("start")
         original = GitQuery.run
