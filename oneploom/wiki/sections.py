@@ -90,21 +90,35 @@ def _headings(text):
     yield number + 1, 0, None
 
 
+def _has_content(text, ranges):
+    lines = enumerate(io.StringIO(text, newline=None), 1)
+    for start, end in ranges:
+        for number, line in lines:
+            if number >= start and line.strip():
+                return True
+            if number == end:
+                break
+    return False
+
+
 def check_sections(document, body):
     """같은 절의 여러 역할은 한 번만 센다. 미해결 제목이 있으면 부분 범위를 반환하지 않는다."""
     wanted = {reference.section for reference in document.references if reference.section}
-    if not wanted:
+    if not wanted and not document.excluded_sections:
         return None
     if PureWindowsPath(document.path).suffix.casefold() not in (".md", ".markdown"):
         return SectionCheck(0, finding=Finding.SECTION_FORMAT)
     found = {}
     stack = []
-    start = None
+    # 파일 전체를 가리키더라도 다른 기능의 절과 그 하위 내용은 건너뛴다.
+    include_file = any(not ref.section for ref in document.references)
+    start = 1 if include_file else None
     ranges = []
-    for line, level, title in _headings(body.decode("utf-8-sig")):
+    text = body.decode("utf-8-sig")
+    for line, level, title in _headings(text):
         while stack and stack[-1][0] >= level:
             stack.pop()
-        include = bool(stack and stack[-1][1])
+        include = level > 0 and (stack[-1][1] if stack else include_file)
         if title in wanted or title in document.excluded_sections:
             if title in found:
                 return SectionCheck(0, finding=Finding.SECTION_DUPLICATE, candidates=(found[title], line))
@@ -114,10 +128,13 @@ def check_sections(document, body):
         if start is None and include:
             start = line
         elif start is not None and not include:
-            ranges.append((start, line - 1))
+            if start < line:
+                ranges.append((start, line - 1))
             start = None
         stack.append((level, include))
     # 제외할 제목을 잃은 경우에도 선택한 상위 절을 그대로 넘기면 안 된다.
     if len(found) != len(wanted | document.excluded_sections):
         return SectionCheck(0, finding=Finding.SECTION_MISSING)
+    if not wanted and not _has_content(text, ranges):
+        return SectionCheck(0, finding=Finding.SECTION_EMPTY)
     return SectionCheck(len(wanted), tuple(ranges))

@@ -102,3 +102,16 @@ def select_documents(choices, paths):
     if len(selected) != len(requested):
         raise Problem("unknown_document", "현재 범위에서 확인할 수 없는 문서입니다. --choices로 목록을 다시 확인하세요.", 3)
     return selected
+
+
+def checked_roles(documents, checks, features):
+    """선택한 WIKI 원문의 확인 결과만 연결한다. 공통 역할을 개별 기능에 복사하지 않는다."""
+    passed = {item.entry.path for item in checks.files
+              if item.entry.root == "wiki" and item.observation is not None}
+    roles = {name: set() for name in features}
+    for document in documents:
+        for ref in document.references:
+            direct = roles.setdefault(ref.scope, set())
+            if document.path in passed:
+                direct.add(ref.role)
+    return roles

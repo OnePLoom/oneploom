@@ -76,3 +76,20 @@ class SectionTests(unittest.TestCase):
         result = check_sections(document("승인", excluded=("취소",)), "# 승인\n## 철회".encode())
         self.assertEqual(result.finding, Finding.SECTION_MISSING)
         self.assertEqual(result.ranges, ())
+
+    def test_file_reference_respects_other_features_even_without_a_named_inclusion(self):
+        doc = document("", excluded=("환불",))
+        body = "공통\r\n# 환불\r\n금액\r\n## 조건\r\n내용\r\n# 결제\r\n원".encode()
+        self.assertEqual(check_sections(doc, body).ranges, ((1, 1), (6, 7)))
+        self.assertEqual(check_sections(doc, b"# Other").finding, Finding.SECTION_MISSING)
+        self.assertEqual(check_sections(doc, "# 환불\n# 환불".encode()).finding, Finding.SECTION_DUPLICATE)
+        for raw in ("# 환불\n제외", "   \n# 환불\n본문"):
+            self.assertEqual(check_sections(doc, raw.encode()).finding, Finding.SECTION_EMPTY)
+
+    def test_selecting_another_feature_keeps_the_shared_file_and_unrelated_exclusions(self):
+        body = "공통\n# 결제\n승인\n# 환불\n취소\n# 배송\n운임".encode()
+        one = document("", "결제", excluded=("환불", "배송"))
+        two = document("", "결제", "환불", excluded=("배송",))
+        self.assertEqual(check_sections(one, body).ranges, ((1, 3),))
+        self.assertEqual(check_sections(two, body).ranges, ((1, 5),))
+        self.assertEqual(check_sections(document("", "이동"), body).finding, Finding.SECTION_MISSING)
