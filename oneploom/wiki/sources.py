@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import stat
+from tempfile import TemporaryDirectory
 
 from ..errors import Problem
 from ..platforms.windows.files import directory_identity, protected_directory
@@ -40,6 +41,7 @@ class SourceInventory:
     head: str | None
     git_status_sha256: str
     entries: tuple[SourceEntry, ...]
+    wiki_excludes: tuple[str, ...] = ()
 
 
 _PRIVATE_NAMES = frozenset({".git", ".oneploom", ".aws", ".ssh", ".gnupg"})
@@ -48,16 +50,16 @@ _SECRET_NAMES = frozenset({"credentials", "credentials.json", "auth.json", "id_r
 _SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"})
 
 
-def _path(value, root, cwd, *, existing):
+def _path(value, root, cwd, *, existing, wiki=None):
     try:
         windows_path(value)
         path = Path(value)
         path = (cwd / path).resolve(strict=existing)
-        if not path.is_relative_to(root):
+        if not path.is_relative_to(root) and not (wiki and path.is_relative_to(wiki)):
             raise ValueError("outside project")
         return path
     except (ValueError, OSError, RuntimeError) as error:
-        raise Problem("invalid_source_scope", "분석 경로는 선택한 프로젝트 안에 있어야 합니다. 경로와 제외 범위를 확인해 주세요.", 3) from error
+        raise Problem("invalid_source_scope", "코드는 현재 프로젝트 안에서 선택하세요. 제외 경로는 프로젝트나 연결된 WIKI에 있어야 합니다.", 3) from error
 
 
 def _minimal(paths):
@@ -115,9 +117,17 @@ def _git_entries(query, root, kind, includes, excludes, wiki=None):
     names = tracked | _names(query.run("ls-files", "-z", "--others", "--exclude-standard").stdout)
     conflicts = _names(query.run("diff", "--name-only", "--diff-filter=U", "--no-ext-diff", "--no-textconv",
                                 "--relative", "-z", "--", ".").stdout)
-    ignored = _names(query.run("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").stdout)
+    # 추적을 시작한 뒤 제외 규칙을 추가한 경우도 복원에서는 그 규칙을 적용한다.
+    rules = query.run("ls-files", "-z", "--cached", "--others", "--ignored",
+                      "--exclude-standard", "--directory")
+    if rules.stderr:
+        raise Problem("source_ignore_unavailable", "Git 제외 규칙을 확인하지 못했습니다. 설정과 파일 접근 상태를 확인하세요.", 3)
+    ignored = _names(rules.stdout)
     explicit = {path for path in includes if path.is_file()}
-    names.update(path.relative_to(root).as_posix() for path in explicit)
+    # Git이 무시한 디렉터리를 한 줄로 줄여도 하위 파일의 직접 지정이 제외를 풀지 않는다.
+    if explicit:
+        unlisted = explicit.difference(root / name for name in names)
+        ignored.update(path.relative_to(root).as_posix() for path in unlisted)
     for name in sorted(names | ignored, key=str.casefold):
         relative = Path(name)
         path = root / relative
@@ -128,12 +138,12 @@ def _git_entries(query, root, kind, includes, excludes, wiki=None):
         reason = "user_excluded" if any(path.is_relative_to(scope) for scope in excludes) else None
         if reason is None and name in conflicts:
             reason = "git_conflict"
-        if reason is None and name in ignored and path not in explicit:
+        if reason is None and name in ignored:
             reason = "git_ignored"
         yield replace(_entry(root, kind, relative, explicit=path in explicit, excluded=reason), tracked=name in tracked)
 
 
-def _local_entries(root):
+def _local_entries(root, excludes):
     pending = [root]
     while pending:
         directory = pending.pop()
@@ -145,10 +155,16 @@ def _local_entries(root):
         except (OSError, Problem):
             yield SourceEntry("wiki", directory.relative_to(root).as_posix(), SourceStatus.UNREADABLE, "directory_unavailable", None)
             continue
+        if directory != root and any(name.casefold() == ".git" for name, _ in entries):
+            # 중첩 저장소의 별도 로컬 제외 규칙을 상위 WIKI 규칙으로 대체하지 않는다.
+            yield SourceEntry("wiki", directory.relative_to(root).as_posix(), SourceStatus.EXCLUDED, "nested_repository", None)
+            continue
         for name, info in entries:
             path = directory / name
             relative = path.relative_to(root)
             reason = _private(relative)
+            if any(path.is_relative_to(scope) for scope in excludes):
+                reason = reason or "user_excluded"
             if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 reason = reason or "linked_path"
             if reason:
@@ -159,11 +175,32 @@ def _local_entries(root):
                 yield _entry(root, "wiki", relative)
 
 
+def _unversioned_wiki(query, root, excludes):
+    """WIKI에 .git을 만들거나 다른 저장소의 로컬 규칙을 빌리지 않고 Git으로 판정한다."""
+    entries = list(_local_entries(root, excludes))
+    names = [entry.path for entry in entries if entry.status == SourceStatus.AVAILABLE]
+    if not names:
+        return entries
+    try:
+        with TemporaryDirectory() as metadata:
+            query.run("init", "--quiet", "--bare", "--template=", metadata)
+            result = query.run("--git-dir", metadata, "--work-tree", str(root), "check-ignore",
+                               "--no-index", "--stdin", "-z", allowed=(0, 1),
+                               input=("\0".join(names) + "\0").encode("utf-8"))
+    except OSError as error:
+        raise Problem("wiki_ignore_unavailable", "WIKI 제외 규칙을 확인하지 못했습니다. 임시 폴더 접근 상태를 확인하세요.", 3) from error
+    ignored = _names(result.stdout)
+    if result.stderr or not ignored.issubset(names) or bool(ignored) != (result.returncode == 0):
+        raise Problem("wiki_ignore_unavailable", "WIKI 제외 규칙을 확인하지 못했습니다. Git 설정과 파일 접근 상태를 확인하세요.", 3)
+    return [replace(entry, status=SourceStatus.EXCLUDED, size=None, reason="git_ignored")
+            if entry.path in ignored else entry for entry in entries]
+
+
 def collect_sources(root, wiki, *, cwd, includes=(), excludes=()):
     """선택 경로/Git 상태/파일 크기를 조사한다. 목록 조회를 원문 분석이나 완료로 표시하지 않는다."""
     project_identity, wiki_identity = directory_identity(root), directory_identity(wiki)
     selected = _minimal(_path(value, root, cwd, existing=True) for value in (includes or (str(cwd),)))
-    omitted = _minimal(_path(value, root, cwd, existing=False) for value in excludes)
+    omitted = _minimal(_path(value, root, cwd, existing=False, wiki=wiki) for value in excludes)
     query = GitQuery(root)
     head = query.run("rev-parse", "--verify", "--quiet", "HEAD", allowed=(0, 1)).stdout.decode("ascii").strip() or None
     status = query.run("status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
@@ -174,11 +211,12 @@ def collect_sources(root, wiki, *, cwd, includes=(), excludes=()):
         # 내부 WIKI가 코드 목록에서 빠져도 사용자가 제외한 하위 경로는 다시 허용하지 않는다.
         entries.extend(_git_entries(wiki_query, wiki, "wiki", (wiki,), omitted))
     elif repository.returncode == 128 and not any((parent / ".git").exists() for parent in (wiki, *wiki.parents)):
-        entries.extend(_local_entries(wiki))
+        entries.extend(_unversioned_wiki(wiki_query, wiki, omitted))
     else:
         raise Problem("wiki_git_unavailable", "WIKI의 Git 상태를 확인하지 못했습니다. 기존 저장소 설정과 접근 상태를 확인해 주세요.", 3)
     if (directory_identity(root), directory_identity(wiki)) != (project_identity, wiki_identity):
         raise Problem("source_scope_changed", "목록을 확인하는 동안 프로젝트 또는 WIKI가 바뀌었습니다. 현재 범위를 다시 확인해 주세요.", 3)
     return SourceInventory(project_identity, wiki_identity, tuple(path.relative_to(root).as_posix() for path in selected),
-                           tuple(path.relative_to(root).as_posix() for path in omitted), head,
-                           hashlib.sha256(status).hexdigest(), tuple(entries))
+                           tuple(path.relative_to(root).as_posix() for path in omitted if path.is_relative_to(root)),
+                           head, hashlib.sha256(status).hexdigest(), tuple(entries),
+                           tuple(path.relative_to(wiki).as_posix() for path in omitted if not path.is_relative_to(root)))

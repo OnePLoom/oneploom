@@ -150,7 +150,8 @@ def _inspection(args, inventory, checks, unavailable, analysis):
                                  "문서 목표와 착수 한도는 AI 호출 수나 토큰 예산이 아닙니다.")
         if not args.summary:
             result.update(scope=[_display_path(value) for value in inventory.includes],
-                          exclude=[_display_path(value) for value in inventory.excludes])
+                          exclude=[_display_path(value) for value in inventory.excludes],
+                          wiki_exclude=[_display_path(value) for value in inventory.wiki_excludes])
         if not result["checked"]["code"]:
             result["guidance"].append("확인한 코드 자료가 없습니다. --scope와 제외 조건을 확인하세요. 없는 근거를 생성하지 않습니다.")
     pending = bool(result["guidance"])

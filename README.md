@@ -137,6 +137,8 @@ oneploom reconstruct --inspect --scope src/payment --exclude src/payment/private
 oneploom reconstruct --inspect --scope src/payment --exclude src/payment/private --feature payment --document "금액 계약.md" --history 5 --summary
 ```
 
+`--exclude`는 현재 위치 기준의 경로나 절대 경로를 받는다. 프로젝트와 연결된 WIKI 안에서만 사용할 수 있다. 예를 들어 바로 옆 `wiki` 폴더를 연결했다면 `--exclude ../wiki/drafts`로 초안을 뺄 수 있다. 파일을 직접 선택하거나 Git에서 이미 추적 중이어도 제외 규칙이 우선한다. Git 저장소가 없는 WIKI에서도 `.gitignore`를 적용한다.
+
 `--history`를 생략하면 과거 본문을 읽지 않는다. 본문, 커밋 메시지와 의심값은 출력하지 않는다. 의심 자료, 읽기 실패나 남은 이력이 있으면 안내와 종료 코드 3을 확인한다. 점검은 비밀값이 없다는 보장이나 AI 전송 승인을 뜻하지 않는다. 이 명령으로 WIKI를 변경하지 않는다.
 
 `--feature`나 `--document`로 고른 문서에 위치표의 `section`이 있으면 `--inspect`와 `--plan`에서 Markdown 제목을 대조한다. 예를 들어 결제 절 안에 환불 전용 절이 있으면 그 구간을 뺀다. 제목이 없거나 중복되면 위치표와 문서를 확인한 뒤 다시 점검한다. `--summary`를 빼면 선택 구간이나 중복 후보의 줄 번호를 확인할 수 있다. 파일 전체를 공통으로 등록해도 다른 기능 전용 절은 제외한다. 기능별 요구사항과 계약의 직접 연결을 구분하며, 미확인 수는 새로 만들어야 할 문서 수를 뜻하지 않는다.

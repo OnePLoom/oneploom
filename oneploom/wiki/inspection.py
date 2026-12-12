@@ -79,7 +79,9 @@ def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None)
         history = check_history(GitQuery(root), inventory.head, paths, history_limit)
 
     # 도중에 이름, HEAD, 선택 범위 등이 바뀌거나 같은 길이로 편집된 파일을 그대로 채택하지 않는다.
-    current = collect_sources(root, wiki, cwd=root, includes=inventory.includes, excludes=inventory.excludes)
+    excluded_wiki = tuple(str(wiki / name) for name in inventory.wiki_excludes)
+    current = collect_sources(root, wiki, cwd=root, includes=inventory.includes,
+                              excludes=inventory.excludes + excluded_wiki)
     if current != inventory:
         raise _changed()
     for item in checks:

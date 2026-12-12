@@ -54,7 +54,7 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
                 self.scan(**values)
             self.assertEqual(caught.exception.reason, "invalid_source_scope")
 
-    def test_ignored_scope_is_reported_and_explicit_setting_is_visible(self):
+    def test_explicit_file_cannot_override_ignore_even_inside_an_ignored_directory(self):
         cache = self.root / "cache"
         cache.mkdir()
         (cache / "large.data").write_bytes(b"data")
@@ -63,8 +63,44 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(files["cache"].reason, "git_ignored")
         self.assertEqual(files["local.toml"].reason, "git_ignored")
         selected = self.by_path(self.scan(includes=("local.toml",)))
-        self.assertEqual(selected["local.toml"].status, SourceStatus.AVAILABLE)
+        self.assertEqual(selected["local.toml"].status, SourceStatus.EXCLUDED)
         self.assertTrue(selected["local.toml"].explicit)
+        selected = self.by_path(self.scan(includes=("cache/large.data",)))
+        self.assertEqual(selected["cache/large.data"].reason, "git_ignored")
+
+    def test_ignored_tracked_files_and_local_exclusions(self):
+        with (self.root / ".gitignore").open("a") as rules:
+            rules.write("src/cart.py\n")
+        (self.root / ".git/info/exclude").write_text("src/test_cart.py\n")
+        for selection in (("src",), ("src/cart.py", "src/test_cart.py")):
+            files = self.by_path(self.scan(includes=selection))
+            for path in ("src/cart.py", "src/test_cart.py"):
+                self.assertTrue(files[path].tracked)
+                self.assertEqual(files[path].reason, "git_ignored")
+                self.assertIsNone(files[path].size)
+
+    def test_plain_wiki_honors_nested_rules_without_adding_a_repository(self):
+        folder = self.wiki / "설계 문서"
+        folder.mkdir()
+        (self.wiki / ".gitignore").write_text("*.md\n")
+        (folder / ".gitignore").write_text("!public.md\n")
+        (folder / "draft.md").write_bytes(b"private")
+        (folder / "public.md").write_bytes(b"public")
+        before = self.files()
+        wiki = self.by_path(self.scan(), "wiki")
+        self.assertEqual(wiki["설계 문서/draft.md"].reason, "git_ignored")
+        self.assertEqual(wiki["설계 문서/public.md"].status, SourceStatus.AVAILABLE)
+        self.assertEqual(self.files(), before)
+        self.assertFalse((self.wiki / ".git").exists())
+
+    def test_nested_repository_is_not_part_of_a_plain_wiki(self):
+        child = self.wiki / "other"
+        child.mkdir()
+        subprocess.run(["git", "init", "--quiet", str(child)], check=True, capture_output=True)
+        (child / "internal.md").write_bytes(b"not part of this wiki")
+        entries = self.by_path(self.scan(), "wiki")
+        self.assertEqual(entries["other"].reason, "nested_repository")
+        self.assertNotIn("other/internal.md", entries)
 
     def test_sensitive_paths_are_excluded_even_if_tracked_or_selected(self):
         for name in (".env", "credentials.json", "private.pem"):

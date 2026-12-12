@@ -67,7 +67,7 @@ def parse_args(argv):
     reconstruct.add_argument("--max-documents", metavar="N", type=int, action="append", help="전체 목표를 유지하고 이번 착수량만 제한")
     reconstruct.add_argument("--summary", action="store_true", help="미리보기나 본문 점검에서 경로와 파일 목록 없이 집계만 표시")
     reconstruct.add_argument("--scope", action="append", metavar="PATH", help="분석할 파일/폴더. 생략하면 현재 위치가 범위 후보")
-    reconstruct.add_argument("--exclude", action="append", metavar="PATH", help="코드 범위에서 제외할 파일/폴더")
+    reconstruct.add_argument("--exclude", action="append", metavar="PATH", help="프로젝트나 연결된 WIKI에서 제외할 파일/폴더")
     reconstruct.add_argument("--codex", action="append", metavar="PATH", help="모델 목록을 조회할 공식 Codex 경로")
     reconstruct.add_argument("--json", action="store_true", help="조회 결과를 JSON으로 반환")
     reconstruct.set_defaults(select=False)
