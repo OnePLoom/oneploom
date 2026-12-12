@@ -11,6 +11,12 @@ CREATE TABLE requirement_analyses (
     candidate TEXT,
     result_sha256 TEXT,
     received_at TEXT,
+    review_revision INTEGER NOT NULL DEFAULT 0 CHECK (review_revision >= 0),
+    feedback TEXT,
+    review_ref TEXT,
+    CHECK ((review_revision = 0 AND feedback IS NULL AND review_ref IS NULL)
+        OR (review_revision > 0 AND candidate IS NOT NULL AND feedback IS NOT NULL
+            AND review_ref IS NOT NULL AND length(review_ref) = 64)),
     CHECK ((candidate IS NULL AND result_sha256 IS NULL AND received_at IS NULL)
         OR (candidate IS NOT NULL AND result_sha256 IS NOT NULL AND length(result_sha256) = 64 AND received_at IS NOT NULL))
 );

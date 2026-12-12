@@ -17,10 +17,12 @@ from ..platforms.windows.files import protected_root
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.loading import load_connection
 from ..wiki.analysis_store import AnalysisStore, Chat, ChatSettings
+from ..wiki.feedback import Decision, review_changed
 from ..wiki.inspection import Inspection, recheck_inputs
 from ..wiki.requirements import Basis, Materials, SCHEMA, record, review
 from ..wiki.selection import Choices, document_choices
 from ..wiki.sources import SourceInventory
+from . import feedback
 from .prompts import confirm
 from .reconstruction_plan import print_model, print_plan
 
@@ -98,19 +100,29 @@ def print_review(result):
         print("아래 구간에 빠진 요구사항이 있는지 확인하세요.")
         for source in uncited:
             print(f"  {source['root']}/{source['path']}:{source['first']}~{source['last']}")
-    for item in result["items"]:
+    for number, item in enumerate(result["items"], 1):
         evidence = ", ".join(f"{ref['root']}/{ref['path']}:{ref['line']}" for ref in item["evidence"])
-        print(f"  [{_LABELS[item['basis']]}] {item['statement']} ({evidence})")
+        print(f"  {number}. [{_LABELS[item['basis']]}] {item['statement']} ({evidence})")
+    feedback.print_answers(result["feedback"])
     usage = result["usage"] or {}
     print(f"후보 생성 시 입력 {usage.get('input_tokens', '미확인')} · 출력 {usage.get('output_tokens', '미확인')} 토큰")
-    print("기존 요구와 현재 동작이 다른 부분, 누락과 미확인을 검토하세요. 상세 복원과 WIKI 저장은 진행하지 않았습니다.")
+    print("같은 범위에 --review --edit를 사용해 정정이나 보류를 기록할 수 있습니다. 상세 복원과 WIKI 저장은 진행하지 않았습니다.")
+
+
+def _review_status(summary, opinions):
+    if summary["uncited_sources"] or opinions["counts"][Decision.PENDING]:
+        return "needs_review"
+    return "deferred" if opinions["counts"][Decision.DEFERRED] else "reviewed"
 
 
 def _result(saved, materials, choice, ref, *, reused):
     items = review({"items": saved["items"]}, materials.sources, stored=True)
-    return {"operation": "wiki.reconstruct", "stage": "requirements", "status": "needs_review",
-            "analysis": choice, "review": materials.review_summary(saved["items"]),
+    summary = materials.review_summary(saved["items"])
+    opinions = saved["feedback"].summary()
+    return {"operation": "wiki.reconstruct", "stage": "requirements", "status": _review_status(summary, opinions),
+            "analysis": choice, "review": summary,
             "analysis_ref": ref, "items": items, "usage": saved["usage"], "reused": reused,
+            "review_ref": saved["feedback"].reference, "feedback": opinions,
             "message": ("동일 입력의 후보를 다시 열었습니다. 추가 분석은 없었습니다." if reused
                         else "요구사항 후보의 인용 위치를 확인했습니다. 내용은 검토가 필요합니다.")}, 0
 
@@ -183,6 +195,24 @@ def reopen(connection, args, plan, inputs, store):
     result, code = _result(saved, inputs.materials, choice, entry.input_ref, reused=True)
     result.update(record=entry.summary(), message="같은 원문의 기존 후보입니다. 모델은 분석 당시 기록입니다. "
                   "현재 모델 목록을 조회하거나 원문을 다시 보내지 않았습니다.")
+    if args.edit or args.input:
+        before = saved["feedback"]
+        if args.edit:
+            print_review(result)
+            after = feedback.edit(sys.stdin, before, result["items"])
+        else:
+            after = feedback.read_response(sys.stdin, before, result["items"])
+        inputs.check_current(store.root, connection, args.feature)
+        if after != before:
+            store.save_feedback(entry, before, after)
+        current = store.load(entry)["feedback"]
+        inputs.check_current(store.root, connection, args.feature)
+        if current != after:
+            raise review_changed()
+        opinions = current.summary()
+        result.update(feedback=opinions, review_ref=current.reference, status=_review_status(result["review"], opinions),
+                      message=("검토 의견을 로컬에 저장했습니다. 원래 후보와 WIKI는 그대로입니다."
+                               if after != before else "검토 의견에 변경이 없습니다."))
     return result, code
 
 
@@ -253,4 +283,4 @@ def run(connection, args, plan, inputs, session):
             saved = record(candidate, usage)
             store.complete(entry, saved)
         inputs.check_current(root, connection, args.feature)
-        return _result(saved, inputs.materials, choice, ref, reused=False)
+        return _result(store.load(entry), inputs.materials, choice, ref, reused=False)

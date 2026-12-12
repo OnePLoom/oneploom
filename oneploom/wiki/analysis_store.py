@@ -13,6 +13,7 @@ from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database
 from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
+from .feedback import Feedback, review_changed
 
 
 def _changed():
@@ -93,7 +94,9 @@ class AnalysisStore:
             if resolve_connection(root, saved.values) != connection:
                 raise _changed()
             columns = {row[1] for row in db.execute("PRAGMA table_info(requirement_analyses)")}
-            if not {"source_ref", "analysis_id", "attempts", "model_id", "model_name", "effort"} <= columns:
+            expected = {"source_ref", "analysis_id", "attempts", "model_id", "model_name", "effort",
+                        "review_revision", "feedback", "review_ref"}
+            if not expected <= columns:
                 raise Problem("analysis_store_missing", "현재 상태 DB에서 복원 기록 구조를 확인하지 못했습니다. "
                               "기존 자료를 보존하고 설치본과 상태 DB를 확인하세요.", 3)
             identifier, = db.execute("SELECT db_id FROM metadata").fetchone()
@@ -158,23 +161,39 @@ class AnalysisStore:
 
     def load(self, entry):
         with self._read() as db:
-            row = db.execute("SELECT candidate,result_sha256 FROM requirement_analyses "
+            row = db.execute("SELECT candidate,result_sha256,review_revision,feedback,review_ref FROM requirement_analyses "
                              "WHERE analysis_id=? AND input_ref=? AND source_ref=? AND attempts=?",
                              (entry.id, entry.input_ref, entry.source_ref, entry.attempts)).fetchone()
         if not row:
             raise _changed()
-        text, digest = row
+        text, digest, revision, body, ref = row
         if text is None:
             raise _pending()
         try:
             if not isinstance(text, str) or entry.digest(text) != digest:
                 raise ValueError
             result = parse_json(text)
-            if not isinstance(result, dict) or result.keys() != {"items", "usage"}:
+            if (not isinstance(result, dict) or result.keys() != {"items", "usage"}
+                    or not isinstance(result["items"], list) or type(revision) is not int or revision < 0):
                 raise ValueError
+            feedback = Feedback.restore(digest, result["items"], revision, parse_json(body) if revision else None)
+            if (revision and feedback.reference != ref) or (not revision and (ref is not None or body is not None)):
+                raise ValueError
+            result["feedback"] = feedback
             return result
-        except (ValueError, RecursionError) as error:
+        except (ValueError, TypeError, KeyError, RecursionError) as error:
             raise _invalid() from error
+
+    def save_feedback(self, entry, before, after):
+        with self._write() as db:
+            cursor = db.execute(
+                "UPDATE requirement_analyses SET review_revision=?,feedback=?,review_ref=? "
+                "WHERE analysis_id=? AND input_ref=? AND result_sha256=? AND review_revision=? AND review_ref IS ?",
+                (after.revision, json.dumps(after.values(), ensure_ascii=False), after.reference,
+                 entry.id, entry.input_ref, before.candidate_hash, before.revision,
+                 before.reference if before.revision else None))
+            if cursor.rowcount != 1:
+                raise review_changed()
 
     def reserve(self, ref, source_ref, choice, previous, *, chat=None, settings=None):
         with self._write() as db:
