@@ -1,19 +1,38 @@
 """위치표의 Markdown 제목을 원문 줄에 연결한다. 원문이나 렌더링한 HTML은 보관하지 않는다."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import io
 from pathlib import PureWindowsPath
 import re
 
 from .screening import Finding
+from .selection import Reference
+
+
+@dataclass(frozen=True)
+class SectionSpan:
+    first: int
+    last: int
+    references: tuple[Reference, ...]
 
 
 @dataclass(frozen=True)
 class SectionCheck:
     count: int
-    ranges: tuple[tuple[int, int], ...] = ()
+    spans: tuple[SectionSpan, ...] = ()
     finding: Finding | None = None
     candidates: tuple[int, ...] = ()
+
+    @property
+    def ranges(self):
+        """화면에서는 참조가 바뀌어도 빈틈없이 이어지는 줄을 묶어 표시한다."""
+        ranges = []
+        for span in self.spans:
+            if ranges and ranges[-1][1] + 1 == span.first:
+                ranges[-1] = (ranges[-1][0], span.last)
+            else:
+                ranges.append((span.first, span.last))
+        return tuple(ranges)
 
 
 _ATX = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?")
@@ -90,20 +109,28 @@ def _headings(text):
     yield number + 1, 0, None
 
 
-def _has_content(text, ranges):
-    lines = enumerate(io.StringIO(text, newline=None), 1)
-    for start, end in ranges:
-        for number, line in lines:
-            if number >= start and line.strip():
-                return True
-            if number == end:
-                break
-    return False
+def _excerpts(text, spans):
+    """제목 대조와 같은 개행 기준을 사용하고 원래 줄 끝을 보존한다."""
+    lines = io.StringIO(text, newline="")
+    number = 0
+    for span in spans:
+        while number + 1 < span.first:
+            next(lines)
+            number += 1
+        start = lines.tell()
+        while number < span.last:
+            next(lines)
+            number += 1
+        yield span, text[start:lines.tell()]
 
 
 def check_sections(document, body):
     """같은 절의 여러 역할은 한 번만 센다. 미해결 제목이 있으면 부분 범위를 반환하지 않는다."""
-    wanted = {reference.section for reference in document.references if reference.section}
+    by_title = {}
+    for reference in document.references:
+        by_title.setdefault(reference.section, []).append(reference)
+    whole = tuple(by_title.pop("", ()))
+    wanted = set(by_title)
     if not wanted and not document.excluded_sections:
         return None
     if PureWindowsPath(document.path).suffix.casefold() not in (".md", ".markdown"):
@@ -111,30 +138,50 @@ def check_sections(document, body):
     found = {}
     stack = []
     # 파일 전체를 가리키더라도 다른 기능의 절과 그 하위 내용은 건너뛴다.
-    include_file = any(not ref.section for ref in document.references)
-    start = 1 if include_file else None
-    ranges = []
+    active = whole
+    start = 1
+    spans = []
     text = body.decode("utf-8-sig")
     for line, level, title in _headings(text):
         while stack and stack[-1][0] >= level:
             stack.pop()
-        include = level > 0 and (stack[-1][1] if stack else include_file)
+        refs = stack[-1][1] if stack else whole
+        if not level:
+            refs = ()
         if title in wanted or title in document.excluded_sections:
             if title in found:
                 return SectionCheck(0, finding=Finding.SECTION_DUPLICATE, candidates=(found[title], line))
             found[title] = line
-            include = title in wanted
-
-        if start is None and include:
-            start = line
-        elif start is not None and not include:
-            if start < line:
-                ranges.append((start, line - 1))
-            start = None
-        stack.append((level, include))
+            refs = refs + tuple(by_title[title]) if title in wanted else ()
+        # 상위 절의 참조를 상속하되 제외된 하위 절에서는 끊는다.
+        if refs != active:
+            if active and start < line:
+                spans.append(SectionSpan(start, line - 1, active))
+            active, start = refs, line
+        stack.append((level, refs))
     # 제외할 제목을 잃은 경우에도 선택한 상위 절을 그대로 넘기면 안 된다.
     if len(found) != len(wanted | document.excluded_sections):
         return SectionCheck(0, finding=Finding.SECTION_MISSING)
-    if not wanted and not _has_content(text, ranges):
+    if not wanted and not any(part.strip() for _, part in _excerpts(text, spans)):
         return SectionCheck(0, finding=Finding.SECTION_EMPTY)
-    return SectionCheck(len(wanted), tuple(ranges))
+    return SectionCheck(len(wanted), tuple(spans))
+
+
+@dataclass(frozen=True)
+class Excerpt:
+    first: int
+    references: tuple[Reference, ...]
+    text: str = field(repr=False)
+
+
+def selected_excerpts(body, document, sections):
+    """점검한 현재 파일에서 선택한 원문만 순서대로 만든다. 생략한 절 양쪽의 줄을 붙이지 않는다."""
+    text = body.decode("utf-8-sig")
+    if sections is None:
+        if document and (document.excluded_sections or any(ref.section for ref in document.references)):
+            raise ValueError("section check required")
+        if text:
+            yield Excerpt(1, document.references if document else (), text)
+    elif not sections.finding:
+        for span, part in _excerpts(text, sections.spans):
+            yield Excerpt(span.first, span.references, part)

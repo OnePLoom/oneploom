@@ -4,7 +4,7 @@ import unittest
 
 from oneploom.wiki.mapping import Role
 from oneploom.wiki.screening import Finding
-from oneploom.wiki.sections import check_sections
+from oneploom.wiki.sections import check_sections, selected_excerpts
 from oneploom.wiki.selection import DocumentChoice, Reference
 
 
@@ -14,6 +14,45 @@ def document(*titles, excluded=(), path="계약.md"):
 
 
 class SectionTests(unittest.TestCase):
+    def test_unmapped_code_and_whole_document_have_one_source_each(self):
+        code, = selected_excerpts(b"amount = 100\n", None, None)
+        self.assertEqual((code.first, code.references, code.text), (1, (), "amount = 100\n"))
+        doc = document("")
+        whole, = selected_excerpts("본문\r\n".encode("utf-8-sig"), doc, None)
+        self.assertEqual((whole.first, whole.references, whole.text), (1, doc.references, "본문\r\n"))
+        self.assertEqual(list(selected_excerpts(b"", None, None)), [])
+
+    def test_selected_parents_and_children_keep_their_references_without_repeating_text(self):
+        common = Reference("common", Role.CONTRACT, "")
+        payment = Reference("payment", Role.REQUIREMENTS, "결제")
+        limit = Reference("payment", Role.CONTRACT, "상한")
+        shared = Reference("refund", Role.CONTRACT, "상한")
+        doc = DocumentChoice("terms.md", (common, payment, limit, shared), frozenset({"배송"}))
+        parts = ("단위는 원\r\n", "# 결제\r금액\r", "## 상한\n1000\r\n", "## 예외\n없음\n", "# 기간\n7일")
+        body = ("".join(parts[:-1]) + "# 배송\n미선택\n" + parts[-1]).encode("utf-8-sig")
+        check = check_sections(doc, body)
+        result = list(selected_excerpts(body, doc, check))
+        self.assertEqual([item.first for item in result], [1, 2, 4, 6, 10])
+        self.assertEqual(tuple(item.text for item in result), parts)
+        self.assertEqual([item.references for item in result], [
+            (common,), (common, payment), (common, payment, limit, shared), (common, payment), (common,)])
+        self.assertEqual(check.ranges, ((1, 7), (10, 11)))
+        self.assertNotIn("1000", repr(result))
+
+    def test_no_fallback_to_full_body_if_sections_are_missing_or_unchecked(self):
+        doc = document("선택")
+        body = b"# other\ncontent"
+        self.assertEqual(list(selected_excerpts(body, doc, check_sections(doc, body))), [])
+        with self.assertRaises(ValueError):
+            list(selected_excerpts(body, doc, None))
+
+    def test_nested_selection_inside_exclusion_does_not_reopen_the_excluded_parent(self):
+        doc = document("", "금액", excluded=("배송",))
+        body = "# 배송\n주문\n## 금액\n500\n## 주소\n미선택\n# 공통\n원".encode()
+        result = list(selected_excerpts(body, doc, check_sections(doc, body)))
+        self.assertEqual([(p.first, p.text) for p in result], [(3, "## 금액\n500\n"), (7, "# 공통\n원")])
+        self.assertEqual(tuple(ref.section for ref in result[0].references), ("금액",))
+
     def test_file_entry_has_no_section_claim(self):
         self.assertIsNone(check_sections(document("", path="data.json"), b"{}"))
         result = check_sections(document("승인", path="data.json"), b"{}")

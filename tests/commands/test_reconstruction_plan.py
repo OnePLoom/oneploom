@@ -83,6 +83,7 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
                 result = self.query("--json", "--summary", *self.options, code=3)
                 self.assertEqual(result["findings"], {reason: 1})
                 self.assertEqual(result["status"], "needs_input")
+                self.assertNotIn("current_input", result)
                 self.assertEqual(result["checked"]["wiki"], 0)
                 self.assertEqual(result["sections"], 0)
                 for hidden in ("승인", "amount.md", "candidates", "files"):
@@ -93,6 +94,37 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
         checked = next(item for item in result["files"] if item["root"] == "wiki")
         self.assertEqual(checked["sections"]["ranges"], [[1, 2]])
         self.assertNotIn("후불", str(result))
+
+    def test_plan_reuses_the_allowed_common_code_and_selected_text_across_roles(self):
+        common = self.root / "common"
+        common.mkdir()
+        (common / "amount.py").write_bytes(b"rate = 5\n")
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", path="amount.md", scope="common", role="contract"),
+            dict(root="wiki", path="amount.md", scope="payment", role="requirements", section="승인"),
+            dict(root="wiki", path="amount.md", scope="payment", role="contract", section="승인"),
+            dict(root="wiki", path="amount.md", scope="refund", role="contract", section="환불")]})
+        text = "단위\r\n# 승인\r\n승인 조건\r\n"
+        full = (text + "# 환불\r\n반품 정책").encode("utf-8-sig")
+        (self.wiki / "amount.md").write_bytes(full)
+        base = len(b"price = 100\n")
+        narrow = self.query("--json", *self.options)
+        self.assertEqual(narrow["current_input"], {"bytes": base + len(text.encode()), "excerpts": 3})
+        expanded = ["--scope", str(common), "--scope", str(common / "amount.py"), *self.options]
+        result = self.query("--json", "--summary", *expanded)
+        self.assertEqual(result["bytes"], base + len(b"rate = 5\n") + len(full))
+        selected = base + len(b"rate = 5\n") + len(text.encode())
+        self.assertEqual(result["current_input"], {"bytes": selected, "excerpts": 4})
+        output = self.query(*expanded)
+        self.assertIn(f"선택 본문: {selected} bytes", output)
+        for value in ("승인 조건", "반품 정책", "rate = 5"):
+            self.assertNotIn(value, output + str(result))
+
+    def test_empty_code_cannot_supply_a_requirement_source(self):
+        (self.src / "amount.py").write_bytes(b"")
+        result = self.query("--json", *self.options, code=3)
+        self.assertNotIn("current_input", result)
+        self.assertIn("확인한 코드 자료가 없습니다", str(result["guidance"]))
 
     def test_model_and_effort_are_selected_from_the_same_list(self):
         result = self.query("--max-documents", "1", stream=Terminal("\n5\n2\n0\n2\n"), terminal=True)

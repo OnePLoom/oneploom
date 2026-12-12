@@ -9,7 +9,7 @@ from ..platforms.windows.files import FileObservation, observe_stream, protected
 from ..projects.git import GitQuery
 from .history import HistoryCheck, check_history
 from .screening import Finding, MAX_INPUT_BYTES, check_content, suspect_text
-from .sections import SectionCheck, check_sections
+from .sections import SectionCheck, check_sections, selected_excerpts
 from .sources import SourceEntry, SourceStatus, collect_sources
 
 
@@ -19,6 +19,8 @@ class FileCheck:
     observation: FileObservation | None
     finding: Finding | None
     sections: SectionCheck | None = None
+    selected_bytes: int = 0
+    excerpts: int = 0
 
 
 @dataclass(frozen=True)
@@ -31,7 +33,7 @@ def _changed():
     return Problem("source_changed", "점검 도중 자료가 바뀌었습니다. 현재 파일과 Git 상태를 확인한 뒤 같은 범위를 다시 점검하세요.", 3)
 
 
-def _check_file(root, entry, document=None):
+def _check_file(root, entry, document, prepare):
     if entry.reason == "git_conflict":
         return FileCheck(entry, None, Finding.CONFLICT)
     if entry.status != SourceStatus.AVAILABLE:
@@ -55,10 +57,17 @@ def _check_file(root, entry, document=None):
     sections = check_sections(document, body) if not finding and document else None
     if sections:
         finding = sections.finding
-    return FileCheck(entry, None if finding else observation, finding, sections)
+    if finding or not prepare:
+        return FileCheck(entry, None if finding else observation, finding, sections)
+    # 공통 파일을 여러 기능이 가리켜도 같은 줄은 한 번만 준비한다. 원문은 결과에 보관하지 않는다.
+    size = count = 0
+    for part in selected_excerpts(body, document, sections):
+        size += len(part.text.encode("utf-8"))
+        count += 1
+    return FileCheck(entry, observation, None, sections, size, count)
 
 
-def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None):
+def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None, prepare=False):
     """None은 WIKI 전체, 빈 집합은 WIKI 본문 없음이다. 파일의 검사와 수정 허용은 별개다."""
     roots = {"code": root, "wiki": wiki}
     allowed = None if documents is None else {PureWindowsPath(doc.path): doc for doc in documents}
@@ -71,7 +80,7 @@ def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None)
             document = allowed.get(PureWindowsPath(entry.path))
             if document is None:
                 continue
-        checks.append(_check_file(roots[entry.root], entry, document))
+        checks.append(_check_file(roots[entry.root], entry, document, prepare))
     history = None
     if history_limit is not None:
         paths = {item.entry.path for item in checks if item.entry.root == "code"

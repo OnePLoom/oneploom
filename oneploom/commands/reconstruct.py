@@ -152,8 +152,11 @@ def _inspection(args, inventory, checks, unavailable, analysis):
             result.update(scope=[_display_path(value) for value in inventory.includes],
                           exclude=[_display_path(value) for value in inventory.excludes],
                           wiki_exclude=[_display_path(value) for value in inventory.wiki_excludes])
-        if not result["checked"]["code"]:
+        if not any(item.entry.root == "code" and item.selected_bytes for item in checks.files):
             result["guidance"].append("확인한 코드 자료가 없습니다. --scope와 제외 조건을 확인하세요. 없는 근거를 생성하지 않습니다.")
+        if not result["guidance"]:
+            result["current_input"] = {"bytes": sum(item.selected_bytes for item in checks.files),
+                                       "excerpts": sum(item.excerpts for item in checks.files)}
     pending = bool(result["guidance"])
     result["status"] = "needs_input" if pending else "checked"
     result["message"] = ("보류한 자료가 있습니다. " if pending else "") + "로컬 점검만 수행했습니다. AI 분석과 저장은 시작하지 않았습니다."
@@ -209,7 +212,8 @@ def run(root, args):
         selected = select_documents(choices, args.document or ()) if choices else ()
         if args.inspect or args.plan:
             documents = (selected or choices.documents) if choices else None
-            checks = inspect_inputs(root, wiki, inventory, documents=documents, history_limit=args.history)
+            checks = inspect_inputs(root, wiki, inventory, documents=documents, history_limit=args.history,
+                                    prepare=args.plan)
             if choices and document_choices(wiki, inventory, args.feature or ()) != choices:
                 raise Problem("source_changed", "점검 도중 문서 선택지가 바뀌었습니다. --choices로 다시 확인하세요.", 3)
             result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0, analysis)
