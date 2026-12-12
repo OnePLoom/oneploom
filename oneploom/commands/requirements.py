@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
-import re
 import sys
 from tempfile import TemporaryDirectory
 
@@ -20,7 +19,7 @@ from ..wiki.requirements import Basis, Materials, SCHEMA, record, review
 from ..wiki.selection import Choices, document_choices
 from ..wiki.sources import SourceInventory
 from .prompts import confirm
-from .reconstruction_plan import print_plan
+from .reconstruction_plan import print_model, print_plan
 
 
 _LABELS = {Basis.DOCUMENTED: "기존 문서", Basis.OBSERVED: "관찰", Basis.INFERRED: "추정",
@@ -59,15 +58,10 @@ def _changed():
 
 
 def _consent(plan, policy, materials, ref):
-    sources = []
-    for part in materials.sources:
-        lines = re.split(r"\r\n?|\n", part["text"])
-        last = part["first"] + len(lines) - 1 - int(not lines[-1])
-        sources.append({"root": part["root"], "path": part["path"], "first": part["first"], "last": last})
     return {**plan, "stage": "analysis_consent", "status": "needs_input", "required": "analysis_consent",
             "message": "요구사항 후보를 위한 별도 Codex 분석 1회입니다. 전송 전 범위와 공통 지침을 확인하세요.",
             "analysis_ref": ref, "common_instructions": policy.instructions,
-            "sources": sources,
+            "sources": list(materials.source_ranges()),
             "source_bytes": materials.size, "omitted_guidance": len(materials.omitted),
             "conditions": "표시한 원문을 현재 공급자에 보내며 Codex 공통 지침은 작성 방식에만 사용합니다. "
                           "별도 읽기 전용 위치에서 추가 파일 조회와 위임을 제한합니다. "
@@ -84,6 +78,15 @@ def display_consent(result):
 
 
 def print_review(result):
+    print_model(result["analysis"])
+    summary = result["review"]
+    uncited = summary["uncited_sources"]
+    print(f"충돌 {summary['conflicts']}건 · 미확인 {summary['unknowns']}건 · "
+          f"인용되지 않은 구간 {len(uncited)}/{summary['source_count']}개")
+    if uncited:
+        print("아래 구간에 빠진 요구사항이 있는지 확인하세요.")
+        for source in uncited:
+            print(f"  {source['root']}/{source['path']}:{source['first']}~{source['last']}")
     for item in result["items"]:
         evidence = ", ".join(f"{ref['root']}/{ref['path']}:{ref['line']}" for ref in item["evidence"])
         print(f"  [{_LABELS[item['basis']]}] {item['statement']} ({evidence})")
@@ -92,9 +95,10 @@ def print_review(result):
     print("기존 요구와 현재 동작이 다른 부분, 누락과 미확인을 검토하세요. 상세 복원과 WIKI 저장은 진행하지 않았습니다.")
 
 
-def _result(saved, inputs, ref, *, reused):
-    items = review({"items": saved["items"]}, inputs.materials.sources, stored=True)
+def _result(saved, materials, choice, ref, *, reused):
+    items = review({"items": saved["items"]}, materials.sources, stored=True)
     return {"operation": "wiki.reconstruct", "stage": "requirements", "status": "needs_review",
+            "analysis": choice, "review": materials.review_summary(saved["items"]),
             "analysis_ref": ref, "items": items, "usage": saved["usage"], "reused": reused,
             "message": ("동일 입력의 후보를 다시 열었습니다. 추가 분석은 없었습니다." if reused
                         else "요구사항 후보의 인용 위치를 확인했습니다. 내용은 검토가 필요합니다.")}, 0
@@ -114,7 +118,7 @@ def run(root, connection, args, plan, inputs, installation, options):
         saved = store.previous(ref)
         if saved is not None:
             inputs.check_current(root, connection, args.feature)
-            return _result(saved, inputs, ref, reused=True)
+            return _result(saved, inputs.materials, choice, ref, reused=True)
 
         if args.approve_analysis is None:
             request = _consent(plan, policy, inputs.materials, ref)
@@ -141,4 +145,4 @@ def run(root, connection, args, plan, inputs, installation, options):
         saved = record(candidate, usage)
         store.complete(ref, saved)
         inputs.check_current(root, connection, args.feature)
-        return _result(saved, inputs, ref, reused=False)
+        return _result(saved, inputs.materials, choice, ref, reused=False)
