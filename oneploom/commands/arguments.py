@@ -60,6 +60,9 @@ def parse_args(argv):
     preview.add_argument("--inspect", action="store_true", help="지정한 코드 범위와 연결 문서의 본문을 로컬에서 점검. AI 호출과 파일 변경 없음")
     preview.add_argument("--plan", action="store_true", help="현재 Codex 목록에서 모델을 고르고 범위·착수량과 본문 점검 결과 확인. 분석과 저장 없음")
     preview.add_argument("--requirements", action="store_true", help="현재 원문과 공통 지침 확인 후 동의한 경우만 요구사항 후보 분석. WIKI 저장 없음")
+    preview.add_argument("--review", metavar="N", nargs="?", type=int, action="append",
+                         help="같은 범위와 원문의 요구사항 후보를 로컬에서 검토. 여러 건이면 표시된 기록 번호로 선택")
+    reconstruct.add_argument("--retry", action="store_true", help="--requirements에서 응답이 확인되지 않은 분석 한 건의 재전송 동의 요청")
     preview.add_argument("--set-chat-model", action="store_true", help="현재 대화의 복원 모델만 설정. 모델을 생략하면 Codex 설정을 다시 확인")
     reconstruct.add_argument("--chat", action="store_true", help="복원 스킬에서 현재 대화의 모델과 동의 범위 확인 (--json)")
     approval = reconstruct.add_mutually_exclusive_group()
@@ -130,7 +133,15 @@ def parse_args(argv):
             parser.error("list does not filter")
         if args.command == "reconstruct":
             select_model = args.plan or args.requirements
-            check_contents = args.inspect or select_model
+            check_contents = args.inspect or select_model or bool(args.review)
+            if args.review:
+                if len(args.review) != 1 or args.summary or args.history is not None or args.max_documents:
+                    raise Problem("invalid_review", "기존 복원 범위와 제외를 유지하고 --review 또는 --review 번호를 한 번만 지정하세요.", 2)
+                args.review_id = args.review[0]
+                if args.review_id is not None and args.review_id < 1:
+                    raise Problem("invalid_review", "--review에 표시된 양의 기록 번호를 사용하세요.", 2)
+            if args.retry and (not args.requirements or args.continue_analysis):
+                raise Problem("invalid_retry", "재전송은 --requirements --retry에서 비용을 다시 확인한 뒤에만 진행합니다.", 2)
             args.chat = args.chat or args.set_chat_model
             if args.chat and not (args.json and (select_model or args.models or args.set_chat_model)):
                 raise Problem("invalid_chat", "대화별 설정은 복원 스킬에서 --json과 함께 사용하세요.", 2)

@@ -14,6 +14,7 @@ from ..codex.models import read_model_catalog, select_model
 from ..codex.options import RuntimeOptions
 from ..errors import Problem
 from ..platforms.windows.files import protected_root
+from ..platforms.windows.ownership import analysis_ownership
 from ..projects.loading import load_connection
 from ..wiki.analysis_store import AnalysisStore, Chat, ChatSettings
 from ..wiki.inspection import Inspection, recheck_inputs
@@ -44,16 +45,13 @@ class Inputs:
     choices: Choices | None
     materials: Materials
 
-    def reference(self, store, policy, plan, prompt, context):
+    def source_reference(self, store, plan):
+        # 로컬 열람은 현재 모델 목록과 무관하다. 원문과 제외, 문서별 선택은 그대로 대조한다.
         inventory = self.inventory
-        choice = plan["analysis"]
-        # 후속 문서 착수량은 이 요구사항 입력의 변경이 아니다.
-        selection = [store.db_id, store.project_id, store.revision, inventory.project_identity,
-                     inventory.wiki_identity, inventory.includes, inventory.excludes, inventory.wiki_excludes,
-                     [choice[key] for key in ("model_id", "model", "effort", "authentication")],
-                     context.account_key if context else None, plan["targets"]["features"], plan["targets"]["documents"],
-                     policy.fingerprint, SCHEMA, sha256(prompt).hexdigest()]
-        return sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
+        selected = [store.db_id, store.project_id, store.revision, inventory.project_identity,
+                    inventory.wiki_identity, inventory.includes, inventory.excludes, inventory.wiki_excludes,
+                    plan["targets"]["features"], plan["targets"]["documents"], self.materials.sources]
+        return sha256(json.dumps(selected, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
     def check_current(self, root, connection, features):
         if load_connection(root) != connection:
@@ -120,6 +118,10 @@ def _result(saved, materials, choice, ref, *, reused):
 def _chat_notice(request, chat, *, continuing, temporary):
     if not chat:
         return request
+    if "previous_attempts" in request:
+        request["chat_consent"] = "이번 재전송 한 번에만 동의합니다. 대화의 복원 설정과 기존 동의 범위는 바뀌지 않습니다."
+        request["model_scope"] = "once"
+        return request
     if continuing:
         request.update(stage="analysis_ready", status="ready", required="continue_analysis",
                        message="같은 대화에서 직접 요청한 복원입니다. 범위와 모델을 알리고 이번 분석 번호로 진행하세요.")
@@ -154,45 +156,101 @@ def _confirmed_at_terminal(request, args, session, connection, directory, policy
         raise _changed()
 
 
+def reopen(connection, args, plan, inputs, store):
+    """현재 연결과 원문에 일치하는 기록만 로컬에서 검토한다. 실행기나 계정 조회는 하지 않는다."""
+    source_ref = inputs.source_reference(store, plan)
+    matches = store.records(source_ref)
+    if args.review_id is not None:
+        matches = [entry for entry in matches if entry.id == args.review_id]
+    if not matches:
+        raise Problem("review_not_found", "현재 연결과 원문에 일치하는 기록이 없습니다. 처음 사용한 --scope, "
+                      "--exclude, 기능과 문서 선택을 확인하세요. 새 분석은 시작하지 않았습니다.", 3)
+    if len(matches) > 1 or not matches[0].received:
+        inputs.check_current(store.root, connection, args.feature)
+        multiple = len(matches) > 1
+        message = ("같은 범위의 기록이 여러 개입니다. --review 뒤에 원하는 기록 번호를 붙이세요." if multiple else
+                   "응답을 확인하지 못했습니다. 이전 작업이 끝났는지, 사용량이 발생했는지 확인하세요. "
+                   "재전송하려면 원래 --requirements 명령에 --retry를 추가하세요.")
+        return {"operation": "wiki.reconstruct", "stage": "reviews", "status": "needs_input",
+                "required": "review_id" if multiple else "check_previous_attempt",
+                "records": [entry.summary() for entry in matches], "message": message}, 3
+
+    entry = matches[0]
+    saved = store.load(entry)
+    inputs.check_current(store.root, connection, args.feature)
+    choice = {"model_id": entry.model_id, "name": entry.name, "effort": entry.effort,
+              "source": "분석 당시 기록", "quality": "not_verified"}
+    result, code = _result(saved, inputs.materials, choice, entry.input_ref, reused=True)
+    result.update(record=entry.summary(), message="같은 원문의 기존 후보입니다. 모델은 분석 당시 기록입니다. "
+                  "현재 모델 목록을 조회하거나 원문을 다시 보내지 않았습니다.")
+    return result, code
+
+
+def _input_reference(source_ref, choice, policy, prompt, context):
+    # 표시명과 후속 문서 착수량이 달라져도 같은 분석이다.
+    values = [source_ref, [choice[key] for key in ("model_id", "model", "effort", "authentication")],
+              context.account_key if context else None, policy.fingerprint, SCHEMA, sha256(prompt).hexdigest()]
+    return sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def _confirmation(ref, chat, args, previous):
+    if args.retry:
+        if previous is None or previous.received:
+            raise Problem("retry_unavailable", "현재 조건에 맞는 응답 미확인 기록이 없습니다. "
+                          "같은 범위에 --review를 사용하세요. 재전송하지 않았습니다.", 3)
+        # 직전 시도에 대한 동의는 재전송에 사용할 수 없다.
+        ref = sha256(f"retry/{previous.id}/{previous.attempts}/{ref}".encode()).hexdigest()
+    if chat:
+        return sha256(f"{chat.key}/{bool(args.model_id)}/{ref}".encode()).hexdigest()
+    return ref
+
+
 def run(connection, args, plan, inputs, session):
     prompt = inputs.materials.prompt()
     store, chat = session.store, session.chat
     root, installation, options = store.root, session.installation, session.options
-    wiki = connection.wiki_root
+    source_ref = inputs.source_reference(store, plan)
     with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
         directory = Path(folder).resolve(strict=True)
         choice = plan["analysis"]
-        policy = analysis.inspect_policy(installation, options, root, wiki, directory, choice["model"])
-        ref = inputs.reference(store, policy, plan, prompt, session.context)
+        policy = analysis.inspect_policy(installation, options, root, connection.wiki_root, directory, choice["model"])
+        ref = _input_reference(source_ref, choice, policy, prompt, session.context)
+        records = store.records(source_ref)
+        previous = next((row for row in records if row.input_ref == ref), None)
+        confirmation = _confirmation(ref, chat, args, previous)
         environment = policy.environment or policy.fingerprint
-        continuing = bool(chat and chat.settings.approved_policy == environment)
-        confirmation = ref
-        if chat:
-            # 같은 모델을 이번만 쓸지 대화에 계속 쓸지도 최초 안내의 일부다.
-            confirmation = sha256(f"{chat.key}/{bool(args.model_id)}/{ref}".encode()).hexdigest()
+        continuing = bool(chat and chat.settings.approved_policy == environment and not args.retry
+                          and all(entry.received for entry in records))
         supplied = args.approve_analysis or args.continue_analysis
         if supplied and (supplied != confirmation or (args.continue_analysis and not continuing)):
             raise _changed()
-        saved = store.previous(ref)
-        if saved is not None:
+        if previous is not None and not args.retry:
+            saved = store.load(previous)
             inputs.check_current(root, connection, args.feature)
             return _result(saved, inputs.materials, choice, ref, reused=True)
 
         if not supplied:
             request = _consent(plan, policy, inputs.materials, confirmation)
+            if args.retry:
+                request.update(previous_attempts=previous.attempts,
+                               message="이전 응답이 확인되지 않았습니다. 기존 요청으로 토큰이 사용됐을 수 있습니다. "
+                                       "이전 작업 종료와 사용량을 확인한 뒤 추가 비용이 드는 재전송 1회를 선택하세요.")
             if args.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
                 return _chat_notice(request, chat, continuing=continuing, temporary=bool(args.model_id)), 0 if continuing else 3
             _confirmed_at_terminal(request, args, session, connection, directory, policy)
 
-        inputs.check_current(root, connection, args.feature)
         settings = None
-        if chat:
+        if chat and args.retry:
+            settings = chat.settings
+        elif chat:
             settings = replace(chat.settings, approved_policy=environment) if args.model_id else ChatSettings(
                 choice["model_id"], choice["model"], choice["effort"], environment)
-        store.reserve(ref, chat=chat, settings=settings)
-        candidate, usage = analysis.analyze(installation, options, directory, choice, SCHEMA, prompt)
-        review(candidate, inputs.materials.sources)
-        saved = record(candidate, usage)
-        store.complete(ref, saved)
+        with analysis_ownership(source_ref):
+            inputs.check_current(root, connection, args.feature)
+            entry = store.reserve(ref, source_ref, choice, previous, chat=chat, settings=settings)
+            candidate, usage = analysis.analyze(installation, options, directory, choice, SCHEMA, prompt)
+            review(candidate, inputs.materials.sources)
+            saved = record(candidate, usage)
+            store.complete(entry, saved)
         inputs.check_current(root, connection, args.feature)
         return _result(saved, inputs.materials, choice, ref, reused=False)

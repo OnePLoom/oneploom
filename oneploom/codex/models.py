@@ -106,7 +106,8 @@ def read_model_catalog(installation, root, options, *, defaults=False, chat=Fals
 def model_by_id(catalog, identifier):
     model = next((item for item in catalog.models if item.id == identifier), None)
     if model is None:
-        raise Problem("codex_model_selection_required", "선택한 모델이 현재 목록에 없습니다. --models에서 모델을 다시 선택해 주세요.", 3)
+        raise Problem("codex_model_selection_required", "선택한 모델이 현재 목록에 없습니다. --models에서 모델을 다시 선택해 주세요. "
+                      "기존 후보만 보려면 같은 복원 범위로 --review를 실행하세요.", 3)
     return model
 
 

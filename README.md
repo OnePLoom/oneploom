@@ -171,6 +171,18 @@ oneploom reconstruct --plan --scope src/payment --exclude src/payment/private --
 
 Windows에서 `required`가 `user_context`이면 현재 명령이 평소와 다른 사용자 폴더를 보고 있다. 별도로 로그인하거나 DB를 옮길 필요가 없다. Codex가 같은 조회의 실행 승인을 요청하면 명령과 범위를 확인한다. 해당 절차를 사용할 수 없으면 평소 Codex를 여는 터미널의 같은 폴더에서 같은 명령을 실행한다. 조회 승인은 분석과 저장을 허용하지 않는다.
 
+### 이전 후보를 확인하거나 중단된 분석을 다시 시도하려면
+
+결제 코드를 분석할 때 `--scope src/payment --exclude src/payment/private`를 사용했다면 같은 범위로 아래 명령을 실행한다. 기능이나 문서를 지정했다면 그 조건도 유지한다.
+
+```powershell
+oneploom reconstruct --review --scope src/payment --exclude src/payment/private
+```
+
+채팅에서는 “방금 분석한 결제 후보 다시 보여줘”라고 요청하면 된다. `--review`는 Codex를 실행하지 않고 현재 원문과 로컬 기록을 대조한다. 예전에 쓴 모델이 사라져도 당시 모델과 후보를 볼 수 있다. 여러 건이면 목록에서 선택한 번호를 `--review 2`처럼 붙인다. 원문이나 연결이 바뀌면 기존 후보를 현재 결과로 표시하지 않는다.
+
+응답이 확인되지 않으면 이전 작업이 끝났는지, 토큰이 이미 사용됐는지 먼저 확인한다. 다시 보내려면 처음 실행한 `--requirements` 명령에 `--retry`를 붙인다. 추가 사용량 안내를 확인하고 동의하면 한 번 전송한다. Enter를 누르면 취소한다. 같은 범위의 작업이 아직 진행 중이거나 결과가 이미 있으면 재전송하지 않는다.
+
 ## 개발 문서
 
 - 작업 규칙과 검토: [CONTRIBUTING.md](CONTRIBUTING.md)

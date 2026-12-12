@@ -167,12 +167,13 @@ def _inspection(args, inventory, checks, unavailable, analysis):
 
 def run(root, args):
     selecting = args.plan or args.requirements
-    if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting):
+    collecting = args.requirements or args.review is not None
+    if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting or collecting):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
                 "message": "WIKI 복원 준비 · 조회만 하며 AI 분석이나 저장을 시작하지 않습니다.",
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
                              "--choices", "--choices --feature payment", "--inspect --scope src", "--models",
-                             "--plan --scope src --max-documents 1", "--requirements --scope src"],
+                             "--plan --scope src --max-documents 1", "--requirements --scope src", "--review --scope src"],
                 "notice": _NOTICE}, 0
     connection = load_connection(root)
     analysis = None
@@ -225,11 +226,11 @@ def run(root, args):
         if args.choices:
             return _choices(choices)
         selected = select_documents(choices, args.document or ()) if choices else ()
-        if args.inspect or selecting:
+        if args.inspect or selecting or collecting:
             documents = (selected or choices.documents) if choices else None
-            materials = Materials() if args.requirements else None
+            materials = Materials() if collecting else None
             checks = inspect_inputs(root, wiki, inventory, documents=documents, history_limit=args.history,
-                                    prepare=selecting, collect=materials.add if materials else None)
+                                    prepare=selecting or collecting, collect=materials.add if materials else None)
             if choices and document_choices(wiki, inventory, args.feature or ()) != choices:
                 raise Problem("source_changed", "점검 도중 문서 선택지가 바뀌었습니다. --choices로 다시 확인하세요.", 3)
             result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0, analysis)
@@ -238,12 +239,14 @@ def run(root, args):
                 result["wiki_references"] = _reference_summary(roles, summary=args.summary)
         else:
             result, code = _preview(inventory, summary=args.summary), 0
-    if selecting or args.feature or args.document or args.max_documents:
+    if selecting or collecting or args.feature or args.document or args.max_documents:
         result["targets"] = _targets(args, choices, selected)
-    if args.requirements and code == 0:
+    if collecting and code == 0:
         inputs = requirements.Inputs(inventory, checks, choices, materials)
-        session = requirements.AnalysisSession(installation, options, catalog.context,
-                                               store or AnalysisStore.open(root, connection), chat)
+        store = store or AnalysisStore.open(root, connection)
+        if args.review is not None:
+            return requirements.reopen(connection, args, result, inputs, store)
+        session = requirements.AnalysisSession(installation, options, catalog.context, store, chat)
         return requirements.run(connection, args, result, inputs, session)
     if not args.summary and not (args.inspect or selecting):
         result.update(project_root=str(root), wiki_root=str(connection.wiki_root))
@@ -258,6 +261,12 @@ def _print_documents(documents):
 
 
 def print_result(result):
+    if result["stage"] == "reviews":
+        for entry in result["records"]:
+            effort = entry["effort"] or "강도 선택 없음"
+            status = "후보 있음" if entry["received"] else "응답 미확인"
+            print(f"  {entry['id']}. {entry['name']} ({entry['model_id']}, {effort}) · {status} · 시도 {entry['attempts']}회")
+        return
     if result["stage"] == "analysis_consent":
         requirements.display_consent(result)
         return
