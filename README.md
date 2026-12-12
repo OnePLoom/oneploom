@@ -169,7 +169,7 @@ oneploom reconstruct --plan --scope src/payment --exclude src/payment/private --
 
 자동화에서 `--json`을 쓸 때는 종료 코드와 `required`를 함께 확인한다. `model_id` 또는 `effort`가 필요하면 같은 범위에 선택한 모델과 강도를 지정한다. `model_catalog`이면 일반 터미널에서 기존 설정으로 `oneploom reconstruct --models`를 확인한 뒤 같은 계획 명령을 실행한다. `analysis_consent`이면 원문 전송 동의를 기다린다. 파일만 점검하려면 모델 선택 없이 `--inspect`를 사용한다.
 
-Windows에서 `required`가 `user_context`이면 현재 명령이 평소와 다른 사용자 폴더를 보고 있다. 별도로 로그인하거나 DB를 옮길 필요가 없다. Codex가 같은 조회의 실행 승인을 요청하면 명령과 범위를 확인한다. 해당 절차를 사용할 수 없으면 평소 Codex를 여는 터미널의 같은 폴더에서 같은 명령을 실행한다. 조회 승인은 분석과 저장을 허용하지 않는다.
+Windows에서 `required`가 `user_context`이면 현재 명령이 평소와 다른 사용자 폴더를 보고 있다. 별도로 로그인하거나 DB를 옮길 필요가 없다. Codex가 실행 승인을 요청하면 조회인지, 이 대화의 복원 모델 저장 또는 복귀인지 확인한다. 변경을 거절하면 기존 설정을 유지한다. 조회와 설정 변경은 원문 전송을 허용하지 않는다. 대화에서 설정을 저장할 수 없으면 일반 터미널에서 `--chat` 없이 `--model-id ID`와 필요한 `--effort LEVEL`을 지정해 이번 복원에만 적용할 수 있다.
 
 ### 이전 후보를 확인하거나 중단된 분석을 다시 시도하려면
 
