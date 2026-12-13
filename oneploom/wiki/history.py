@@ -1,4 +1,4 @@
-"""선택한 현행 코드 경로의 로컬 커밋과 변경 전후 객체만 점검한다."""
+"""선택한 현행 코드 경로의 로컬 커밋과 변경 전후 객체를 읽는다."""
 
 from dataclasses import dataclass
 import io
@@ -25,17 +25,25 @@ _LOCAL = ("--no-lazy-fetch", "--no-replace-objects", "--literal-pathspecs")
 MAX_HISTORY_LIMIT = (1 << 31) - 2
 
 
+@dataclass(frozen=True)
+class Change:
+    commit: str
+    path: str
+    before: bytes | None
+    after: bytes | None
+
+
 def _changes(raw, paths, limit):
     """Git raw -z의 커밋 경계와 파일명을 분리한다. 같은 경로가 예전에 디렉터리였을 수도 있다."""
     fields = iter(raw.split(b"\0"))
-    commits, blobs = [], {}
+    commits, changes = [], []
     special = False
     for field in fields:
         if not field:
             continue
         if _OID.fullmatch(field):
             if len(commits) == limit:
-                return commits, blobs, special, True
+                return commits, changes, special, True
             commits.append(field)
             continue
         field = field.lstrip(b"\n")
@@ -48,19 +56,19 @@ def _changes(raw, paths, limit):
         if path not in paths:
             special = True
             continue
-        for mode, oid in ((old_mode, old), (new_mode, new)):
-            if not _OID.fullmatch(oid):
-                raise ValueError("invalid object id")
-            if mode in _REGULAR:
-                blobs[oid] = b"blob"
-            elif mode != b"000000":
-                special = True
+        if not _OID.fullmatch(old) or not _OID.fullmatch(new):
+            raise ValueError("invalid object id")
+        if any(mode not in _REGULAR and mode != b"000000" for mode in (old_mode, new_mode)):
+            special = True
+            continue
+        changes.append(Change(commits[-1].decode("ascii"), path, old if old_mode in _REGULAR else None,
+                              new if new_mode in _REGULAR else None))
     if raw and not raw.endswith(b"\0"):
         raise ValueError("incomplete history")
-    return commits, blobs, special, False
+    return commits, changes, special, False
 
 
-def _check_batch(query, batch):
+def _check_batch(query, batch, collect):
     stream = io.BytesIO(query.run(*_LOCAL, "cat-file", "--batch", input=b"".join(batch)).stdout)
     for request, (kind, size) in batch.items():
         oid = request.rstrip(b"\n")
@@ -77,11 +85,13 @@ def _check_batch(query, batch):
         finding = check_content(data)
         if finding:
             yield finding
+        elif collect:
+            collect(oid, data)
     if stream.read(1):
         raise ValueError("unexpected object")
 
 
-def _check_objects(query, objects):
+def _check_objects(query, objects, collect=None):
     """파일 수만큼 프로세스를 만들지 않고 크기를 먼저 확인한 뒤 나눠 읽는다."""
     lines = query.run(*_LOCAL, "cat-file", "--batch-check",
                       input=b"".join(oid + b"\n" for oid in objects)).stdout.splitlines()
@@ -95,16 +105,16 @@ def _check_objects(query, objects):
             yield Finding.LARGE
             continue
         if batch and total + size > MAX_INPUT_BYTES:
-            yield from _check_batch(query, batch)
+            yield from _check_batch(query, batch, collect)
             batch, total = {}, 0
         batch[oid + b"\n"] = kind, size
         total += size
     if batch:
-        yield from _check_batch(query, batch)
+        yield from _check_batch(query, batch, collect)
 
 
-def check_history(query, head, paths, limit):
-    """현재 커밋에서 허용한 파일 이력만 찾고 남은 범위와 얕은 이력을 명시한다."""
+def check_history(query, head, paths, limit, *, changes=None):
+    """점검은 설명까지 검사한다. 분석 준비는 변경 파일만 받고 커밋 본문은 열지 않는다."""
     if type(limit) is not int or not 1 <= limit <= MAX_HISTORY_LIMIT:
         raise Problem("invalid_history", "점검할 커밋 수를 양의 정수로 지정하세요.", 2)
     if not head or not paths:
@@ -120,13 +130,44 @@ def check_history(query, head, paths, limit):
         raw = query.run(*_LOCAL, "log", "--stdin", "--format=%H", "--raw", "-z", "--no-abbrev", "--root",
                         "--no-ext-diff", "--no-textconv", "--no-renames", "--no-notes", "--no-color",
                         "--no-show-signature", "--no-merges", f"--max-count={limit + 1}", head, input=request).stdout
-        commits, blobs, special, more = _changes(raw, paths, limit)
-        objects = dict.fromkeys(commits, b"commit") | blobs
+        commits, rows, special, more = _changes(raw, paths, limit)
+        blobs = {oid: b"blob" for row in rows for oid in (row.before, row.after) if oid}
         findings = [Finding.SPECIAL] if special else []
-        if objects:
-            findings.extend(_check_objects(query, objects))
+        if changes is None:
+            objects = dict.fromkeys(commits, b"commit") | blobs
+            if objects:
+                findings.extend(_check_objects(query, objects))
+        else:
+            changes.collect(rows, query, findings)
         return HistoryCheck(tuple(oid.decode("ascii") for oid in commits), more, shallow == b"true",
                             len(blobs), tuple(findings))
     except (Problem, ValueError) as error:
         raise Problem("history_unavailable", "지정한 이력이나 파일을 대조하지 못했습니다. "
                       "Git의 로컬 객체와 조회 옵션 지원을 확인하거나 이력 없이 현재 파일만 점검하세요.", 3) from error
+
+
+def read_blobs(query, ids, collect):
+    """선택한 변경의 객체를 묶어 검사하고 통과한 내용만 호출부로 전달한다."""
+    return tuple(_check_objects(query, dict.fromkeys(ids, b"blob"), collect))
+
+
+def read_descriptions(query, commits):
+    """전용 로컬 선택 화면에서 요청한 커밋만 읽는다. 본문 전체 검사 뒤 헤더 없는 내용을 반환한다."""
+    try:
+        ids = [commit.encode("ascii") for commit in commits]
+        if not ids or any(not _OID.fullmatch(oid) for oid in ids):
+            raise ValueError
+        messages = {}
+
+        def collect(oid, data):
+            messages[oid.decode()] = data.decode("utf-8-sig")
+
+        issues = tuple(_check_objects(query, dict.fromkeys(ids, b"commit"), collect))
+        if issues:
+            raise Problem("description_unavailable", "민감 자료 의심 또는 크기·형식 제한으로 커밋 설명을 보류했습니다. "
+                          "다른 커밋을 선택하거나 설명 없이 기존 후보를 검토하세요.", 3)
+        return messages
+    except (ValueError, Problem) as error:
+        if isinstance(error, Problem) and error.reason == "description_unavailable":
+            raise
+        raise Problem("history_unavailable", "선택한 설명을 읽지 못했습니다. 원래 이력을 확인하세요.", 3) from error

@@ -17,9 +17,11 @@ from ..installation.wiki_edits import document_history
 from ..platforms.windows.files import protected_root
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.loading import load_connection
-from ..wiki import details
+from ..wiki import commit_notes, details
 from ..wiki.analysis_store import AnalysisRecord, AnalysisStore, Chat, ChatSettings, DocumentAnalysis, document_revision
+from ..wiki.changes import Changes
 from ..wiki.feedback import Decision, review_changed
+from ..wiki.history import MAX_HISTORY_LIMIT
 from ..wiki.inspection import Inspection, recheck_inputs
 from ..wiki.requirements import Materials, SCHEMA, SourceRole, record, review
 from ..wiki.resumption import ReviewScope, check_answers, open_items
@@ -46,6 +48,11 @@ class Inputs:
     choices: Choices | None
     materials: Materials
     applied_documents: int = 0
+    changes: Changes | None = None
+
+    @property
+    def detail_sources(self):
+        return self.changes.sources(self.materials.sources) if self.changes else self.materials.sources
 
     def source_reference(self, store, plan):
         # 로컬 열람은 현재 모델 목록과 무관하다. 원문과 제외, 문서별 선택은 그대로 대조한다.
@@ -53,6 +60,8 @@ class Inputs:
         selected = [store.db_id, store.project_id, store.revision, inventory.project_identity,
                     inventory.wiki_identity, inventory.includes, inventory.excludes, inventory.wiki_excludes,
                     plan["targets"]["features"], plan["targets"]["documents"], self.materials.sources]
+        if self.changes:
+            selected.extend((self.changes.summary(), self.changes.parts))
         return sha256(json.dumps(selected, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
     def check_current(self, root, connection, features):
@@ -89,7 +98,7 @@ def display_consent(result):
         for doc in result["targets"]["documents"]:
             print(f"  {doc['path']}")
     print("함께 적용할 공통 지침: " + (", ".join(result["common_instructions"]) or "별도 사용자 지침 없음"))
-    print(f"전송할 본문: {result['source_bytes']:,} bytes · 제외한 지침/서식 등 {result['omitted_guidance']}개")
+    print(f"현재 본문: {result['source_bytes']:,} bytes · 제외한 지침/서식 등 {result['omitted_guidance']}개")
     for source in result["sources"]:
         print(f"  {source['root']}/{source['path']} · {source['first']}~{source['last']}줄")
     print(result["notice"])
@@ -156,6 +165,17 @@ def print_review(result):
               "새 후보 분석에는 토큰이 듭니다.")
     if "details" in result:
         document_analysis.display(result["details"])
+        changes = result.get("changes")
+        if changes:
+            print(f"상세 자료에 포함한 코드 변경분 · 커밋 {len(changes['commits'])}개 · 설명 원문 제외")
+            if changes.get("action"):
+                print(changes["action"])
+            for extra in result["details"].get("note_results", ()):
+                print(f"선택한 설명에서 확인한 변경 이유 후보 {extra['count']}건")
+            if result["details"].get("note_pending"):
+                print("설명 보강의 응답이 미확인입니다. 사용량 확인 후 같은 선택을 다시 보내려면 --retry를 추가하세요.")
+            if changes["commits"] and commit_notes.target_rows(result["details"]["coverage"]) and not result["details"]["remaining"]:
+                print(f"변경 이유 보강은 선택 사항입니다. 로컬 터미널에서 oneploom reconstruct --resume {entry['id']} --commit-notes")
     else:
         print("상세 복원과 WIKI 저장은 진행하지 않았습니다.")
 
@@ -229,10 +249,10 @@ def _confirmed_at_terminal(request, args, session, connection, directory, policy
     _, approved = confirm(sys.stdin, sys.stdout, "이 범위로 원문을 보내 분석할까요?", default=False)
     if not approved:
         raise Problem("user_cancelled", "분석을 취소했습니다. 원문 전송과 WIKI 변경은 없었습니다.", 4)
-    _check_environment(args, session, connection, directory, policy, request["analysis"])
+    check_environment(args, session, connection, directory, policy, request["analysis"])
 
 
-def _check_environment(args, session, connection, directory, policy, choice):
+def check_environment(args, session, connection, directory, policy, choice):
     current = discover_codex(explicit_path=args.codex, saved_path=connection.codex_path)
     if current != session.installation:
         raise _changed()
@@ -313,7 +333,7 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
     steps = store.documents(entry)
     if steps:
         goals = details.targets(inputs.materials.sources, plan["targets"]["features"], bool(args.document))
-        result["details"] = document_analysis.Work(goals, inputs.materials.sources, saved, entry, steps).summary(result)
+        result["details"] = document_analysis.Work(goals, inputs.detail_sources, saved, entry, steps).summary(result)
         if args.draft:
             result["document_batch"] = document_revision(
                 (step.unit, step.input_ref, step.attempts, step.result_digest) for step in steps.values())
@@ -338,6 +358,9 @@ class _Consent:
 
 
 def _authorization(ref, chat, args, policy, records, retry):
+    if args.full:
+        # 현재 추적 파일이 없어도 다음 요청까지 적용할 수 있는 동의의 범위가 다르다.
+        ref = sha256(f"changes/{args.change_limit}/{ref}".encode()).hexdigest()
     if args.retry:
         if retry is None:
             raise Problem("retry_unavailable", "현재 조건에 맞는 응답 미확인 기록이 없습니다. "
@@ -347,15 +370,23 @@ def _authorization(ref, chat, args, policy, records, retry):
     if chat:
         ref = sha256(f"{chat.key}/{bool(args.model_id)}/{ref}".encode()).hexdigest()
     environment = policy.environment or policy.fingerprint
-    # 과거 요구사항 한 번의 허용을 여러 요청에 사용하지 않는다.
-    full_policy = sha256(f"documents/{environment}".encode()).hexdigest()
-    full_allowed = chat and chat.settings.approved_policy == full_policy
-    continuing = bool(chat and (full_allowed or not args.full and chat.settings.approved_policy == environment)
+
+    def with_history(limit):
+        return sha256(f"documents-with-changes/{limit}/{environment}".encode()).hexdigest()
+
+    # 현재 자료만 허용한 대화에서 이력까지 전송하려면 범위를 다시 확인한다.
+    current_only = sha256(f"documents/{environment}".encode()).hexdigest()
+    approved = environment
+    if args.full:
+        approved = with_history(args.change_limit) if args.change_limit else current_only
+    if chat and (chat.settings.approved_policy == with_history(MAX_HISTORY_LIMIT)
+                 or not args.full and chat.settings.approved_policy == current_only):
+        approved = chat.settings.approved_policy
+    continuing = bool(chat and chat.settings.approved_policy == approved
                       and not args.retry and all(entry.received for entry in records))
     supplied = args.approve_analysis or args.continue_analysis
     if supplied and (supplied != ref or (args.continue_analysis and not continuing)):
         raise _changed()
-    approved = full_policy if args.full or full_allowed else environment
     settings = replace(chat.settings, approved_policy=approved) if chat and not args.retry else None
     return _Consent(ref, continuing, settings, retry)
 
@@ -372,6 +403,9 @@ def _permission(consent, args, plan, inputs, session, connection, directory, pol
         if args.full:
             request.update(mode="documents",
                            message="요구사항을 먼저 대조하고, 선택 범위에서 필요한 상세 문서 후보까지 분석합니다.")
+            if args.change_limit:
+                request["conditions"] += (" 상세 분석에는 선택한 추적 코드의 Git 변경 전후 줄이 포함될 수 있습니다. "
+                                          "커밋 제목·본문은 보내지 않습니다. 현재 자료만 쓰려면 --no-history를 사용하세요.")
             request["conditions"] += (" 이 범위 안에서 문서 선별과 문서별 분석으로 원문 일부가 여러 번 전송될 수 있습니다. "
                                       "추가 전송마다 토큰이 들며 문서 수는 호출 수나 토큰 한도가 아닙니다. "
                                       "한 번만 분석하려면 --requirements를 사용하세요.")
@@ -404,7 +438,7 @@ def _run_documents(work, connection, args, inputs, session, policy, settings, re
         # 각 요청은 빈 분석 위치에서 실행한다. 첫 요청 이후 바뀐 도구나 계정에 원문을 넘기지 않는다.
         with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
             directory = Path(folder).resolve(strict=True)
-            _check_environment(args, session, connection, directory, policy, choice)
+            check_environment(args, session, connection, directory, policy, choice)
             inputs.check_current(root, connection, args.feature)
             step = reserve()
             candidate, usage = analysis.analyze(session.installation, session.options, directory, choice,
@@ -493,7 +527,7 @@ def run(connection, args, plan, inputs, session):
                 records = store.records(source_ref)
         goals = details.targets(materials.sources, plan["targets"]["features"], bool(args.document)) if args.full else []
         steps = store.documents(previous, required=True) if args.full else {}
-        pending = next((step for step in steps.values() if not step.result), None)
+        pending = next((step for step in steps.values() if step.unit <= len(goals) and not step.result), None)
         reuse = previous is not None and previous.received
         approval_ref = document_analysis.authorization(ref, goals, steps, args.max_documents) if args.full else ref
         consent = _authorization(approval_ref, chat, args, policy, records, pending if reuse else previous)
@@ -504,7 +538,7 @@ def run(connection, args, plan, inputs, session):
             if inputs.applied_documents:
                 result.update(applied_documents=inputs.applied_documents, citation_basis="before_application")
             if args.full:
-                work = document_analysis.Work(goals, materials.sources, saved, previous, steps)
+                work = document_analysis.Work(goals, inputs.detail_sources, saved, previous, steps)
                 result["details"] = work.summary(result)
             if not args.retry:
                 if pending:
@@ -539,7 +573,7 @@ def run(connection, args, plan, inputs, session):
                 result, code = _result(saved, materials, choice, entry, reused=False)
                 if not args.full:
                     return result, code
-                work = document_analysis.Work(goals, materials.sources, saved, entry, steps)
+                work = document_analysis.Work(goals, inputs.detail_sources, saved, entry, steps)
                 if args.retry:
                     result["details"] = work.summary(result)
                     return result, code

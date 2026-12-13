@@ -249,7 +249,7 @@ def review(candidate, sources, *, stored=False):
         citations = [_citation(ref, sources, line_cache, stored=stored) for ref in evidence]
         if basis == Basis.DOCUMENTED and not any(c["root"] == "wiki" for c in citations):
             raise _invalid()
-        if basis == Basis.OBSERVED and not any(c["root"] == "code" for c in citations):
+        if basis == Basis.OBSERVED and not any(c["root"] in ("code", "history") for c in citations):
             raise _invalid()
         if basis == Basis.CONFLICT and not any(c != citations[0] for c in citations[1:]):
             raise _invalid()

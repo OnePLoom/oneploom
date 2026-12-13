@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 
 from ..errors import Problem
-from ..wiki import details
+from ..wiki import commit_notes, details
 from ..wiki.feedback import conflict_references
 from ..wiki.requirements import Basis
 
@@ -55,6 +55,10 @@ class Work:
         if 0 in steps and steps[0].result:
             self._select(steps[0].result["candidate"])
         for number, step in steps.items():
+            if number > len(goals):
+                if not self.coverage or self.remaining():
+                    raise _inconsistent()
+                continue
             if number not in self.requests or self.reference(self._request(number)) != step.input_ref:
                 raise _inconsistent()
 
@@ -145,12 +149,16 @@ class Work:
         calls = ([] if result["reused"] else [result["usage"]]) + self.usage
         if len(self.started) > len(self.usage):
             calls.append(None)
-        return {"coverage": self.coverage, "documents": documents, "remaining": pending,
-                "run_usage": _usage(calls),
-                "unconfirmed": uncertain, "started": self.started,
-                "routing_usage": self.steps[0].result["usage"] if self.coverage and self.steps[0].result else None,
-                "unlinked_requirements": sorted(missing),
-                "action": action}
+        summary = {"coverage": self.coverage, "documents": documents, "remaining": pending,
+                   "run_usage": _usage(calls),
+                   "unconfirmed": uncertain, "started": self.started,
+                   "routing_usage": self.steps[0].result["usage"] if self.coverage and self.steps[0].result else None,
+                   "unlinked_requirements": sorted(missing),
+                   "action": action}
+        notes = [step for number, step in self.steps.items() if number > len(self.goals)]
+        if notes:
+            commit_notes.integrate(summary, notes, self.sources, held)
+        return summary
 
 
 def display(summary):

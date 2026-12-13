@@ -71,6 +71,8 @@ def parse_args(argv):
     reconstruct.add_argument("--recheck", metavar="N", type=int, action="append",
                              help="--requirements에서 기록 N과 같은 원문의 누락과 오판을 별도 후보로 검토")
     feedback = reconstruct.add_mutually_exclusive_group()
+    feedback.add_argument("--commit-notes", action="store_true",
+                          help="--resume 기록번호와 함께 로컬 터미널에서 커밋 설명을 골라 과거 결정 근거 보강")
     feedback.add_argument("--edit", action="store_true", help="--review 또는 --resume N에서 로컬 검토 의견 편집")
     feedback.add_argument("--input", choices=["-"], action="append", help="검토 의견 또는 --draft N --apply 승인에 UTF-8 JSON 표준 입력 전달")
     preview.add_argument("--set-chat-model", action="store_true", help="현재 대화의 복원 모델만 설정. 모델을 생략하면 Codex 설정을 다시 확인")
@@ -80,7 +82,9 @@ def parse_args(argv):
     approval.add_argument("--continue-analysis", action="append", metavar="REF", help="동일 대화에서 직접 요청한 후속 복원의 확인 번호")
     reconstruct.add_argument("--model-id", action="append", metavar="ID", help="계획 또는 분석에서 현재 목록의 모델 ID 선택")
     reconstruct.add_argument("--effort", action="append", metavar="LEVEL", help="선택한 모델이 지원하는 추론 강도")
-    reconstruct.add_argument("--history", metavar="N", type=int, action="append", help="--inspect 또는 --plan에서 현재 코드 경로의 관련 커밋을 최대 N개 점검")
+    history = reconstruct.add_mutually_exclusive_group()
+    history.add_argument("--history", metavar="N", type=int, action="append", help="점검 또는 상세 분석에 쓸 관련 커밋을 최근 N개로 제한")
+    history.add_argument("--no-history", action="store_true", help="상세 문서에도 현재 자료만 사용")
     reconstruct.add_argument("--feature", action="append", metavar="NAME", help="위치표에 등록한 기능 이름. 코드 경로는 --scope로 지정")
     reconstruct.add_argument("--document", action="append", metavar="PATH", help="후보 중 선택할 WIKI 상대 경로. 여러 번 지정 가능")
     reconstruct.add_argument("--max-documents", metavar="N", type=int, action="append", help="전체 목표를 유지하고 이번 착수량만 제한")
@@ -171,7 +175,10 @@ def parse_args(argv):
                 args.review_id = args.review[0]
                 if args.review_id is not None and not 1 <= args.review_id <= 2**63 - 1:
                     raise Problem("invalid_review", "--review에 표시된 양의 기록 번호를 사용하세요.", 2)
-            if args.retry and (not args.analyze or args.continue_analysis):
+            if args.commit_notes and (not args.resume or args.review_id is None or args.json or args.chat or args.edit):
+                raise Problem("invalid_commit_notes", "로컬 터미널에서 --resume 기록번호 --commit-notes를 사용하세요. "
+                              "설명 원문은 채팅에 붙이지 마세요.", 2)
+            if args.retry and (not (args.analyze or args.commit_notes) or args.continue_analysis):
                 raise Problem("invalid_retry", "원래 분석 명령에 --retry를 붙여 재전송 비용을 다시 확인하세요.", 2)
             if args.recheck is not None:
                 if not args.requirements or len(args.recheck) != 1 or args.recheck[0] < 1:
@@ -186,8 +193,10 @@ def parse_args(argv):
                         and args.continue_analysis[0].strip()):
                     raise Problem("invalid_approval", "현재 대화의 후속 복원에서 확인한 분석 번호 한 개가 필요합니다.", 2)
                 args.continue_analysis = args.continue_analysis[0]
-            if args.analyze and (args.summary or args.history is not None):
-                raise Problem("invalid_analysis", "후보 분석은 현재 원문을 사용합니다. --summary와 --history는 조회에서만 사용하세요.", 2)
+            if args.analyze and args.summary or args.requirements and args.history is not None:
+                raise Problem("invalid_analysis", "요구사항 단독 분석은 현재 자료만 사용합니다. --summary는 조회에만 쓰세요.", 2)
+            if args.no_history and not (args.full or args.plan):
+                raise Problem("invalid_history", "--no-history는 상세 문서 분석이나 --plan에 사용하세요.", 2)
             if args.approve_analysis is not None:
                 if not (args.analyze and args.json and len(args.approve_analysis) == 1
                         and args.approve_analysis[0].strip()):
@@ -208,17 +217,20 @@ def parse_args(argv):
             for option in ("model_id", "effort"):
                 values = getattr(args, option)
                 if values is not None:
-                    if not (select_model or args.set_chat_model) or len(values) != 1 or not values[0].strip():
+                    if not (select_model or args.set_chat_model or args.commit_notes) or len(values) != 1 or not values[0].strip():
                         raise Problem("invalid_model_choice", "계획 또는 분석에서 모델과 추론 강도는 한 번씩만 지정하세요.", 2)
                     setattr(args, option, values[0])
             if args.history is not None:
                 if not check_contents or len(args.history) != 1 or not 1 <= args.history[0] <= MAX_HISTORY_LIMIT:
-                    raise Problem("invalid_history", "--inspect 또는 --plan과 함께 --history에 점검할 양의 커밋 수를 한 번 지정하세요.", 2)
+                    raise Problem("invalid_history", "--history에 점검할 양의 커밋 수를 한 번 지정하세요.", 2)
                 args.history = args.history[0]
+            args.change_limit = None
+            if (args.full or args.plan) and not args.no_history:
+                args.change_limit = args.history or MAX_HISTORY_LIMIT
             if args.max_documents is not None:
                 if len(args.max_documents) != 1 or args.max_documents[0] < 1:
                     parser.error("positive limit required")
                 args.max_documents = args.max_documents[0]
-            if not (args.models or select_model or args.set_chat_model) and (args.codex or args.forwarded):
+            if not (args.models or select_model or args.set_chat_model or args.commit_notes) and (args.codex or args.forwarded):
                 parser.error("file preview does not run Codex")
     return args

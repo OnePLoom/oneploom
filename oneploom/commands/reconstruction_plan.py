@@ -150,7 +150,14 @@ def print_plan(result):
         print("지정한 제외: " + (", ".join(result["exclude"]) or "없음"))
         if result.get("wiki_exclude"):
             print("외부 WIKI에서 제외: " + ", ".join(result["wiki_exclude"]))
-    if result["history"] == "not_selected":
+    if "changes" in result:
+        changes = result["changes"]
+        commits = changes["commits"]
+        count = len(commits) if isinstance(commits, list) else commits
+        print(f"선택한 코드의 Git 변경분: {count}개 커밋 · {changes['bytes']:,} bytes · 커밋 설명 제외")
+        if changes.get("action"):
+            print(changes["action"])
+    elif result["history"] == "not_selected":
         print("코드 이력: 선택하지 않음")
     current = result.get("current_input")
     amount = f"현재 파일 점검량: {result['bytes']:,} bytes"
