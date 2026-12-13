@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 from tempfile import TemporaryDirectory
 
@@ -13,6 +13,7 @@ from ..codex.model_context import ModelContext
 from ..codex.models import read_model_catalog, select_model
 from ..codex.options import RuntimeOptions
 from ..errors import Problem
+from ..installation.wiki_edits import document_history
 from ..platforms.windows.files import protected_root
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.loading import load_connection
@@ -359,7 +360,7 @@ def _authorization(ref, chat, args, policy, records, retry):
     return _Consent(ref, continuing, settings, retry)
 
 
-def _permission(consent, args, plan, inputs, session, connection, directory, policy):
+def _permission(consent, args, plan, inputs, session, connection, directory, policy, *, previous):
     chat = session.chat
     if not (args.approve_analysis or args.continue_analysis):
         request = _consent(plan, policy, inputs.materials, consent.ref)
@@ -374,6 +375,10 @@ def _permission(consent, args, plan, inputs, session, connection, directory, pol
             request["conditions"] += (" 이 범위 안에서 문서 선별과 문서별 분석으로 원문 일부가 여러 번 전송될 수 있습니다. "
                                       "추가 전송마다 토큰이 들며 문서 수는 호출 수나 토큰 한도가 아닙니다. "
                                       "한 번만 분석하려면 --requirements를 사용하세요.")
+        if inputs.applied_documents:
+            request["continuation"] = {"record": previous.id, "applied_documents": inputs.applied_documents}
+            request["message"] = (f"기록 {previous.id}에서 저장한 문서 {inputs.applied_documents}개를 확인했습니다. "
+                                  "이전 결과를 재사용하고 남은 문서만 분석합니다.")
         if args.retry:
             request.update(previous_attempts=consent.retry.attempts,
                            message="이전 응답이 확인되지 않았습니다. 기존 요청으로 토큰이 사용됐을 수 있습니다. "
@@ -423,6 +428,43 @@ def _run_documents(work, connection, args, inputs, session, policy, settings, re
     return result, code
 
 
+def _after_application(inputs, plan, session, args, policy, wiki):
+    """자체 반영을 새 분석 입력으로 되먹이지 않는다. 새 정책과 원문·실행 조건이 바뀐 경우는 제외한다."""
+    store, choice = session.store, plan["analysis"]
+    entry = store.latest_batch(ReviewScope.capture(store, inputs.inventory, args), choice)
+    if entry is None:
+        return None
+    saved = store.load(entry)
+    history, _ = document_history(store, entry)
+    if not history:
+        return None
+    if any(doc.registrations for doc in history.values()):
+        with protected_root(wiki):
+            choices = inputs.choices or document_choices(wiki, inputs.inventory, ())
+        bindings = {PureWindowsPath(d.path): {(ref.scope, ref.role) for ref in d.references if not ref.section}
+                    for d in choices.documents}
+        if any(doc.registrations and doc.registrations != bindings.get(path) for path, doc in history.items()):
+            return None
+    for doc in history.values():
+        for key, fingerprint in doc.answers.items():
+            if not key.isdecimal() or not 1 <= int(key) <= len(saved["items"]):
+                return None
+            index = int(key) - 1
+            answer = saved["feedback"].answers[index]
+            if (answer.decision != Decision.CONFIRMED or answer.conditions or answer.scheduled
+                    or fingerprint != sha256(saved["items"][index]["statement"].encode()).hexdigest()):
+                return None
+    materials = inputs.materials.before_additions(inputs.checks, inputs.choices, history)
+    if materials is None:
+        return None
+    original = replace(inputs, materials=materials, applied_documents=len(history))
+    if original.source_reference(store, plan) != entry.source_ref:
+        return None
+    if _input_reference(entry.source_ref, choice, policy, materials.prompt(), session.context, None) != entry.input_ref:
+        return None
+    return original, entry
+
+
 def run(connection, args, plan, inputs, session):
     store, chat = session.store, session.chat
     root, installation, options = store.root, session.installation, session.options
@@ -435,13 +477,21 @@ def run(connection, args, plan, inputs, session):
         prior = store.load(parent)
         review({key: prior[key] for key in ("items", "source_checks")}, materials.sources, stored=True)
     prompt = materials.prompt(recheck=prior)
-    goals = details.targets(materials.sources, plan["targets"]["features"], bool(args.document)) if args.full else []
     with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
         directory = Path(folder).resolve(strict=True)
         choice = plan["analysis"]
         policy = analysis.inspect_policy(installation, options, root, connection.wiki_root, directory, choice["model"])
         ref = _input_reference(source_ref, choice, policy, prompt, session.context, parent)
         previous = next((row for row in records if row.input_ref == ref), None)
+        if args.full and not previous:
+            batch = _after_application(inputs, plan, session, args, policy, connection.wiki_root)
+            if batch:
+                inputs, previous = batch
+                materials, source_ref = inputs.materials, previous.source_ref
+                # 저장 전에 받은 다음 묶음 동의는 변경된 현재 범위에 사용할 수 없다.
+                ref = sha256(f"{previous.input_ref}/{ref}".encode()).hexdigest()
+                records = store.records(source_ref)
+        goals = details.targets(materials.sources, plan["targets"]["features"], bool(args.document)) if args.full else []
         steps = store.documents(previous, required=True) if args.full else {}
         pending = next((step for step in steps.values() if not step.result), None)
         reuse = previous is not None and previous.received
@@ -451,6 +501,8 @@ def run(connection, args, plan, inputs, session):
             saved = store.load(previous)
             inputs.check_current(root, connection, args.feature)
             result, code = _result(saved, materials, choice, previous, reused=True)
+            if inputs.applied_documents:
+                result.update(applied_documents=inputs.applied_documents, citation_basis="before_application")
             if args.full:
                 work = document_analysis.Work(goals, materials.sources, saved, previous, steps)
                 result["details"] = work.summary(result)
@@ -464,7 +516,8 @@ def run(connection, args, plan, inputs, session):
         elif previous and not args.retry:
             store.load(previous)
 
-        notice, settings = _permission(consent, args, plan, inputs, session, connection, directory, policy)
+        notice, settings = _permission(consent, args, plan, inputs, session, connection, directory, policy,
+                                       previous=previous)
         if notice:
             return notice
         with analysis_ownership(source_ref):

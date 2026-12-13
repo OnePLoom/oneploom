@@ -8,7 +8,7 @@ from oneploom.harness import bundle
 class BundleTests(unittest.TestCase):
     def test_restore_skill_explains_changes_and_separates_viewing_from_sending(self):
         body = bundle.assets()[".agents/skills/oneploom-reconstruct/SKILL.md"].decode()
-        for instruction in ("--scope PATH --chat --json", "mode: documents", "held_for", "analysis_pending",
+        for instruction in ("--scope PATH --chat --json", "mode: documents", "continuation", "held_for", "analysis_pending",
                             "복원 모델 목록 보여줘", "이번 복원만", "앞으로 이 대화", "Codex 설정에 다시",
                             "--set-chat-model", "--approve-analysis", "--continue-analysis", "직접 요청",
                             "--review 번호", "--review N --json", "--retry", "이번 재전송", "previous_attempts", "--recheck 번호", "recheck_of",

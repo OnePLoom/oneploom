@@ -2,12 +2,14 @@
 
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
+from pathlib import PureWindowsPath
 import json
 import re
 
 from ..errors import Problem
 from .documents import is_guidance
 from .screening import MAX_INPUT_BYTES, suspect_text
+from .sections import check_sections, selected_excerpts
 
 
 class Basis(StrEnum):
@@ -89,6 +91,39 @@ class Materials:
         self.sources.append({"source": len(self.sources) + 1, "root": entry.root, "path": entry.path,
                              "first": part.first, "references": [asdict(ref) for ref in part.references],
                              "text": part.text})
+
+    def before_additions(self, checks, choices, history):
+        """승인으로 추가한 구간만 제외한다. 전송할 문자와 위치는 현재 선택한 본문에서만 가져온다."""
+        files = {PureWindowsPath(f.entry.path): f.observation for f in checks.files if f.entry.root == "wiki"}
+        documents = {PureWindowsPath(d.path): d for d in choices.documents} if choices else {}
+        lengths = {}
+        for path, previous in history.items():
+            current = files.get(path)
+            if current != previous.latest:
+                return None
+            before = previous.original(current)
+            if before is not None:
+                doc = documents.get(path)
+                sections = check_sections(doc, before) if doc else None
+                if sections and sections.finding:
+                    return None
+                for part in selected_excerpts(before, doc, sections):
+                    if part.text.strip():
+                        lengths[path, part.first] = len(part.text)
+
+        result = Materials(omitted=self.omitted)
+        for source in self.sources:
+            path = PureWindowsPath(source["path"]) if source["root"] == "wiki" else None
+            text = source["text"]
+            if path in history:
+                length = lengths.pop((path, source["first"]), None)
+                if length is None:
+                    continue
+                text = text[:length]
+            result.sources.append({**source, "source": len(result.sources) + 1, "text": text})
+            result.size += len(text.encode("utf-8"))
+        # 호출부가 원래 입력의 본문·경로·절·순서를 포함한 지문까지 확인한 경우에만 사용한다.
+        return None if lengths else result
 
     def source_ranges(self):
         """전송 동의와 결과 검토에 동일한 원문 구간을 표시한다."""
