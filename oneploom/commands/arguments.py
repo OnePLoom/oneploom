@@ -64,12 +64,15 @@ def parse_args(argv):
                          help="같은 범위와 원문의 요구사항 후보를 로컬에서 검토. 여러 건이면 표시된 기록 번호로 선택")
     preview.add_argument("--resume", metavar="N", nargs="?", type=int, action="append",
                          help="이 연결의 미검토·보류 기록 목록 조회. 번호를 주면 저장한 범위로 검토 재개")
+    preview.add_argument("--draft", metavar="N", type=int, action="append",
+                         help="검토 기록 N에서 기존 요구사항 문서의 보강안 확인. 새 분석과 저장 없음")
+    reconstruct.add_argument("--apply", action="store_true", help="--draft N의 보강안을 확인한 뒤 해당 문서에 반영")
     reconstruct.add_argument("--retry", action="store_true", help="--requirements에서 응답이 확인되지 않은 분석 한 건의 재전송 동의 요청")
     reconstruct.add_argument("--recheck", metavar="N", type=int, action="append",
                              help="--requirements에서 기록 N과 같은 원문의 누락과 오판을 별도 후보로 검토")
     feedback = reconstruct.add_mutually_exclusive_group()
     feedback.add_argument("--edit", action="store_true", help="--review 또는 --resume N에서 로컬 검토 의견 편집")
-    feedback.add_argument("--input", choices=["-"], action="append", help="--review 또는 --resume N과 --json에 UTF-8 표준 입력 전달")
+    feedback.add_argument("--input", choices=["-"], action="append", help="검토 의견 또는 --draft N --apply 승인에 UTF-8 JSON 표준 입력 전달")
     preview.add_argument("--set-chat-model", action="store_true", help="현재 대화의 복원 모델만 설정. 모델을 생략하면 Codex 설정을 다시 확인")
     reconstruct.add_argument("--chat", action="store_true", help="복원 스킬에서 현재 대화의 모델과 동의 범위 확인 (--json)")
     approval = reconstruct.add_mutually_exclusive_group()
@@ -141,6 +144,13 @@ def parse_args(argv):
         if args.command == "reconstruct":
             select_model = args.plan or args.requirements
             check_contents = args.inspect or select_model or bool(args.review)
+            if args.draft:
+                if len(args.draft) != 1 or not 1 <= args.draft[0] <= 2**63 - 1:
+                    raise Problem("invalid_draft", "--draft 뒤에 검토한 기록 번호 한 개를 지정하세요.", 2)
+                args.review_id = args.draft[0]
+            if args.apply and (not args.draft or args.json != bool(args.input)):
+                raise Problem("invalid_document_approval", "--draft 번호 --apply로 변경안을 확인하세요. "
+                              "자동 입력은 --json --input -로 실제 승인을 전달하세요.", 2)
             if args.resume:
                 number = args.resume[0]
                 if (len(args.resume) != 1 or number is not None and not 1 <= number <= 2**63 - 1
@@ -148,7 +158,7 @@ def parse_args(argv):
                     raise Problem("invalid_resume", "--resume으로 목록을 보고 --resume 번호로 기록 하나를 선택하세요.", 2)
                 args.review_id = number
             if (args.edit and (not (args.review or args.resume) or args.json)
-                    or args.input and (not (args.review or args.resume) or not args.json or len(args.input) != 1)):
+                    or args.input and (not (args.review or args.resume or args.apply) or not args.json or len(args.input) != 1)):
                 raise Problem("invalid_feedback_mode", "--review 또는 --resume 번호에 터미널은 --edit, "
                               "자동 입력은 --json --input -를 사용하세요.", 2)
             if args.review:

@@ -125,6 +125,32 @@ def _excerpts(text, spans):
         yield span, text[start:lines.tell()]
 
 
+def insertion_point(text, title):
+    """대상 제목 아래의 첫 하위 절 또는 다음 제목 앞. 다른 절 안에 문장을 붙이지 않는다."""
+    headings = list(_headings(text))
+    if not title:
+        if len(headings) == 1:
+            return _open_end(text)
+        if headings[0][1] != 1 or any(level == 1 for _, level, _ in headings[1:]):
+            return None
+        title = headings[0][2]
+    matches = [i for i, (_, _, name) in enumerate(headings) if name == title]
+    if len(matches) != 1:
+        return None
+    following = headings[matches[0] + 1][0]
+    lines = io.StringIO(text, newline="")
+    for _ in range(following - 1):
+        next(lines)
+    return lines.tell() if lines.tell() < len(text) else _open_end(text)
+
+
+def _open_end(text):
+    # 닫히지 않은 코드 블록이나 주석 안에 기대 동작이 숨는 것을 막는다.
+    probe = text + "\n\n# end"
+    number = sum(1 for _ in io.StringIO(probe, newline=None))
+    return len(text) if (number, 1, "end") in _headings(probe) else None
+
+
 def check_sections(document, body):
     """같은 절의 여러 역할은 한 번만 센다. 미해결 제목이 있으면 부분 범위를 반환하지 않는다."""
     by_title = {}

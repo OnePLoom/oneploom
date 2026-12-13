@@ -1,14 +1,12 @@
 import contextlib
 from dataclasses import asdict, replace
 from hashlib import sha256
-import io
 import json
 import os
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from oneploom.cli import main
 from oneploom.codex.analysis import Policy
 from oneploom.codex.model_context import ModelContext
 from oneploom.commands.arguments import parse_args
@@ -22,7 +20,7 @@ from oneploom.platforms.windows import files
 from oneploom.projects.loading import load_connection
 from oneploom.wiki.analysis_store import AnalysisStore
 from tests.commands.test_reconstruction_plan import CATALOG
-from tests.projects.fixtures import ConnectionFixture
+from tests.commands.requirements_fixture import RequirementsFixture
 from tests.test_cli import Terminal
 
 
@@ -80,46 +78,7 @@ class RequirementsArgumentsTests(unittest.TestCase):
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 프로젝트 상태 DB와 Git 제외")
-class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
-    def setUp(self):
-        super().setUp()
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
-        (self.root / ".gitignore").write_text("/.oneploom/\n")
-        src = self.root / "payment"
-        src.mkdir()
-        self.code = src / "order.py"
-        self.code.write_bytes(b"price = 100\n")
-        (src / "AGENTS.md").write_text("EXCLUDED_TEAM_FORMAT")
-        (src / "skip.py").write_text("EXCLUDED_OTHER")
-        self.document = self.wiki / "rules.md"
-        self.document.write_bytes(b"# Pay\n100\n# Return\nEXCLUDED_REFUND\n")
-        self.write_json(self.mapping, {"entries": [
-            dict(root="wiki", role="requirements", scope=scope, path="rules.md", section=title)
-            for scope, title in (("payment", "Pay"), ("refund", "Return"))]})
-        self.args = ["reconstruct", "--project", str(self.root), "--requirements", "--feature", "payment",
-                     "--scope", str(src), "--exclude", str(src / "skip.py"), "--model-id", "simple"]
-        for name in ("reconstruct", "requirements"):
-            self.enterContext(patch("oneploom.commands." + name + ".read_model_catalog", return_value=CATALOG))
-            self.enterContext(patch("oneploom.commands." + name + ".discover_codex", return_value="test"))
-        self.policy = self.enterContext(patch("oneploom.codex.analysis.inspect_policy",
-                                              return_value=Policy("policy", ("Codex 공통 AGENTS.md",))))
-        self.candidate = {"source_checks": [], "items": [{"basis": "observed", "statement": "가격을 100으로 설정합니다.",
-                                     "evidence": [{"source": 1, "line": 1, "quote": "price = 100"}]}]}
-        self.send = self.enterContext(patch("oneploom.codex.analysis.analyze",
-                                            return_value=(self.candidate, {"input_tokens": 135})))
-
-    def query(self, *flags, code=3, terminal=None, body=""):
-        output = Terminal() if terminal is not None else io.StringIO()
-        args = self.args + list(flags) + ([] if terminal is not None else ["--json"])
-        with patch("sys.stdin", terminal or io.StringIO(body)), contextlib.redirect_stdout(output):
-            status = main(args)
-        text = output.getvalue()
-        self.assertEqual(status, code, text)
-        for hidden in ("EXCLUDED_", "price = 100", str(self.base)):
-            self.assertNotIn(hidden, text)
-        return text if terminal is not None else json.loads(text)
-
+class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
     def chat_catalog(self):
         self.args = self.args[:-2] + ["--chat"]
         self.policy.return_value = Policy("policy", (), "a" * 64)
@@ -232,12 +191,6 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(result["analysis"]["name"], "Updated")
         self.send.assert_called_once()
 
-    def use_local_review(self):
-        self.args = self.args[:3] + self.args[4:self.args.index("--model-id")] + ["--review"]
-        for action in ("discover_codex", "read_model_catalog"):
-            self.enterContext(patch("oneploom.commands.reconstruct." + action, side_effect=AssertionError(action)))
-        self.policy.side_effect = AssertionError("local review must not inspect a Codex policy")
-
     def test_local_review_is_independent_of_codex_and_preserves_source_boundaries(self):
         ref = self.query()["analysis_ref"]
         original = self.query("--approve-analysis", ref, code=0)
@@ -276,18 +229,6 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
             db.execute("UPDATE requirement_analyses SET model_name='Changed'")
         self.assertEqual(self.query(str(first["id"]))["reason"], "invalid_analysis_record")
         self.assertEqual(self.send.call_count, 2)
-
-    def reviewed_fixture(self):
-        code = self.candidate["items"][0]["evidence"][0]
-        wiki = {"source": 2, "line": 2, "quote": "100"}
-        self.candidate["items"].extend([
-            {"basis": "documented", "statement": "기본 가격은 100원입니다.", "evidence": [wiki]},
-            {"basis": "unknown", "statement": "배송비는 미확인입니다.", "evidence": [code]},
-            {"basis": "inferred", "statement": "쿠폰 차감 전 금액으로 보입니다.", "evidence": [code]},
-        ])
-        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
-        self.use_local_review()
-        return first
 
     def approved_edit(self, first, path, body, *, apply=True):
         identifier = str(uuid4())

@@ -121,6 +121,9 @@ def print_review(result):
     usage = result["usage"] or {}
     print(f"후보 생성 시 입력 {usage.get('input_tokens', '미확인')} · 출력 {usage.get('output_tokens', '미확인')} 토큰")
     print(f"의견을 바꾸거나 빠진 요구를 추가하려면 같은 범위로 --review {entry['id']} --edit를 사용하세요.")
+    draft = result["feedback"]["draft"]
+    if draft["from_candidate"] or draft["from_user"]:
+        print(f"기존 요구사항 문서 보강안 확인  oneploom reconstruct --draft {entry['id']}")
     if result["can_resume"]:
         print(f"터미널에서 남은 질문에 답하는 명령  oneploom reconstruct --resume {entry['id']}")
         print("Codex에서는 $oneploom-reconstruct --resume 뒤에 질문 주제와 답을 적으세요. "
@@ -241,7 +244,7 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         result["citation_basis"] = "before_application"
     result["message"] = ("같은 원문의 기존 후보입니다. 모델은 분석 당시 기록입니다. "
                          "현재 모델 목록을 조회하거나 원문을 다시 보내지 않았습니다.")
-    if args.edit or args.input:
+    if not args.draft and (args.edit or args.input):
         before = saved["feedback"]
         if args.edit:
             print_review(result)

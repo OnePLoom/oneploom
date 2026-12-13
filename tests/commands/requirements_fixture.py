@@ -1,0 +1,71 @@
+"""고정 분석 응답과 실제 Windows 명령, 작업 사본, 승인 기록을 함께 검사한다."""
+
+import contextlib
+import io
+import json
+from unittest.mock import patch
+
+from oneploom.cli import main
+from oneploom.codex.analysis import Policy
+from tests.commands.test_reconstruction_plan import CATALOG
+from tests.projects.fixtures import ConnectionFixture
+from tests.test_cli import Terminal
+
+
+class RequirementsFixture(ConnectionFixture):
+    def setUp(self):
+        super().setUp()
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
+        (self.root / ".gitignore").write_text("/.oneploom/\n")
+        src = self.root / "payment"
+        src.mkdir()
+        self.code = src / "order.py"
+        self.code.write_bytes(b"price = 100\n")
+        (src / "AGENTS.md").write_text("EXCLUDED_TEAM_FORMAT")
+        (src / "skip.py").write_text("EXCLUDED_OTHER")
+        self.document = self.wiki / "rules.md"
+        self.document.write_bytes(b"# Pay\n100\n# Return\nEXCLUDED_REFUND\n")
+        self.write_json(self.mapping, {"entries": [
+            dict(root="wiki", role="requirements", scope=scope, path="rules.md", section=title)
+            for scope, title in (("payment", "Pay"), ("refund", "Return"))]})
+        self.args = ["reconstruct", "--project", str(self.root), "--requirements", "--feature", "payment",
+                     "--scope", str(src), "--exclude", str(src / "skip.py"), "--model-id", "simple"]
+        for name in ("reconstruct", "requirements"):
+            self.enterContext(patch("oneploom.commands." + name + ".read_model_catalog", return_value=CATALOG))
+            self.enterContext(patch("oneploom.commands." + name + ".discover_codex", return_value="test"))
+        self.policy = self.enterContext(patch("oneploom.codex.analysis.inspect_policy",
+                                              return_value=Policy("policy", ("Codex 공통 AGENTS.md",))))
+        self.candidate = {"source_checks": [], "items": [{"basis": "observed", "statement": "가격을 100으로 설정합니다.",
+                                     "evidence": [{"source": 1, "line": 1, "quote": "price = 100"}]}]}
+        self.send = self.enterContext(patch("oneploom.codex.analysis.analyze",
+                                            return_value=(self.candidate, {"input_tokens": 135})))
+
+    def query(self, *flags, code=3, terminal=None, body=""):
+        output = Terminal() if terminal is not None else io.StringIO()
+        args = self.args + list(flags) + ([] if terminal is not None else ["--json"])
+        with patch("sys.stdin", terminal or io.StringIO(body)), contextlib.redirect_stdout(output):
+            status = main(args)
+        text = output.getvalue()
+        self.assertEqual(status, code, text)
+        for hidden in ("EXCLUDED_", "price = 100", str(self.base)):
+            self.assertNotIn(hidden, text)
+        return text if terminal is not None else json.loads(text)
+
+    def use_local_review(self):
+        self.args = self.args[:3] + self.args[4:self.args.index("--model-id")] + ["--review"]
+        for action in ("discover_codex", "read_model_catalog"):
+            self.enterContext(patch("oneploom.commands.reconstruct." + action, side_effect=AssertionError(action)))
+        self.policy.side_effect = AssertionError("local review must not inspect a Codex policy")
+
+    def reviewed_fixture(self):
+        code = self.candidate["items"][0]["evidence"][0]
+        wiki = {"source": 2, "line": 2, "quote": "100"}
+        self.candidate["items"].extend([
+            {"basis": "documented", "statement": "기본 가격은 100원입니다.", "evidence": [wiki]},
+            {"basis": "unknown", "statement": "배송비는 미확인입니다.", "evidence": [code]},
+            {"basis": "inferred", "statement": "쿠폰 차감 전 금액으로 보입니다.", "evidence": [code]},
+        ])
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        self.use_local_review()
+        return first
