@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..errors import Problem
 from ..platforms.windows.files import protected_root
+from ..platforms.windows.ownership import analysis_ownership
 from ..projects.config import parse_json
 from ..projects.connection import resolve_connection
 from ..projects.exclusion import protected_state_exclusion
@@ -232,7 +233,7 @@ class AnalysisStore:
         return tasks
 
     def save_feedback(self, entry, before, after):
-        with self._write() as db:
+        with analysis_ownership(entry.source_ref), self._write() as db:
             cursor = db.execute(
                 "UPDATE requirement_analyses SET review_revision=?,feedback=?,review_ref=? "
                 "WHERE analysis_id=? AND input_ref=? AND result_sha256=? AND review_revision=? AND review_ref IS ?",
@@ -241,6 +242,21 @@ class AnalysisStore:
                  before.reference if before.revision else None))
             if cursor.rowcount != 1:
                 raise review_changed()
+
+    @contextmanager
+    def document_transaction(self, request):
+        """승인 기록과 같은 쓰기 트랜잭션에서 분석과 검토 개정을 다시 대조한다."""
+        with self._write() as db:
+            row = db.execute(f"SELECT {_RECORD_FIELDS},{_RESULT_FIELDS} FROM requirement_analyses "
+                             "WHERE analysis_id=? AND input_ref=?",
+                             (request["analysis_id"], request["analysis_ref"])).fetchone()
+            size = len(fields(AnalysisRecord))
+            if not row:
+                raise review_changed()
+            saved = self._decode(AnalysisRecord(*row[:size]), row[size:])
+            if saved["feedback"].reference != request["review_ref"]:
+                raise review_changed()
+            yield db
 
     def reserve(self, ref, source_ref, choice, previous, *, parent=None, chat=None, settings=None):
         with self._write() as db:

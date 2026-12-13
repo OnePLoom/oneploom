@@ -3,8 +3,12 @@
 from dataclasses import dataclass, replace
 import json
 from pathlib import PureWindowsPath
+from uuid import uuid4
 
 from ..errors import Problem
+from ..plans.models import DecisionRequest, PlanChange, PlanUnit, TaskPlan, VerificationPlan
+from ..plans.review import read_review, save_review
+from ..plans.store import prepare_plan
 from ..platforms.windows.files import FileObservation
 from ..state.database import inspect_database
 from ..wiki.screening import MAX_INPUT_BYTES
@@ -23,6 +27,7 @@ class DocumentHistory:
     intent: dict
     progress: dict
     latest: FileObservation
+    answers: dict
 
     def original(self, current):
         """현재 문서를 되돌리지 않고 원래 분석 시점의 인용만 검증한다."""
@@ -43,12 +48,12 @@ def document_history(store, record):
         if db.execute("SELECT db_id FROM metadata").fetchone() != (store.db_id,):
             raise _source_changed()
         rows = db.execute(
-            "SELECT f.attempt_id,f.change_id,f.intent_json,f.progress_json,f.result_json "
+            "SELECT f.attempt_id,f.change_id,f.intent_json,f.progress_json,f.result_json,t.request_json "
             "FROM file_edits f JOIN attempts a ON a.id=f.attempt_id JOIN tasks t ON t.id=a.task_id "
             "WHERE json_extract(t.request_json,'$.operation')='wiki.reconstruct' "
             "AND json_extract(t.request_json,'$.analysis_id')=? AND json_extract(t.request_json,'$.analysis_ref')=? "
             "ORDER BY f.rowid", (record.id, record.input_ref))
-        for attempt, change, raw_intent, raw_progress, raw_result in rows:
+        for attempt, change, raw_intent, raw_progress, raw_result, request in rows:
             if raw_result is None:
                 raise Problem("document_write_pending", "완료를 확인하지 못한 문서 저장이 있습니다. "
                               "이 작업의 저장 상태를 먼저 확인하세요. 원문과 의견은 보존했습니다.", 3)
@@ -64,10 +69,30 @@ def document_history(store, record):
                     or (latest.sha256, latest.size) != (intent["after_sha256"], intent["after_size"])):
                 raise _source_changed()
             previous = histories.get(path)
+            answers = json.loads(request).get("answers", {})
             if previous is None:
-                histories[path] = DocumentHistory(journal, intent, json.loads(raw_progress), latest)
+                histories[path] = DocumentHistory(journal, intent, json.loads(raw_progress), latest, answers)
             elif observation(intent["before"]) == previous.latest:
-                histories[path] = replace(previous, latest=latest)
+                histories[path] = replace(previous, latest=latest, answers=previous.answers | answers)
             else:
                 raise _source_changed()
     return histories
+
+
+def approve_amendment(store, task, detail, evidence):
+    """사용자가 본 내용과 동일한 변경을 기록한다. 문서 본문은 DB에 중복 저장하지 않는다."""
+    task_id = str(uuid4())
+    plan = TaskPlan(task_id, task_id + "-plan", task["target"], task["request"],
+                    "채택한 요구사항 보강", {}, {})
+    change = PlanChange("requirements", 0, "modify", detail)
+    unit = PlanUnit("requirements", "required", "not_required", "not_required",
+                    {"reason": "요구사항 한 문서의 저장. 상세 복원과 검증 완료는 별도 판단"}, (change,))
+    checks = VerificationPlan(task_id + "-checks", "승인한 문서의 적용과 재읽기", {}, {}, ())
+    decision = task_id + "-decision"
+    with store.document_transaction(task["request"]) as db:
+        prepare_plan(db, plan, revision=0, verification=checks, units=(unit,))
+        review = read_review(db, [task_id], operation="wiki.reconstruct")
+        save_review(db, review, [DecisionRequest(decision, task_id, plan.plan_id)],
+                    decision="approved", evidence=evidence)
+    return FileEditJournal.start(store.root / ".oneploom" / "state", store.root, review,
+                                 decision_id=decision, change_id=change.id)

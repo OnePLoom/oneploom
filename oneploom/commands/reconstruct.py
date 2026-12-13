@@ -21,7 +21,7 @@ from ..wiki.resumption import ReviewScope, workspace_key
 from ..wiki.screening import Finding, suspect_text
 from ..wiki.selection import checked_roles, document_choices, select_documents
 from ..wiki.sources import SourceStatus, collect_sources
-from . import reconstruction_plan, requirements
+from . import drafts, reconstruction_plan, requirements
 
 
 _NOTICE = ("AI 복원은 토큰을 사용하며 한도에 도달하면 중단될 수 있습니다. "
@@ -174,7 +174,7 @@ def _resume(root, connection, args):
     wiki = connection.wiki_root
     with protected_root(root), protected_root(wiki):
         key = workspace_key(store, directory_identity(root), directory_identity(wiki))
-        tasks = store.reviews(key, args.review_id, pending_only=True)
+        tasks = store.reviews(key, args.review_id, pending_only=not args.draft)
     if args.review_id is None:
         # 1건이어도 조회를 저장 동의나 사용자의 답변으로 취급하지 않는다.
         records = [{"id": task.record.id, "recheck_of": task.record.recheck_of,
@@ -187,6 +187,9 @@ def _resume(root, connection, args):
                     "현재 연결에 재개할 검토 항목이 없습니다. 범위를 저장하지 않은 기록은 원래 조건으로 "
                     "--review를 사용하세요. 상세 문서 완료 여부는 별도입니다.")}, 0
     if not tasks:
+        if args.draft:
+            raise Problem("draft_not_found", "현재 연결에서 이 검토 기록을 찾지 못했습니다. 원래 범위와 "
+                          "--review로 분석 번호를 확인하세요.", 3)
         raise Problem("resume_not_found", "현재 연결에서 이 번호로 재개할 검토가 없습니다. "
                       "--resume으로 미검토·보류 목록을 확인하세요. 새 분석은 시작하지 않았습니다.", 3)
     task, = tasks
@@ -196,12 +199,12 @@ def _resume(root, connection, args):
     selected.scope = scope.includes
     selected.exclude = scope.excludes + tuple(str(wiki / name) for name in scope.wiki_excludes)
     selected.max_documents = scope.max_documents
-    selected.edit = args.edit or (not args.json and sys.stdin.isatty())
+    selected.edit = not args.draft and (args.edit or (not args.json and sys.stdin.isatty()))
     return _collect(root, connection, selected, store=store, pending=task)
 
 
 def run(root, args):
-    if args.resume:
+    if args.resume or args.draft:
         return _resume(root, load_connection(root), args)
     selecting = args.plan or args.requirements
     collecting = args.requirements or args.review is not None
@@ -211,7 +214,7 @@ def run(root, args):
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
                              "--choices", "--choices --feature payment", "--inspect --scope src", "--models",
                              "--plan --scope src --max-documents 1", "--requirements --scope src", "--review --scope src",
-                             "--resume"],
+                             "--resume", "--draft 1"],
                 "notice": _NOTICE}, 0
     connection = load_connection(root)
     analysis = None
@@ -312,6 +315,8 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
         store = store or AnalysisStore.open(root, connection)
         if args.review is not None or pending:
             response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)
+            if args.draft and code == 0:
+                return drafts.run(connection, args, store, inputs, pending, response, originals)
         else:
             response, code = requirements.run(connection, args, result, inputs, session)
         if response["stage"] == "requirements":
@@ -343,6 +348,9 @@ def _print_targets(result):
 
 
 def print_result(result):
+    if result["stage"] == "requirement_draft":
+        drafts.display(result)
+        return
     if result["stage"] == "resume":
         for record in result["records"]:
             label = ", ".join(record["features"] or record["scope"])

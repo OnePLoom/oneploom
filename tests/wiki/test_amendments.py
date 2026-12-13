@@ -1,0 +1,79 @@
+"""문서의 실제 범위와 입력 문장을 보존한 채 보강 가능한 것만 선택한다."""
+
+import unittest
+from types import SimpleNamespace
+
+from oneploom.errors import Problem
+from oneploom.wiki.amendments import propose, requirement_target
+from oneploom.wiki.mapping import Role
+from oneploom.wiki.selection import Choices, DocumentChoice, Reference
+
+
+class AmendmentTests(unittest.TestCase):
+    def setUp(self):
+        self.ref = Reference("payment", Role.REQUIREMENTS, "결제")
+        self.doc = DocumentChoice("기준.md", (self.ref,), frozenset({"반품"}))
+        self.result = {
+            "items": [{"basis": "unknown", "evidence": [{"root": "code"}], "statement": "가격 미확인"}],
+            "feedback": {"answers": [{"decision": "corrected", "item": 1, "text": "1,000원 이상 허용"}],
+                         "draft": {"pending": [], "deferred": [], "compare": []}},
+            "review": {"unresolved_items": []},
+        }
+        self.head = b"\xef\xbb\xbf" + "# 결제\r\n조건입니다.\r\n".encode()
+        self.tail = "## 참고\r\n기존 메모\r\n# 반품\r\n별도 정책".encode()
+
+    def test_keeps_original_encoding_nested_headings_and_other_sections(self):
+        proposal = propose(self.result, self.doc, self.ref, self.head + self.tail, {})
+        self.assertEqual(proposal.content, self.head + "\r\n- **기대 동작** 1,000원 이상 허용\r\n\r\n".encode() + self.tail)
+        self.assertEqual(propose(self.result, self.doc, self.ref, proposal.content, {}).reused, (1,))
+
+    def test_user_text_cannot_add_a_link_html_or_image(self):
+        self.result["feedback"]["answers"][0]["text"] = "![표](img) <img src=x>"
+        content = propose(self.result, self.doc, self.ref, self.head + self.tail, {}).content
+        self.assertNotIn(b"![", content)
+        self.assertNotIn(b"<img", content)
+
+    def test_conflict_with_an_existing_policy_or_changed_answer_needs_comparison(self):
+        current = self.head + self.tail
+        for basis in ("conflict", "documented"):
+            self.result["items"][0].update(basis=basis, evidence=[{"root": "wiki"}])
+            proposal = propose(self.result, self.doc, self.ref, current, {})
+            self.assertEqual((proposal.compared, proposal.content), ((1,), current))
+        self.result["items"][0].update(basis="observed")
+        self.assertEqual(propose(self.result, self.doc, self.ref, current, {"1": "old"}).compared, (1,))
+
+    def test_unresolved_or_postponed_claim_does_not_become_a_policy(self):
+        current = self.head + self.tail
+        self.result["review"]["unresolved_items"] = [1]
+        self.assertEqual(propose(self.result, self.doc, self.ref, current, {}).content, current)
+        self.result["review"]["unresolved_items"] = []
+        self.result["feedback"]["draft"]["deferred"] = [1]
+        self.assertEqual(propose(self.result, self.doc, self.ref, current, {}).held, (1,))
+
+    def test_common_or_ambiguous_target_cannot_silently_receive_a_feature_change(self):
+        scope = SimpleNamespace(features=("payment",), documents=())
+        common = DocumentChoice("README.md", (Reference("common", Role.REQUIREMENTS, ""),), frozenset())
+        other = DocumentChoice("billing.md", (self.ref,), frozenset())
+        for documents in ((common,), (other, self.doc)):
+            with self.assertRaises(Problem):
+                requirement_target(Choices((), documents, (), 0, ()), scope)
+        self.assertEqual(requirement_target(Choices((), (common, self.doc), (), 0, ()), scope), (self.doc, self.ref))
+
+    def test_only_registered_feature_is_not_the_target_for_the_whole_project(self):
+        scope = SimpleNamespace(features=(), documents=())
+        choices = Choices(("payment",), (self.doc,), (), 0, ())
+        with self.assertRaises(Problem):
+            requirement_target(choices, scope)
+        scope.documents = (self.doc.path,)
+        self.assertEqual(requirement_target(choices, scope), (self.doc, self.ref))
+        scope.documents = ()
+        common = Reference("common", Role.REQUIREMENTS, "")
+        project = DocumentChoice("REQUIREMENTS.md", (common,))
+        self.assertEqual(requirement_target(Choices((), (project,), (), 0, ()), scope), (project, common))
+
+    def test_unfinished_block_document_is_not_a_safe_insertion_point(self):
+        ref = Reference("common", Role.REQUIREMENTS, "")
+        doc = DocumentChoice("rules.md", (ref,), frozenset())
+        for text in ("# Terms\n~~~text\nopen", "# Terms\n<!-- hidden", "# A\n100\n# B\n200"):
+            with self.subTest(text=text), self.assertRaises(Problem):
+                propose(self.result, doc, ref, text.encode(), {})
