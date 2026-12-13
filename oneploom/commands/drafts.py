@@ -25,10 +25,7 @@ from ..wiki.screening import MAX_INPUT_BYTES
 from ..wiki.selection import document_choices
 from ..wiki.sources import SourceStatus
 from .prompts import confirm
-from .requirements import print_source_checks, print_uncited
-
-
-_PREVIEW_LIMIT = 3
+from .requirements import PREVIEW_LIMIT, print_source_checks, print_uncited
 
 
 def _changed():
@@ -37,7 +34,7 @@ def _changed():
 
 
 def _visible_checks(checks):
-    return sorted(checks, key=lambda check: check["role"] != SourceRole.UNRESOLVED)[:_PREVIEW_LIMIT]
+    return sorted(checks, key=lambda check: check["role"] != SourceRole.UNRESOLVED)[:PREVIEW_LIMIT]
 
 
 def _display_review(review, record):
@@ -52,9 +49,9 @@ def _display_review(review, record):
         print("답변 후에도 미해결 조건이 있어 저장하지 않는 항목:", *review["unresolved_items"])
     if uncited:
         print(f"원래 범위에서 인용되지 않은 구간 {len(uncited)}개")
-        print_uncited(uncited[:_PREVIEW_LIMIT])
-    if max(len(checks), len(uncited)) > _PREVIEW_LIMIT:
-        print(f"근거와 미인용 구간은 각각 {_PREVIEW_LIMIT}개까지 표시했습니다. "
+        print_uncited(uncited[:PREVIEW_LIMIT])
+    if max(len(checks), len(uncited)) > PREVIEW_LIMIT:
+        print(f"근거와 미인용 구간은 각각 {PREVIEW_LIMIT}개까지 표시했습니다. "
               f"전체 목록 확인 · oneploom reconstruct --review {record}")
     if review["conflict_links"] or uncited:
         print(f"근거 확인과 의견 보완 · oneploom reconstruct --review {record} --edit")
@@ -336,7 +333,7 @@ def _display_followup(plan):
     if not (documents or tests):
         return
     print("저장한 요구와 연결된 근거 · 저장 전 원문 기준입니다. 다른 문서를 갱신하거나 검사를 실행하지 않았습니다.")
-    for doc in documents[:_PREVIEW_LIMIT]:
+    for doc in documents[:PREVIEW_LIMIT]:
         sections = ", ".join(dict.fromkeys(r["section"] for r in doc["references"] if r["section"]))
         location = f"wiki/{doc['path']}:{doc['line']}"
         if sections:
@@ -349,8 +346,8 @@ def _display_followup(plan):
             check["evidence"] == old["evidence"] and check["role"] == old["role"]
             and check["reason"] == old["reason"] and set(check["related"]).issubset(old["related"])
             for old in shown)]
-        print_source_checks(missing[:_PREVIEW_LIMIT])
-    if max(len(documents), len(tests)) > _PREVIEW_LIMIT:
+        print_source_checks(missing[:PREVIEW_LIMIT])
+    if max(len(documents), len(tests)) > PREVIEW_LIMIT:
         print(f"연결 전체 보기 · oneploom reconstruct --draft {plan['record']} --json")
     print("변경한 기준과 맞는지 대조할 위치입니다. 현재 자료로 새 분석이 필요할 때만 "
           "원래 범위의 --requirements를 사용하세요. 토큰이 듭니다.")

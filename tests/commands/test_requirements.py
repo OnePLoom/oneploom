@@ -614,6 +614,23 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertNotIn("Amounts in won", screen)
         self.send.assert_called_once()
 
+    def test_many_optional_references_use_local_review_without_more_requests(self):
+        self.code.write_bytes(b"price = 100\nquote()\nsettle()\nrefund()\nnotify()\n")
+        names = ["견적", "정산", "환불", "알림"]
+        self.candidate["source_checks"] = [
+            {"role": "outside_scope", "reason": f"{name} 내부 처리는 확인하지 않았습니다.", "related": [1],
+             "evidence": {"source": 1, "line": index, "quote": call}}
+            for index, (name, call) in enumerate(zip(names, ("quote()", "settle()", "refund()", "notify()")), 2)]
+        output = self.query(terminal=Terminal("y\n"), code=0)
+        self.assertIn("전체 연결 확인 · oneploom reconstruct --review 1", output)
+        self.assertIn("정산 내부 처리", output)
+        self.assertNotIn("알림 내부 처리", output)
+        self.args = self.args[:3] + ["--review", "1"]
+        screen = self.query(terminal=Terminal(""), code=0)
+        for name in names:
+            self.assertEqual(screen.count(f"{name} 내부 처리"), 1)
+        self.send.assert_called_once()
+
     def test_missing_condition_holds_only_affected_claim_despite_all_sources_being_cited(self):
         self.candidate["items"].append({"basis": "documented", "statement": "기본가는 100원입니다.",
                                         "evidence": [{"source": 2, "line": 2, "quote": "100"}]})

@@ -19,6 +19,13 @@ class ImpactTests(unittest.TestCase):
                                               "items": [1, 2], "references": [contract]}])
         self.assertEqual(links["verification"], [])
 
+    def test_optional_dependency_does_not_become_a_document_to_revise(self):
+        ref = {"root": "wiki", "path": "contract.md", "line": 4}
+        source = {"root": "wiki", "path": "contract.md", "first": 1, "references": [{"role": "contract"}]}
+        check = {"role": "outside_scope", "related": [1], "evidence": ref}
+        result = {"items": [{"evidence": []}], "review": {"source_checks": [check]}}
+        self.assertFalse(followup(result, {1}, [source], "order.md", {})["documents"])
+
     def test_no_map_role_or_check_is_inferred_from_a_filename(self):
         source = {"root": "wiki", "path": "contract.md", "first": 1, "references": []}
         original = {"root": "wiki", "path": "contract.md", "line": 4}
