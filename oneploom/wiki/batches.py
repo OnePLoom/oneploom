@@ -39,11 +39,17 @@ def _segments(source, capacity):
         if not line:
             break
         cost = len(json.dumps(line, ensure_ascii=False).encode()) - 2
-        if cost > budget:
-            raise _large()
-        if size + cost > budget:
+        if lines and size + cost > budget:
             yield dict(source, text="".join(lines), first=first)
             first, size, lines = first + len(lines), 0, []
+        if cost > budget:
+            # 공통 자료를 빼면 들어가는 줄은 원문 그대로 별도 묶음에서 처리한다.
+            single = dict(source, text=line, first=first)
+            if _size(single) > SOURCE_BYTES:
+                raise _large()
+            yield single
+            first += 1
+            continue
         size += cost
         lines.append(line)
     if lines:
@@ -70,6 +76,7 @@ def partition(sources):
             ordered.extend(by_number[n] for n in group)
             remaining.difference_update(group)
     batches, group = [], []
+    included_common = False
     reserve = sum(sizes[n] for n in shared)
     size = reserve
     for source in ordered:
@@ -78,11 +85,17 @@ def partition(sources):
             if group and (size + cost > SOURCE_BYTES or len(group) + len(common) >= SOURCE_COUNT
                           or group[-1]["source"] == part["source"]):
                 batches.append(group + common)
+                included_common = True
                 group, size = [], reserve
+            if cost + reserve > SOURCE_BYTES:
+                batches.append([part])
+                continue
             group.append(part)
             size += cost
     if group:
         batches.append(group + common)
+    elif common and not included_common:
+        batches.append(common)
     return batches
 
 
@@ -160,7 +173,8 @@ def combine_items(parts, *, document=False):
 def combine_routes(parts, goals, sources):
     """대상마다 한 작업으로 환원한다. 서로 다른 소유 문서를 임의로 결정하지 않는다."""
     routes = []
-    ranks = ["insufficient", "covered", "blocked", "needed"]
+    # 같은 대상 전체가 보류된 묶음은 다른 묶음의 보강 제안으로 해제하지 않는다.
+    ranks = ["insufficient", "covered", "needed", "blocked"]
     grouped = {g["target"]: [] for g in goals}
     for part in parts:
         for row in part["routes"]:

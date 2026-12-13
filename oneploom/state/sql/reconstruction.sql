@@ -13,6 +13,7 @@ CREATE TABLE requirement_analyses (
     workspace TEXT CHECK (workspace IS NULL OR length(workspace) = 64),
     pending_scope TEXT,
     scope_sha256 TEXT CHECK (scope_sha256 IS NULL OR length(scope_sha256) = 64),
+    documents_requested INTEGER NOT NULL DEFAULT 0 CHECK (documents_requested IN (0, 1)),
     review_open INTEGER NOT NULL DEFAULT 0 CHECK (review_open IN (0, 1)),
     candidate TEXT,
     result_sha256 TEXT,

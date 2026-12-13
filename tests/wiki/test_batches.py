@@ -53,6 +53,25 @@ class BatchTests(unittest.TestCase):
         with self.assertRaises(Problem):
             batches.partition([source(1, "a" * batches.SOURCE_BYTES)])
 
+    def test_optional_shared_text_must_not_force_a_valid_long_line_to_fail(self):
+        code = source(1, "a" * 845)
+        common = source(2, "기본 정책", shared=True)
+        with patch.object(batches, "SOURCE_BYTES", 1024):
+            groups = batches.partition([code, common])
+        self.assertEqual(groups, [[code], [common]])
+
+    def test_one_blocked_target_does_not_disappear_or_stop_an_independent_target(self):
+        goals = [{"target": n, "existing": []} for n in (1, 2)]
+        parts = [{"routes": [dict(target=n, owner=0, standalone=False,
+                                  status="blocked" if n == 1 and i == 2 else "needed",
+                                  sources=[i], related=[n], reason="충돌" if i == 2 else "보강")
+                             for n in (1, 2)]} for i in (1, 2)]
+        for rows in (parts, parts[::-1]):
+            first, second = batches.combine_routes(rows, goals, [source(1, "a"), source(2, "b")])["routes"]
+            self.assertEqual((first["status"], first["reason"]), ("blocked", "충돌"))
+            self.assertEqual(second["status"], "needed")
+            self.assertEqual(second["sources"], [1, 2])
+
     def test_multiple_document_owners_are_held_instead_of_overwritten(self):
         goals = [{"target": 1, "existing": []}]
         rows = [{"routes": [dict(target=1, owner=n, standalone=False, status="needed", sources=[n],

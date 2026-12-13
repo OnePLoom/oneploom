@@ -24,7 +24,7 @@ def assess(result, *, change=None, history=None):
     insufficient = [row["target"] for row in routes
                     if row["status"] == Disposition.INSUFFICIENT and row["target"] not in supplemented]
     blocked = [row["target"] for row in routes if row["status"] == Disposition.BLOCKED]
-    held = {doc["unit"] for doc in documents if any(item["held"] for item in doc["items"])}
+    held = {doc["unit"] for doc in documents if not doc["items"] or any(item["held"] for item in doc["items"])}
     held.update(doc["unit"] for doc in change.get("documents", ()) if doc["held"] or doc["held_roles"])
     pending = details.get("remaining", ())
     gaps = details.get("unlinked_requirements") or any(details.get("comparison", {}).values())

@@ -28,6 +28,12 @@ class CompletionTests(unittest.TestCase):
         self.result["review"]["uncited_sources"] = [{"first": 10, "last": 30}]
         self.assertEqual(assess(self.result, change=self.change)["status"], "needs_review")
 
+    def test_an_empty_document_cannot_count_as_complete_even_after_other_documents_were_saved(self):
+        self.details["documents"][0]["items"] = []
+        result = assess(self.result, change=self.change)
+        self.assertEqual(result["status"], "needs_review")
+        self.assertEqual(result["held_documents"], [1])
+
     def test_missing_evidence_is_different_from_interruption_or_blocked_decision(self):
         self.details["coverage"][1]["status"] = "insufficient"
         remaining = self.details["remaining"]

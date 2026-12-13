@@ -295,7 +295,7 @@ def _select_records(records, number):
 
 
 def _review_documents(result, inputs, goals, saved, entry, steps):
-    if steps:
+    if steps or entry.documents_requested:
         work = document_analysis.Work(goals, inputs.detail_sources, saved, entry, steps)
         result["details"] = work.summary(result)
 
@@ -380,7 +380,7 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
     _review_documents(result, inputs, goals, saved, entry, steps)
     if "details" in result and result["details"]["unconfirmed"]:
         _part_status(result, store.progress(entry.id))
-    if steps and args.draft:
+    if "details" in result and args.draft:
         result["document_batch"] = document_revision(
             (step.unit, step.input_ref, step.attempts, step.result_digest) for step in steps.values())
     return result, code
@@ -497,13 +497,17 @@ def _part_status(result, progress):
                              "원래 명령으로 나머지를 이어가세요. --retry는 빼세요.")
 
 
-def _sender(args, session, connection, inputs, policy, choice):
+def _sender(args, session, connection, inputs, policy, choice, calls):
     def send(schema, body):
         with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
             directory = Path(folder).resolve(strict=True)
             check_environment(args, session, connection, directory, policy, choice)
             inputs.check_current(session.store.root, connection, args.feature)
-            return analysis.analyze(session.installation, session.options, directory, choice, schema, body)
+            # 실행 중 새로 보낸 요청만 센다. 응답이 없으면 사용량을 추정하지 않는다.
+            calls.append(None)
+            result, usage = analysis.analyze(session.installation, session.options, directory, choice, schema, body)
+            calls[-1] = usage
+            return result, usage
     return send
 
 
@@ -516,7 +520,7 @@ def _run_documents(work, connection, args, inputs, session, policy, settings, re
             step = reserve()
             candidate, usage = part_analysis.run(
                 session.store, work.entry, request.groups, request.schema,
-                _sender(args, session, connection, inputs, policy, choice),
+                _sender(args, session, connection, inputs, policy, choice, work.calls),
                 retry=args.retry, work=work, job=request.job)
             return step, candidate, usage
         with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
@@ -524,8 +528,10 @@ def _run_documents(work, connection, args, inputs, session, policy, settings, re
             check_environment(args, session, connection, directory, policy, choice)
             inputs.check_current(root, connection, args.feature)
             step = reserve()
+            work.calls.append(None)
             candidate, usage = analysis.analyze(session.installation, session.options, directory, choice,
                                                 request.schema, request.prompt)
+            work.calls[-1] = usage
             return step, candidate, usage
 
     code = 0
@@ -650,14 +656,16 @@ def run(connection, args, plan, inputs, session):
             inputs.check_current(root, connection, args.feature)
             if not reuse:
                 scope = ReviewScope.capture(store, inputs.inventory, args)
-                entry = store.reserve(ref, source_ref, choice, previous, scope=scope, full=bool(args.full),
+                entry = store.reserve(ref, source_ref, choice, previous, scope=scope, full=bool(goals),
                                       parent=parent, chat=chat, settings=settings)
+                calls = []
                 if groups:
                     candidate, usage = part_analysis.run(
-                        store, entry, groups, SCHEMA, _sender(args, session, connection, inputs, policy, choice),
+                        store, entry, groups, SCHEMA, _sender(args, session, connection, inputs, policy, choice, calls),
                         retry=args.retry, prior=prior)
                 else:
                     candidate, usage = analysis.analyze(installation, options, directory, choice, SCHEMA, prompt)
+                    calls.append(usage)
                 try:
                     review(candidate, materials.sources, stored=bool(groups))
                 except Problem as error:
@@ -672,6 +680,7 @@ def run(connection, args, plan, inputs, session):
                 if not args.full:
                     return result, code
                 work = document_analysis.Work(goals, inputs.detail_sources, saved, entry, steps)
+                work.calls.extend(calls)
                 if args.retry:
                     result["details"] = work.summary(result)
                     return result, code

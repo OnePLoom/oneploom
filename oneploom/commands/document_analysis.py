@@ -38,7 +38,7 @@ class Work:
         self.steps = steps
         self.goals = goals
         self.started = []
-        self.usage = []
+        self.calls = []
         self.coverage = []
         self.requests = {}
         if goals:
@@ -91,7 +91,6 @@ class Work:
             return step
 
         step, response, usage = send(request, reserve)
-        self.usage.append(usage)
         if request.job is None:
             self._select(response)
             candidate = response
@@ -122,11 +121,8 @@ class Work:
             action = "같은 범위 명령으로 남은 문서를 이어가세요. 한 번에 모두 처리하려면 --max-documents를 빼세요."
         else:
             action = "후보의 근거와 빠진 조건을 검토하세요. 상세 문서 저장이나 전체 복원 완료로 처리하지 않았습니다."
-        calls = ([] if result["reused"] else [result["usage"]]) + self.usage
-        if len(self.started) > len(self.usage):
-            calls.append(None)
         summary = {"coverage": self.coverage, "documents": documents, "remaining": pending,
-                   "run_usage": part_analysis.usage(calls),
+                   "run_usage": part_analysis.usage(self.calls),
                    "unconfirmed": uncertain, "started": self.started,
                    "routing_usage": self.steps[0].result["usage"] if self.coverage and self.steps[0].result else None,
                    "unlinked_requirements": missing, "comparison": comparison,

@@ -68,8 +68,41 @@ class AnalysisPartsTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(consent["progress"]["received"], 1)
         result = self.query("--retry", "--approve-analysis", consent["analysis_ref"], code=0)
         self.assertEqual(len(result["items"]), 2)
+        self.assertEqual(result["usage"]["requests"], 2)
+        self.assertEqual(result["usage"]["input_tokens"], 8)
         self.assertEqual(self.calls, [1, 2])
         self.assertEqual(self.send.call_count, 3)
+
+    def test_all_parts_without_evidence_remain_reviewable_without_another_send(self):
+        self.send.side_effect = lambda *_: ({"items": [], "source_checks": []}, {"input_tokens": 3})
+        ref = self.query()["analysis_ref"]
+        result = self.query("--approve-analysis", ref, code=0)
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["completion"]["status"], "needs_review")
+        self.assertEqual(len(result["review"]["uncited_sources"]), 2)
+        self.args = self.args[:3]
+        reviewed = self.query("--review", "1", code=0)
+        self.assertEqual(reviewed["usage"]["input_tokens"], 6)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_resumed_selection_counts_only_new_requests_in_current_run(self):
+        self.args.remove("--requirements")
+
+        def interrupt(*args):
+            if len(self.calls) == 3:
+                raise KeyboardInterrupt
+            return self.respond(*args)
+
+        self.send.side_effect = interrupt
+        self.query("--approve-analysis", self.query()["analysis_ref"], code=4)
+        self.send.side_effect = self.respond
+        offer = self.query("--retry")
+        result = self.query("--retry", "--approve-analysis", offer["analysis_ref"], code=0)
+        self.assertEqual(result["details"]["routing_usage"]["input_tokens"], 6)
+        self.assertEqual(result["details"]["run_usage"]["requests"], 1)
+        self.assertEqual(result["details"]["run_usage"]["input_tokens"], 3)
+        self.assertEqual(result["details"]["remaining"], [1])
+        self.assertEqual(self.calls, [1, 2, 1, 2])
 
     def test_pause_and_continue_do_not_treat_a_confirmed_response_as_lost(self):
         def pause(*args):
