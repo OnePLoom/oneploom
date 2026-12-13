@@ -181,7 +181,8 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
         records = [{"id": task.record.id, "recheck_of": task.record.recheck_of,
                     "features": task.scope.features, "scope": task.scope.includes,
                     "documents": task.scope.documents, "remaining": task.remaining,
-                    "write_pending": task.write_pending, "analysis_pending": task.analysis_pending}
+                    "write_pending": task.write_pending, "analysis_pending": task.analysis_pending,
+                    **({"first_pending": True} if not task.record.received else {})}
                    for task in tasks]
         return {"operation": "wiki.reconstruct", "stage": "resume", "status": "ready",
                 "records": records, "message": (
@@ -279,6 +280,8 @@ def run(root, args):
 
 def _previous_documents(store, inventory, args, pending):
     if pending:
+        if not pending.record.received:
+            return {}, None
         return document_history(store, pending.record, draft=args.draft)
     scope = ReviewScope.capture(store, inventory, args)
     if scope:
@@ -439,7 +442,9 @@ def print_result(result):
         for record in result["records"]:
             label = ", ".join(record["features"] or record["scope"])
             print(f"  기록 {record['id']} · {label} · 답변 대기 {len(record['remaining'])}개 항목")
-            if record["analysis_pending"]:
+            if record.get("first_pending"):
+                print(f"    최초 응답 미확인 · oneploom reconstruct --resume {record['id']}")
+            elif record["analysis_pending"]:
                 print(f"    상세 분석이 남았습니다. 상태 확인 · oneploom reconstruct --review {record['id']}")
             if record["write_pending"]:
                 print(f"    먼저 저장 상태 확인 · oneploom reconstruct --draft {record['id']}")
@@ -449,6 +454,14 @@ def print_result(result):
     if result["stage"] == "analysis_rejected":
         return  # CLI가 이미 사유와 사용량, 재개 방법을 출력했다.
     if result["stage"] == "reviews":
+        for field, title in (("scope", "코드"), ("features", "기능"), ("documents", "문서"),
+                             ("excludes", "제외"), ("wiki_excludes", "WIKI 제외")):
+            if result.get(field):
+                print(f"  {title} · {', '.join(result[field])}")
+        if result.get("max_documents"):
+            print(f"  문서 착수 한도 · {result['max_documents']}")
+        if "history" in result:
+            print(f"  이력 · {result['history'] or '사용하지 않음'}")
         for entry in result["records"]:
             effort = entry["effort"] or "강도 선택 없음"
             status = "후보 있음" if entry["received"] else "응답 미확인"

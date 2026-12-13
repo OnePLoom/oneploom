@@ -312,7 +312,17 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         multiple = len(matches) > 1
         message = ("같은 범위의 기록이 여러 개입니다. --review 뒤에 원하는 기록 번호를 붙이세요." if multiple else
                    "응답을 확인하지 못했습니다. 이전 작업이 끝났는지, 사용량이 발생했는지 확인하세요. "
-                   "재전송하려면 원래 --requirements 명령에 --retry를 추가하세요.")
+                   "재전송하려면 원래 복원 명령에 --retry를 추가하세요.")
+        if pending and not multiple:
+            if pending.record != matches[0]:
+                raise review_changed()
+            mode = "상세 복원" if pending.full else "요구사항 분석"
+            return {"operation": "wiki.reconstruct", "stage": "reviews", "status": "needs_input",
+                    "required": "check_previous_attempt", "message": f"{mode} · {message}",
+                    "records": [pending.record.summary()], "scope": list(pending.scope.includes),
+                    "features": list(pending.scope.features), "documents": list(pending.scope.documents),
+                    "excludes": list(pending.scope.excludes), "wiki_excludes": list(pending.scope.wiki_excludes),
+                    "max_documents": pending.scope.max_documents, "history": pending.scope.change_limit}, 3
         return {"operation": "wiki.reconstruct", "stage": "reviews", "status": "needs_input",
                 "required": "review_id" if multiple else "check_previous_attempt",
                 "records": [entry.summary() for entry in matches], "message": message}, 3
@@ -585,14 +595,15 @@ def run(connection, args, plan, inputs, session):
         with analysis_ownership(source_ref):
             inputs.check_current(root, connection, args.feature)
             if not reuse:
-                entry = store.reserve(ref, source_ref, choice, previous, parent=parent, chat=chat, settings=settings)
+                scope = ReviewScope.capture(store, inputs.inventory, args)
+                entry = store.reserve(ref, source_ref, choice, previous, scope=scope, full=bool(args.full),
+                                      parent=parent, chat=chat, settings=settings)
                 candidate, usage = analysis.analyze(installation, options, directory, choice, SCHEMA, prompt)
                 try:
                     review(candidate, materials.sources)
                 except Problem as error:
                     return _rejected_candidate(error, usage)
                 saved = record(candidate, usage)
-                scope = ReviewScope.capture(store, inputs.inventory, args)
                 if scope is not None:
                     saved["scope"] = scope
                 entry = store.complete(entry, saved)
