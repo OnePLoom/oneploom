@@ -123,7 +123,7 @@ def print_review(result):
     print(f"의견을 바꾸거나 빠진 요구를 추가하려면 같은 범위로 --review {entry['id']} --edit를 사용하세요.")
     draft = result["feedback"]["draft"]
     if draft["from_candidate"] or draft["from_user"]:
-        print(f"기존 요구사항 문서 보강안 확인  oneploom reconstruct --draft {entry['id']}")
+        print(f"요구사항 생성·보강안 확인  oneploom reconstruct --draft {entry['id']}")
     if result["can_resume"]:
         print(f"터미널에서 남은 질문에 답하는 명령  oneploom reconstruct --resume {entry['id']}")
         print("Codex에서는 $oneploom-reconstruct --resume 뒤에 질문 주제와 답을 적으세요. "
