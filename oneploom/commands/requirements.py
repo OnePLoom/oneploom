@@ -1,4 +1,4 @@
-"""요구사항 후보 한 건의 입력 확인, 분석 동의, 중단과 재사용을 조정한다."""
+"""현재 자료를 대조하고 요구사항 단독 또는 선택 범위의 연속 분석을 조정한다."""
 
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -16,14 +16,15 @@ from ..errors import Problem
 from ..platforms.windows.files import protected_root
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.loading import load_connection
-from ..wiki.analysis_store import AnalysisStore, Chat, ChatSettings
+from ..wiki import details
+from ..wiki.analysis_store import AnalysisRecord, AnalysisStore, Chat, ChatSettings, DocumentAnalysis
 from ..wiki.feedback import Decision, review_changed
 from ..wiki.inspection import Inspection, recheck_inputs
 from ..wiki.requirements import Materials, SCHEMA, SourceRole, record, review
 from ..wiki.resumption import ReviewScope, check_answers, open_items
 from ..wiki.selection import Choices, document_choices
 from ..wiki.sources import SourceInventory
-from . import feedback
+from . import document_analysis, feedback
 from .prompts import confirm
 from .reconstruction_plan import print_model, print_plan
 
@@ -81,6 +82,11 @@ def _consent(plan, policy, materials, ref):
 
 def display_consent(result):
     print_plan(result)
+    if result.get("mode") == "documents":
+        limit = result["targets"]["max_documents"]
+        print("이번 상세 문서 착수: " + (f"최대 {limit}개" if limit else "필요한 문서 전체"))
+        for doc in result["targets"]["documents"]:
+            print(f"  {doc['path']}")
     print("함께 적용할 공통 지침: " + (", ".join(result["common_instructions"]) or "별도 사용자 지침 없음"))
     print(f"전송할 본문: {result['source_bytes']:,} bytes · 제외한 지침/서식 등 {result['omitted_guidance']}개")
     for source in result["sources"]:
@@ -147,7 +153,10 @@ def print_review(result):
     if uncited:
         print(f"누락이나 오판을 다시 분석하려면 같은 범위에 --requirements --recheck {entry['id']} 옵션을 쓰세요. "
               "새 후보 분석에는 토큰이 듭니다.")
-    print("상세 복원과 WIKI 저장은 진행하지 않았습니다.")
+    if "details" in result:
+        document_analysis.display(result["details"])
+    else:
+        print("상세 복원과 WIKI 저장은 진행하지 않았습니다.")
 
 
 def _review_status(summary, opinions):
@@ -201,8 +210,10 @@ def _chat_notice(request, chat, *, continuing, temporary):
                        message=request["message"] + " 같은 대화에서 직접 요청한 범위와 모델을 알리고 이번 분석 번호로 진행하세요.")
     else:
         request["chat_consent"] = (
-            "동의하면 같은 대화에서 직접 요청한 다음 복원도 해당 범위의 원문을 보내 토큰을 사용합니다. "
-            "모델과 강도에 따라 품질과 사용량이 달라집니다. WIKI 저장은 따로 검토합니다.")
+            ("동의하면 같은 대화에서 직접 요청한 다음 범위도 필요한 문서까지 여러 번 분석할 수 있습니다. "
+             if request.get("mode") == "documents" else
+             "동의하면 같은 대화에서 다음에 직접 요청한 요구사항 분석도 해당 원문을 보내 토큰을 사용합니다. ")
+            + "모델과 강도에 따라 품질과 사용량이 달라집니다. WIKI 저장은 따로 검토합니다.")
         request["model_help"] = (
             "이 채팅에 ‘복원 모델 목록 보여줘’라고 입력하세요. 예를 들어 목록에서 2번을 골랐다면 "
             "‘이번 복원만 2번으로 해줘’ 또는 ‘앞으로 이 대화에서는 2번으로 복원해줘’처럼 요청하세요. "
@@ -217,12 +228,15 @@ def _confirmed_at_terminal(request, args, session, connection, directory, policy
     _, approved = confirm(sys.stdin, sys.stdout, "이 범위로 원문을 보내 분석할까요?", default=False)
     if not approved:
         raise Problem("user_cancelled", "분석을 취소했습니다. 원문 전송과 WIKI 변경은 없었습니다.", 4)
+    _check_environment(args, session, connection, directory, policy, request["analysis"])
+
+
+def _check_environment(args, session, connection, directory, policy, choice):
     current = discover_codex(explicit_path=args.codex, saved_path=connection.codex_path)
     if current != session.installation:
         raise _changed()
     root, options = session.store.root, session.options
-    catalog = read_model_catalog(current, root, options, defaults=True)
-    choice = request["analysis"]
+    catalog = read_model_catalog(current, root, options, defaults=True, chat=args.chat)
     model = select_model(catalog, choice["model_id"], choice["effort"])
     if (model.model != choice["model"] or catalog.authentication != choice["authentication"]
             or catalog.context != session.context
@@ -295,6 +309,11 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         result.update(_review_progress(result["review"], current, opinions, saved["scope"]),
                       message=("검토 의견을 로컬에 저장했습니다. 원래 후보와 WIKI는 그대로입니다."
                                if after != before else "검토 의견에 변경이 없습니다."))
+    if not args.draft:
+        steps = store.documents(entry)
+        if steps:
+            goals = details.targets(inputs.materials.sources, plan["targets"]["features"], bool(args.document))
+            result["details"] = document_analysis.Work(goals, inputs.materials.sources, saved, entry, steps).summary(result)
     return result, code
 
 
@@ -307,16 +326,99 @@ def _input_reference(source_ref, choice, policy, prompt, context, parent):
     return sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
-def _confirmation(ref, chat, args, previous):
+@dataclass(frozen=True)
+class _Consent:
+    ref: str
+    continuing: bool
+    settings: ChatSettings | None
+    retry: AnalysisRecord | DocumentAnalysis | None
+
+
+def _authorization(ref, chat, args, policy, records, retry):
     if args.retry:
-        if previous is None or previous.received:
+        if retry is None:
             raise Problem("retry_unavailable", "현재 조건에 맞는 응답 미확인 기록이 없습니다. "
                           "같은 범위에 --review를 사용하세요. 재전송하지 않았습니다.", 3)
         # 직전 시도에 대한 동의는 재전송에 사용할 수 없다.
-        ref = sha256(f"retry/{previous.id}/{previous.attempts}/{ref}".encode()).hexdigest()
+        ref = sha256(f"retry/{retry.input_ref}/{retry.attempts}/{ref}".encode()).hexdigest()
     if chat:
-        return sha256(f"{chat.key}/{bool(args.model_id)}/{ref}".encode()).hexdigest()
-    return ref
+        ref = sha256(f"{chat.key}/{bool(args.model_id)}/{ref}".encode()).hexdigest()
+    environment = policy.environment or policy.fingerprint
+    # 과거 요구사항 한 번의 허용을 여러 요청에 사용하지 않는다.
+    full_policy = sha256(f"documents/{environment}".encode()).hexdigest()
+    full_allowed = chat and chat.settings.approved_policy == full_policy
+    continuing = bool(chat and (full_allowed or not args.full and chat.settings.approved_policy == environment)
+                      and not args.retry and all(entry.received for entry in records))
+    supplied = args.approve_analysis or args.continue_analysis
+    if supplied and (supplied != ref or (args.continue_analysis and not continuing)):
+        raise _changed()
+    approved = full_policy if args.full or full_allowed else environment
+    settings = replace(chat.settings, approved_policy=approved) if chat and not args.retry else None
+    return _Consent(ref, continuing, settings, retry)
+
+
+def _permission(consent, args, plan, inputs, session, connection, directory, policy):
+    chat = session.chat
+    if not (args.approve_analysis or args.continue_analysis):
+        request = _consent(plan, policy, inputs.materials, consent.ref)
+        if args.recheck:
+            request.update(recheck_of=args.recheck,
+                           message=f"기록 {args.recheck}의 누락과 오판을 살피는 추가 검토입니다. "
+                                   "같은 범위의 원문을 한 번 분석합니다. 이전 답변과 검토 의견은 전송하지 않습니다. "
+                                   "기존 후보와 별도로 저장하고 자동 채택하지 않습니다.")
+        if args.full:
+            request.update(mode="documents",
+                           message="요구사항을 먼저 대조하고, 선택 범위에서 필요한 상세 문서 후보까지 분석합니다.")
+            request["conditions"] += (" 이 범위 안에서 문서 선별과 문서별 분석으로 원문 일부가 여러 번 전송될 수 있습니다. "
+                                      "추가 전송마다 토큰이 들며 문서 수는 호출 수나 토큰 한도가 아닙니다. "
+                                      "한 번만 분석하려면 --requirements를 사용하세요.")
+        if args.retry:
+            request.update(previous_attempts=consent.retry.attempts,
+                           message="이전 응답이 확인되지 않았습니다. 기존 요청으로 토큰이 사용됐을 수 있습니다. "
+                                   "이전 작업 종료와 사용량을 확인한 뒤 추가 비용이 드는 재전송 1회를 선택하세요.")
+        if args.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            notice = _chat_notice(request, chat, continuing=consent.continuing, temporary=bool(args.model_id))
+            return (notice, 0 if consent.continuing else 3), None
+        _confirmed_at_terminal(request, args, session, connection, directory, policy)
+
+    if not chat or args.retry:
+        return None, chat.settings if chat else None
+    choice = plan["analysis"]
+    settings = consent.settings if args.model_id else ChatSettings(
+        choice["model_id"], choice["model"], choice["effort"], consent.settings.approved_policy)
+    return None, settings
+
+
+def _run_documents(work, connection, args, inputs, session, policy, settings, result):
+    root = session.store.root
+    choice = result["analysis"]
+
+    def send(request, reserve):
+        # 각 요청은 빈 분석 위치에서 실행한다. 첫 요청 이후 바뀐 도구나 계정에 원문을 넘기지 않는다.
+        with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
+            directory = Path(folder).resolve(strict=True)
+            _check_environment(args, session, connection, directory, policy, choice)
+            inputs.check_current(root, connection, args.feature)
+            step = reserve()
+            candidate, usage = analysis.analyze(session.installation, session.options, directory, choice,
+                                                request.schema, request.prompt)
+            return step, candidate, usage
+
+    code = 0
+    try:
+        work.run(session.store, session, settings, send, retry=args.retry, limit=args.max_documents)
+    except Problem as error:
+        # 이미 완료한 다른 후보는 지우지 않는다. 실제 전송 여부를 모르면 재사용도 재전송도 하지 않는다.
+        work.steps = session.store.documents(work.entry, required=True)
+        result.update(reason=error.reason, message=str(error), status="needs_input")
+        code = error.code
+    else:
+        result["message"] = "요구사항과 상세 문서 후보를 확인했습니다. WIKI는 수정하지 않았습니다."
+    inputs.check_current(root, connection, args.feature)
+    result["details"] = work.summary(result)
+    if result["details"]["remaining"] and not code:
+        result["message"] = "이번 분석 결과를 보관했습니다. 남은 문서가 있습니다. WIKI는 수정하지 않았습니다."
+    return result, code
 
 
 def run(connection, args, plan, inputs, session):
@@ -324,64 +426,70 @@ def run(connection, args, plan, inputs, session):
     root, installation, options = store.root, session.installation, session.options
     source_ref = inputs.source_reference(store, plan)
     records = store.records(source_ref)
-    parent = None
-    prior = None
+    parent = prior = None
+    materials = inputs.materials
     if args.recheck is not None:
         parent, = _select_records(records, args.recheck)
         prior = store.load(parent)
-        review({key: prior[key] for key in ("items", "source_checks")}, inputs.materials.sources, stored=True)
-    prompt = inputs.materials.prompt(recheck=prior)
+        review({key: prior[key] for key in ("items", "source_checks")}, materials.sources, stored=True)
+    prompt = materials.prompt(recheck=prior)
+    goals = details.targets(materials.sources, plan["targets"]["features"], bool(args.document)) if args.full else []
     with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
         directory = Path(folder).resolve(strict=True)
         choice = plan["analysis"]
         policy = analysis.inspect_policy(installation, options, root, connection.wiki_root, directory, choice["model"])
         ref = _input_reference(source_ref, choice, policy, prompt, session.context, parent)
         previous = next((row for row in records if row.input_ref == ref), None)
-        confirmation = _confirmation(ref, chat, args, previous)
-        environment = policy.environment or policy.fingerprint
-        continuing = bool(chat and chat.settings.approved_policy == environment and not args.retry
-                          and all(entry.received for entry in records))
-        supplied = args.approve_analysis or args.continue_analysis
-        if supplied and (supplied != confirmation or (args.continue_analysis and not continuing)):
-            raise _changed()
-        if previous is not None and not args.retry:
+        steps = store.documents(previous, required=True) if args.full else {}
+        pending = next((step for step in steps.values() if not step.result), None)
+        reuse = previous is not None and previous.received
+        approval_ref = document_analysis.authorization(ref, goals, steps, args.max_documents) if args.full else ref
+        consent = _authorization(approval_ref, chat, args, policy, records, pending if reuse else previous)
+        if reuse:
             saved = store.load(previous)
             inputs.check_current(root, connection, args.feature)
-            return _result(saved, inputs.materials, choice, previous, reused=True)
+            result, code = _result(saved, materials, choice, previous, reused=True)
+            if args.full:
+                work = document_analysis.Work(goals, materials.sources, saved, previous, steps)
+                result["details"] = work.summary(result)
+            if not args.retry:
+                if pending:
+                    result.update(required="check_previous_attempt", status="needs_input",
+                                  message=result["details"]["action"])
+                    return result, 3
+                if not args.full or not work.remaining():
+                    return result, code
+        elif previous and not args.retry:
+            store.load(previous)
 
-        if not supplied:
-            request = _consent(plan, policy, inputs.materials, confirmation)
-            if parent:
-                request.update(recheck_of=parent.id,
-                               message=f"기록 {parent.id}의 누락과 오판을 살피는 추가 검토입니다. "
-                                       "같은 범위의 원문을 한 번 분석합니다. 이전 답변과 검토 의견은 전송하지 않습니다. "
-                                       "기존 후보와 별도로 저장하고 자동 채택하지 않습니다.")
-            if args.retry:
-                request.update(previous_attempts=previous.attempts,
-                               message="이전 응답이 확인되지 않았습니다. 기존 요청으로 토큰이 사용됐을 수 있습니다. "
-                                       "이전 작업 종료와 사용량을 확인한 뒤 추가 비용이 드는 재전송 1회를 선택하세요.")
-            if args.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
-                return _chat_notice(request, chat, continuing=continuing, temporary=bool(args.model_id)), 0 if continuing else 3
-            _confirmed_at_terminal(request, args, session, connection, directory, policy)
-
-        settings = None
-        if chat and args.retry:
-            settings = chat.settings
-        elif chat:
-            settings = replace(chat.settings, approved_policy=environment) if args.model_id else ChatSettings(
-                choice["model_id"], choice["model"], choice["effort"], environment)
+        notice, settings = _permission(consent, args, plan, inputs, session, connection, directory, policy)
+        if notice:
+            return notice
         with analysis_ownership(source_ref):
             inputs.check_current(root, connection, args.feature)
-            entry = store.reserve(ref, source_ref, choice, previous, parent=parent, chat=chat, settings=settings)
-            candidate, usage = analysis.analyze(installation, options, directory, choice, SCHEMA, prompt)
-            try:
-                review(candidate, inputs.materials.sources)
-            except Problem as error:
-                return _rejected_candidate(error, usage)
-            saved = record(candidate, usage)
-            scope = ReviewScope.capture(store, inputs.inventory, args)
-            if scope is not None:
-                saved["scope"] = scope
-            entry = store.complete(entry, saved)
-        inputs.check_current(root, connection, args.feature)
-        return _result(store.load(entry), inputs.materials, choice, entry, reused=False)
+            if not reuse:
+                entry = store.reserve(ref, source_ref, choice, previous, parent=parent, chat=chat, settings=settings)
+                candidate, usage = analysis.analyze(installation, options, directory, choice, SCHEMA, prompt)
+                try:
+                    review(candidate, materials.sources)
+                except Problem as error:
+                    return _rejected_candidate(error, usage)
+                saved = record(candidate, usage)
+                scope = ReviewScope.capture(store, inputs.inventory, args)
+                if scope is not None:
+                    saved["scope"] = scope
+                entry = store.complete(entry, saved)
+                inputs.check_current(root, connection, args.feature)
+                saved = store.load(entry)
+                result, code = _result(saved, materials, choice, entry, reused=False)
+                if not args.full:
+                    return result, code
+                work = document_analysis.Work(goals, materials.sources, saved, entry, steps)
+                if args.retry:
+                    result["details"] = work.summary(result)
+                    return result, code
+                if chat:
+                    session = replace(session, chat=replace(chat, settings=settings))
+            elif steps != store.documents(previous, required=True):
+                raise _changed()
+            return _run_documents(work, connection, args, inputs, session, policy, settings, result)

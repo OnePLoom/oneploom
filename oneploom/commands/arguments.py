@@ -51,7 +51,7 @@ def parse_args(argv):
     documents.add_argument("--scope", action="append", metavar="NAME", help="공통 자료에 더할 정확한 기능/흐름 이름")
     documents.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     documents.set_defaults(select=False)
-    reconstruct = commands.add_parser("reconstruct", help="상세 WIKI 복원의 모델과 분석 범위 확인", allow_abbrev=False)
+    reconstruct = commands.add_parser("reconstruct", help="범위별 WIKI 복원과 후보 검토", allow_abbrev=False)
     reconstruct.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
     preview = reconstruct.add_mutually_exclusive_group()
     preview.add_argument("--models", action="store_true", help="현재 Codex의 인증 상태와 모델 목록 조회. AI 분석 없음")
@@ -67,7 +67,7 @@ def parse_args(argv):
     preview.add_argument("--draft", metavar="N", type=int, action="append",
                          help="기록 N의 요구사항 생성·보강안과 필요한 위치표 연결 또는 중단된 저장 확인. 새 분석과 저장 없음")
     reconstruct.add_argument("--apply", action="store_true", help="--draft N에서 확인한 문서와 필요한 위치표 연결 반영 또는 중단된 저장 재개")
-    reconstruct.add_argument("--retry", action="store_true", help="--requirements에서 응답이 확인되지 않은 분석 한 건의 재전송 동의 요청")
+    reconstruct.add_argument("--retry", action="store_true", help="응답이 확인되지 않은 분석 한 건의 재전송 동의 요청")
     reconstruct.add_argument("--recheck", metavar="N", type=int, action="append",
                              help="--requirements에서 기록 N과 같은 원문의 누락과 오판을 별도 후보로 검토")
     feedback = reconstruct.add_mutually_exclusive_group()
@@ -76,7 +76,7 @@ def parse_args(argv):
     preview.add_argument("--set-chat-model", action="store_true", help="현재 대화의 복원 모델만 설정. 모델을 생략하면 Codex 설정을 다시 확인")
     reconstruct.add_argument("--chat", action="store_true", help="복원 스킬에서 현재 대화의 모델과 동의 범위 확인 (--json)")
     approval = reconstruct.add_mutually_exclusive_group()
-    approval.add_argument("--approve-analysis", action="append", metavar="REF", help="--requirements --json에서 사용자가 전송에 동의한 분석 번호")
+    approval.add_argument("--approve-analysis", action="append", metavar="REF", help="--json에서 사용자가 전송에 동의한 분석 번호")
     approval.add_argument("--continue-analysis", action="append", metavar="REF", help="동일 대화에서 직접 요청한 후속 복원의 확인 번호")
     reconstruct.add_argument("--model-id", action="append", metavar="ID", help="계획 또는 분석에서 현재 목록의 모델 ID 선택")
     reconstruct.add_argument("--effort", action="append", metavar="LEVEL", help="선택한 모델이 지원하는 추론 강도")
@@ -85,7 +85,7 @@ def parse_args(argv):
     reconstruct.add_argument("--document", action="append", metavar="PATH", help="후보 중 선택할 WIKI 상대 경로. 여러 번 지정 가능")
     reconstruct.add_argument("--max-documents", metavar="N", type=int, action="append", help="전체 목표를 유지하고 이번 착수량만 제한")
     reconstruct.add_argument("--summary", action="store_true", help="미리보기나 본문 점검에서 경로와 파일 목록 없이 집계만 표시")
-    reconstruct.add_argument("--scope", action="append", metavar="PATH", help="분석할 파일/폴더. 생략하면 현재 위치가 범위 후보")
+    reconstruct.add_argument("--scope", action="append", metavar="PATH", help="분석할 파일/폴더. 단계 생략 시 동의 후 핵심 문서 전체의 후보 분석")
     reconstruct.add_argument("--exclude", action="append", metavar="PATH", help="프로젝트나 연결된 WIKI에서 제외할 파일/폴더")
     reconstruct.add_argument("--codex", action="append", metavar="PATH", help="모델 목록을 조회할 공식 Codex 경로")
     reconstruct.add_argument("--json", action="store_true", help="조회 결과를 JSON으로 반환")
@@ -142,7 +142,11 @@ def parse_args(argv):
         if args.command == "docs" and args.list and args.scope:
             parser.error("list does not filter")
         if args.command == "reconstruct":
-            select_model = args.plan or args.requirements
+            modes = (args.models, args.choices, args.preview, args.inspect, args.plan, args.requirements,
+                     args.review, args.resume, args.draft, args.set_chat_model)
+            args.full = bool(args.scope) and not any(modes)
+            args.analyze = args.full or args.requirements
+            select_model = args.plan or args.analyze
             check_contents = args.inspect or select_model or bool(args.review)
             if args.draft:
                 if len(args.draft) != 1 or not 1 <= args.draft[0] <= 2**63 - 1:
@@ -167,8 +171,8 @@ def parse_args(argv):
                 args.review_id = args.review[0]
                 if args.review_id is not None and not 1 <= args.review_id <= 2**63 - 1:
                     raise Problem("invalid_review", "--review에 표시된 양의 기록 번호를 사용하세요.", 2)
-            if args.retry and (not args.requirements or args.continue_analysis):
-                raise Problem("invalid_retry", "재전송은 --requirements --retry에서 비용을 다시 확인한 뒤에만 진행합니다.", 2)
+            if args.retry and (not args.analyze or args.continue_analysis):
+                raise Problem("invalid_retry", "원래 분석 명령에 --retry를 붙여 재전송 비용을 다시 확인하세요.", 2)
             if args.recheck is not None:
                 if not args.requirements or len(args.recheck) != 1 or args.recheck[0] < 1:
                     raise Problem("invalid_recheck", "추가 검토는 --requirements --recheck 뒤에 "
@@ -178,16 +182,16 @@ def parse_args(argv):
             if args.chat and not (args.json and (select_model or args.models or args.set_chat_model)):
                 raise Problem("invalid_chat", "대화별 설정은 복원 스킬에서 --json과 함께 사용하세요.", 2)
             if args.continue_analysis is not None:
-                if not (args.requirements and args.chat and len(args.continue_analysis) == 1
+                if not (args.analyze and args.chat and len(args.continue_analysis) == 1
                         and args.continue_analysis[0].strip()):
                     raise Problem("invalid_approval", "현재 대화의 후속 복원에서 확인한 분석 번호 한 개가 필요합니다.", 2)
                 args.continue_analysis = args.continue_analysis[0]
-            if args.requirements and (args.summary or args.history is not None):
-                raise Problem("invalid_analysis", "요구사항 분석은 현재 원문을 사용합니다. --summary와 --history는 조회에서만 사용하세요.", 2)
+            if args.analyze and (args.summary or args.history is not None):
+                raise Problem("invalid_analysis", "후보 분석은 현재 원문을 사용합니다. --summary와 --history는 조회에서만 사용하세요.", 2)
             if args.approve_analysis is not None:
-                if not (args.requirements and args.json and len(args.approve_analysis) == 1
+                if not (args.analyze and args.json and len(args.approve_analysis) == 1
                         and args.approve_analysis[0].strip()):
-                    raise Problem("invalid_approval", "--requirements --json에서 확인한 분석 번호 한 개가 필요합니다.", 2)
+                    raise Problem("invalid_approval", "같은 분석 명령의 --json에서 확인한 분석 번호 한 개가 필요합니다.", 2)
                 args.approve_analysis = args.approve_analysis[0]
             if not (args.preview or check_contents) and (args.summary or args.document or args.max_documents):
                 parser.error("document selection requires preview or inspection")

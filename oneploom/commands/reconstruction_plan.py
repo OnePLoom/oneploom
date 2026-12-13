@@ -102,7 +102,7 @@ def user_context_required(args, error):
         guidance = (f"이 대화의 복원 설정을 변경하지 못했습니다. 요청한 변경({change}) 한 건에 대해 "
                     "Codex의 별도 실행 승인이 필요합니다. 거절하면 기존 설정을 유지합니다. "
                     "이번 복원에만 지정하려면 --model-id와 필요한 --effort를 사용하세요.")
-    elif args.requirements and (not args.json or args.approve_analysis or args.continue_analysis):
+    elif args.analyze and (not args.json or args.approve_analysis or args.continue_analysis):
         action = "analysis"
         guidance = ("분석을 시작하지 않았습니다. 원문 전송 범위와 분석 동의를 확인하세요. "
                     "조회나 설정 변경 승인으로 분석 명령을 다시 실행하지 마세요.")

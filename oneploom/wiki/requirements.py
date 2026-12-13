@@ -25,20 +25,20 @@ class SourceRole(StrEnum):
     UNRESOLVED = "unresolved"
 
 
-def _record(properties):
+def object_schema(properties):
     return {"type": "object", "properties": properties, "additionalProperties": False,
             "required": list(properties)}
 
 
 # 모델이 파일 경로나 저장 위치를 결정하지 않는다. 번호와 인용 줄은 현재 입력에 대조한다.
-_REFERENCE = _record({"source": {"type": "integer"}, "line": {"type": "integer"},
+_REFERENCE = object_schema({"source": {"type": "integer"}, "line": {"type": "integer"},
                       "quote": {"type": "string"}})
-_ITEM = _record({"basis": {"type": "string", "enum": list(Basis)}, "statement": {"type": "string"},
+ITEM_SCHEMA = object_schema({"basis": {"type": "string", "enum": list(Basis)}, "statement": {"type": "string"},
                  "evidence": {"type": "array", "items": _REFERENCE}})
-_CHECK = _record({"role": {"type": "string", "enum": list(SourceRole)},
+_CHECK = object_schema({"role": {"type": "string", "enum": list(SourceRole)},
                   "related": {"type": "array", "items": {"type": "integer"}},
                   "reason": {"type": "string"}, "evidence": _REFERENCE})
-SCHEMA = _record({"items": {"type": "array", "items": _ITEM},
+SCHEMA = object_schema({"items": {"type": "array", "items": ITEM_SCHEMA},
                   "source_checks": {"type": "array", "items": _CHECK}})
 _TASK = """선택한 현재 자료에서 검토할 요구사항 후보를 한국어로 작성하세요. 도구와 추가 자료를 사용하지 마세요.
 공통 지침과 개인 템플릿은 작성 방식에만 사용하세요. 제품 사실의 근거는 아래 sources의 본문뿐입니다.
@@ -206,7 +206,7 @@ def review(candidate, sources, *, stored=False):
     items = []
     line_cache = {}
     for item in candidate["items"]:
-        if not isinstance(item, dict) or item.keys() != _ITEM["properties"].keys():
+        if not isinstance(item, dict) or item.keys() != ITEM_SCHEMA["properties"].keys():
             raise _invalid()
         basis, text, evidence = item["basis"], item["statement"], item["evidence"]
         if basis not in list(Basis) or not valid_statement(text) or not isinstance(evidence, list) or not evidence:

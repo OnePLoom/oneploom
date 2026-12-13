@@ -25,6 +25,23 @@ CREATE TABLE requirement_analyses (
 
 CREATE INDEX requirement_analyses_by_source ON requirement_analyses(source_ref);
 
+-- 0은 문서 선별이다. 양수는 선별 결과를 원문 경로별로 합친 문서의 첫 대상 번호다.
+CREATE TABLE document_analyses (
+    analysis_id INTEGER NOT NULL REFERENCES requirement_analyses(analysis_id),
+    unit INTEGER NOT NULL CHECK (unit >= 0),
+    input_ref TEXT NOT NULL CHECK (length(input_ref) = 64),
+    attempts INTEGER NOT NULL DEFAULT 1 CHECK (attempts > 0),
+    approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    candidate TEXT,
+    result_sha256 TEXT,
+    received_at TEXT,
+    document_count INTEGER CHECK (document_count IS NULL OR (unit = 0 AND document_count >= 0)),
+    PRIMARY KEY (analysis_id, unit),
+    CHECK ((unit = 0 AND candidate IS NOT NULL) = (document_count IS NOT NULL)),
+    CHECK ((candidate IS NULL AND result_sha256 IS NULL AND received_at IS NULL)
+        OR (candidate IS NOT NULL AND result_sha256 IS NOT NULL AND length(result_sha256) = 64 AND received_at IS NOT NULL))
+);
+
 -- 로컬 연결이 바뀌면 이전 대화의 모델과 동의를 사용하지 않는다.
 CREATE TABLE reconstruction_chats (
     thread_key TEXT PRIMARY KEY NOT NULL CHECK (length(thread_key) = 64),
