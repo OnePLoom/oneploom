@@ -233,7 +233,7 @@ def run(root, args):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
                 "message": "WIKI 복원 준비 · 조회만 하며 AI 분석이나 저장을 시작하지 않습니다.",
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
-                             "--choices", "--choices --feature payment", "--inspect --scope src", "--models",
+                             "--choices", "--choices --feature 이름", "--inspect --scope src", "--models",
                              "--plan --scope src --max-documents 1", "--scope src", "--requirements --scope src",
                              "--review --scope src",
                              "--resume", "--draft 1"],

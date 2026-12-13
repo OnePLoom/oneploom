@@ -64,17 +64,17 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
         (self.root / ".gitignore").write_text("/.oneploom/\n")
-        self.src = self.root / "결제 예제"
+        self.src = self.root / "실행 예제"
         self.src.mkdir()
-        (self.src / "amount.py").write_bytes(b"price = 100\n")
+        (self.src / "period.py").write_bytes(b"limit = 100\n")
         self.omit = self.src / "unused.py"
         self.omit.write_bytes(b"token = SYNTHETIC_VALUE")
-        (self.wiki / "amount.md").write_bytes(b"amount\n")
+        (self.wiki / "period.md").write_bytes(b"period\n")
         self.write_json(self.mapping, {"entries": [
-            dict(root="wiki", path="amount.md", scope="payment", role="contract"),
+            dict(root="wiki", path="period.md", scope="primary", role="contract"),
         ]})
         self.args = ["reconstruct", "--project", str(self.root), "--plan", "--scope", str(self.src),
-                     "--exclude", str(self.omit), "--feature", "payment"]
+                     "--exclude", str(self.omit), "--feature", "primary"]
         self.options = ["--model-id", "second", "--effort", "large"]
         self.lookup = self.enterContext(patch("oneploom.commands.reconstruct.read_model_catalog", return_value=CATALOG))
         self.discover = self.enterContext(patch("oneploom.commands.reconstruct.discover_codex"))
@@ -95,8 +95,8 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
 
     def test_plan_requires_a_unique_section_and_preserves_summary_boundary(self):
         self.write_json(self.mapping, {"entries": [
-            dict(root="wiki", path="amount.md", scope="payment", role="contract", section="승인")]})
-        path = self.wiki / "amount.md"
+            dict(root="wiki", path="period.md", scope="primary", role="contract", section="승인")]})
+        path = self.wiki / "period.md"
         for body, reason in (("# 보류", "section_missing"), ("# 승인\n# 승인", "section_duplicate")):
             with self.subTest(reason=reason):
                 path.write_bytes(body.encode())
@@ -106,7 +106,7 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
                 self.assertNotIn("current_input", result)
                 self.assertEqual(result["checked"]["wiki"], 0)
                 self.assertEqual(result["sections"], 0)
-                for hidden in ("승인", "amount.md", "candidates", "files"):
+                for hidden in ("승인", "period.md", "candidates", "files"):
                     self.assertNotIn(hidden, str(result))
         path.write_bytes("# 승인\n후불\n# 기타".encode())
         result = self.query("--json", *self.options)
@@ -118,30 +118,30 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
     def test_plan_reuses_the_allowed_common_code_and_selected_text_across_roles(self):
         common = self.root / "common"
         common.mkdir()
-        (common / "amount.py").write_bytes(b"rate = 5\n")
+        (common / "period.py").write_bytes(b"rate = 5\n")
         self.write_json(self.mapping, {"entries": [
-            dict(root="wiki", path="amount.md", scope="common", role="contract"),
-            dict(root="wiki", path="amount.md", scope="payment", role="requirements", section="승인"),
-            dict(root="wiki", path="amount.md", scope="payment", role="contract", section="승인"),
-            dict(root="wiki", path="amount.md", scope="refund", role="contract", section="환불")]})
+            dict(root="wiki", path="period.md", scope="common", role="contract"),
+            dict(root="wiki", path="period.md", scope="primary", role="requirements", section="승인"),
+            dict(root="wiki", path="period.md", scope="primary", role="contract", section="승인"),
+            dict(root="wiki", path="period.md", scope="second", role="contract", section="보존")]})
         text = "단위\r\n# 승인\r\n승인 조건\r\n"
-        full = (text + "# 환불\r\n반품 정책").encode("utf-8-sig")
-        (self.wiki / "amount.md").write_bytes(full)
-        base = len(b"price = 100\n")
+        full = (text + "# 보존\r\n보존 정책").encode("utf-8-sig")
+        (self.wiki / "period.md").write_bytes(full)
+        base = len(b"limit = 100\n")
         narrow = self.query("--json", *self.options)
         self.assertEqual(narrow["current_input"], {"bytes": base + len(text.encode()), "excerpts": 3})
-        expanded = ["--scope", str(common), "--scope", str(common / "amount.py"), *self.options]
+        expanded = ["--scope", str(common), "--scope", str(common / "period.py"), *self.options]
         result = self.query("--json", "--summary", *expanded)
         self.assertEqual(result["bytes"], base + len(b"rate = 5\n") + len(full))
         selected = base + len(b"rate = 5\n") + len(text.encode())
         self.assertEqual(result["current_input"], {"bytes": selected, "excerpts": 4})
         output = self.query(*expanded)
         self.assertIn(f"선택 본문: {selected} bytes", output)
-        for value in ("승인 조건", "반품 정책", "rate = 5"):
+        for value in ("승인 조건", "보존 정책", "rate = 5"):
             self.assertNotIn(value, output + str(result))
 
     def test_empty_code_cannot_supply_a_requirement_source(self):
-        (self.src / "amount.py").write_bytes(b"")
+        (self.src / "period.py").write_bytes(b"")
         result = self.query("--json", *self.options, code=3)
         self.assertNotIn("current_input", result)
         self.assertIn("확인한 코드 자료가 없습니다", str(result["guidance"]))
@@ -151,7 +151,7 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
         self.assertIn("기본값 없음", result)
         self.assertEqual(result.count("목록의 번호가 필요합니다."), 3)
         self.assertIn("Second (second) · 추론 강도: large", result)
-        self.assertIn("결제 예제", result)
+        self.assertIn("실행 예제", result)
         self.assertIn("unused.py", result)
         self.assertIn("범위 내 핵심 문서 전체", result)
         self.assertIn("이번 착수 한도: 1개", result)
@@ -182,21 +182,21 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
         self.inspect.assert_not_called()
 
     def test_noninteractive_matching_scope_effort_and_limit_without_paths(self):
-        result = self.query("--json", "--summary", *self.options, "--document", "amount.md",
+        result = self.query("--json", "--summary", *self.options, "--document", "period.md",
                             "--max-documents", "1", "--", "--profile=chosen")
         self.assertEqual(self.lookup.call_args.args[2].profile, "chosen")
         self.assertEqual((result["stage"], result["status"]), ("plan", "checked"))
         self.assertEqual(result["checked"], {"code": 1, "wiki": 1})
         self.assertEqual(result["wiki_references"],
                          {"features": 1, "unresolved_contracts": 0, "unresolved_requirements": 1})
-        self.assertEqual(result["bytes"], len(b"price = 100\namount\n"))
+        self.assertEqual(result["bytes"], len(b"limit = 100\nperiod\n"))
         self.assertEqual((result["analysis"]["model_id"], result["analysis"]["model"],
                           result["analysis"]["effort"]), ("second", "second-engine", "large"))
         self.assertEqual(result["analysis"]["quality"], "not_verified")
         self.assertEqual(result["tokens"], "unknown")
         self.assertEqual(result["targets"]["selected_count"], 1)
         self.assertEqual(result["targets"]["max_documents"], 1)
-        for private in ("amount.md", "결제 예제", "unused.py", "chosen", "payment"):
+        for private in ("period.md", "실행 예제", "unused.py", "chosen", "primary"):
             self.assertNotIn(private, json.dumps(result, ensure_ascii=False))
         self.assertIn("별도 동의", result["conditions"])
 
@@ -264,7 +264,7 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
         self.inspect.assert_not_called()
 
     def test_sensitive_content_or_no_eligible_code_never_looks_ready(self):
-        (self.src / "amount.py").write_bytes(b"token = SYNTHETIC_VALUE")
+        (self.src / "period.py").write_bytes(b"token = SYNTHETIC_VALUE")
         result = self.query("--json", *self.options, code=3)
         self.assertIn("sensitive_content", result["findings"])
         self.assertEqual(result["status"], "needs_input")

@@ -264,7 +264,7 @@ def _source_checks(candidate, sources, line_cache, *, stored):
         if role in (SourceRole.VERIFICATION, SourceRole.VERIFICATION_GAP) and location["root"] != "code":
             raise _invalid("검사 근거에 코드 이외의 자료가 연결됐습니다.")
         if role in (SourceRole.UNRESOLVED, SourceRole.VERIFICATION_GAP, SourceRole.OUTSIDE_SCOPE):
-            # 한 가격 조항에서 할인과 환불처럼 영향 범위가 겹치는 별도 질문이 나올 수 있다.
+            # 같은 근거를 인용해도 질문의 대상이나 조건이 다를 수 있다.
             condition = (role, ref["source"], ref["line"], frozenset(related), check["reason"].strip())
             if condition in conditions:
                 raise _invalid("같은 근거와 항목에 동일한 확인 사항이 중복됐습니다.")

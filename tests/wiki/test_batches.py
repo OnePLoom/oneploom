@@ -15,7 +15,7 @@ def source(n, text, *, shared=False):
 
 class BatchTests(unittest.TestCase):
     def test_long_utf8_file_keeps_line_boundaries_and_common_documents(self):
-        original = source(1, "결제 금액 100원\r\n" * 1000)
+        original = source(1, "실행 시간 100밀리초\r\n" * 1000)
         common = source(2, "기본 정책", shared=True)
         with patch.object(batches, "SOURCE_BYTES", 1024):
             groups = batches.partition([original, common])
@@ -26,13 +26,13 @@ class BatchTests(unittest.TestCase):
         self.assertIn(common, [s for group in groups for s in group])
         with self.assertRaises(Problem):
             batches.check({"source_checks": [], "items": [{
-                "basis": "observed", "statement": "금액은 100원입니다.",
-                "evidence": [{"source": 1, "line": 10, "quote": "100원"}]}]}, [parts[-1]])
+                "basis": "observed", "statement": "시간은 100밀리초입니다.",
+                "evidence": [{"source": 1, "line": 10, "quote": "100밀리초"}]}]}, [parts[-1]])
 
     def test_one_citation_cannot_cover_a_later_segment_of_the_same_file(self):
-        original = source(1, "price = 100\r\nrefund = 50\r")
-        first = source(1, "price = 100\r\n")
-        last = dict(source(1, "refund = 50\r"), first=11)
+        original = source(1, "limit = 100\r\nsecond = 50\r")
+        first = source(1, "limit = 100\r\n")
+        last = dict(source(1, "second = 50\r"), first=11)
         common = source(2, "public rule", shared=True)
         saved = {"items": [{"basis": "observed", "evidence": [{"source": 1, "line": 10}]}],
                  "source_checks": [{"evidence": {"source": 2, "line": 10}}]}
@@ -45,7 +45,7 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(batches._visible(saved, groups[1]), [])
 
     def test_large_aggregate_is_not_one_request_or_silent_truncation(self):
-        sources = [source(n, "amount = 100\n" * 245000) for n in range(1, 4)]
+        sources = [source(n, "period = 100\n" * 245000) for n in range(1, 4)]
         groups = batches.partition(sources)
         self.assertGreater(len(groups), 3)
         self.assertTrue(all(len(batches.prompt(g)) <= batches.PROMPT_BYTES for g in groups))
@@ -81,10 +81,10 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(merged["related"], [1, 2])
 
     def test_repeated_coordinates_merge_but_distinct_claims_survive(self):
-        item = dict(statement="무료입니다.", basis="observed", evidence=[{"source": 2, "line": 1}])
+        item = dict(statement="거부합니다.", basis="observed", evidence=[{"source": 2, "line": 1}])
         check = dict(role="context", evidence={"source": 3, "line": 10}, related=[1], reason="단위")
         result = batches.combine_items([{"items": [item], "source_checks": [check]},
-                                        {"items": [dict(item, statement="유료입니다."), item],
+                                        {"items": [dict(item, statement="허용합니다."), item],
                                          "source_checks": [check]}])
         self.assertEqual(len(result["items"]), 2)
         self.assertEqual([r["related"] for r in result["source_checks"]], [[1], [2]])

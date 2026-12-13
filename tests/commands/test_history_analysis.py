@@ -19,7 +19,7 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
              "-c", "commit.gpgSign=false", *args], stderr=subprocess.PIPE)
 
     def commit(self, message):
-        self.git("add", "--", "payment", "staff")
+        self.git("add", "--", "primary", "staff")
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD").decode().strip()
 
@@ -30,10 +30,10 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.staff.mkdir()
         self.hidden = self.staff / "notes.txt"
         self.hidden.write_text("EXCLUDED_STAFF")
-        self.code.write_bytes(b"# billing\nprice = 50\n")
+        self.code.write_bytes(b"# billing\nlimit = 50\n")
         self.commit("EXCLUDED_OLD_TITLE")
-        self.code.write_bytes(b"price = 100\n")
-        self.hidden.write_text("EXCLUDED_PAYROLL")
+        self.code.write_bytes(b"limit = 100\n")
+        self.hidden.write_text("EXCLUDED_ARCHIVE")
         self.revision = self.commit("Two unrelated changes\n\nReason for rounding\nStaff planning")
         self.send.side_effect = self.respond
 
@@ -49,11 +49,11 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
             self.assertNotIn(b"rules.md", prompt)
             refs = [{"source": s["source"], "line": s["first"], "quote": s["text"].splitlines()[0]}
                     for s in data["sources"]]
-            return {"items": [{"statement": "당시 반올림을 위해 금액을 바꿨다.", "evidence": refs}]}, {}
+            return {"items": [{"statement": "당시 반올림을 위해 시간을 바꿨다.", "evidence": refs}]}, {}
         self.assertNotIn(b"Two unrelated changes", prompt)
         self.assertNotIn(b"Staff planning", prompt)
         if schema == SCHEMA:
-            self.assertNotIn(b"price = 50", prompt)
+            self.assertNotIn(b"limit = 50", prompt)
             self.assertNotIn(b"Reason for rounding", prompt)
             return self.candidate, {}
         data = json.loads(prompt[prompt.index(b'{"targets":'):])
@@ -69,7 +69,7 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(schema, details.DOCUMENT)
         self.assertNotIn(b"Reason for rounding", prompt)
         refs = [{"source": s["source"], "line": s["first"], "quote": s["text"].splitlines()[0]} for s in sources]
-        return {"items": [{"basis": "observed", "statement": "기본 단가가 50원에서 100원으로 변경됐다.",
+        return {"items": [{"basis": "observed", "statement": "기본 시간이 50밀리초에서 100밀리초로 변경됐다.",
                            "related": [], "evidence": refs}]}, {}
 
     def approve(self, *flags):
@@ -81,14 +81,14 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         private.write_bytes(b"days: EXCLUDED_OLD")
         self.commit("add profile")
         private.write_bytes(b"days: EXCLUDED_CURRENT")
-        self.code.write_bytes(b"price = 100\n# payment\n")
+        self.code.write_bytes(b"limit = 100\n# primary\n")
         self.revision = self.commit("adjust both profiles")
         notice = self.query()
         self.assertNotIn(private.name, str(notice["sources"]))
         self.assertIn("--exclude", notice["conditions"])
         result = self.query("--approve-analysis", notice["analysis_ref"], code=0)
         self.assertTrue(self.prior)
-        self.assertTrue(all(row["file"] == "payment/order.py" for row in self.prior))
+        self.assertTrue(all(row["file"] == "primary/rules.py" for row in self.prior))
         self.assertIn("인증", result["security_review"])
 
     def test_selected_changes_have_distinct_time_and_reopen_without_sending(self):
@@ -104,7 +104,7 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertIn("--history", result["changes"]["action"])
         item = result["details"]["documents"][0]["items"][0]
         self.assertEqual(item["basis"], "historical")
-        self.assertEqual(item["evidence"][0]["path"], self.revision + "/before/payment/order.py")
+        self.assertEqual(item["evidence"][0]["path"], self.revision + "/before/primary/rules.py")
         self.args = self.args[:3]
         reopened = self.query("--review", "1", code=0)
         self.assertEqual(reopened["changes"], result["changes"])
@@ -146,7 +146,7 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
     def test_sensitive_old_blob_omits_both_sides_without_blocking_current_requirements(self):
         self.code.write_bytes(b"password = EXCLUDED_SECRET\n")
         self.commit("old")
-        self.code.write_bytes(b"price = 100\n")
+        self.code.write_bytes(b"limit = 100\n")
         self.commit("new")
         result = self.approve("--history", "2")
         self.assertEqual(self.prior, [])
@@ -156,9 +156,9 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
 
     def test_revision_change_invalidates_consent_before_any_send(self):
         notice = self.query()
-        self.code.write_bytes(b"price = 60\n")
+        self.code.write_bytes(b"limit = 60\n")
         self.commit("first change")
-        self.code.write_bytes(b"price = 100\n")
+        self.code.write_bytes(b"limit = 100\n")
         self.commit("revert")
         self.assertEqual(self.query("--approve-analysis", notice["analysis_ref"])["reason"], "analysis_changed")
         self.send.assert_not_called()
@@ -186,12 +186,12 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         request = {"plan_ref": plan["plan_ref"], "decision": "approved",
                    "evidence": {"channel": "agent", "response": "y"}}
         self.query("--draft", "1", "--apply", "--input", "-", body=json.dumps(request), code=0)
-        doc = (self.wiki / "decisions/payment.md").read_text(encoding="utf-8")
+        doc = (self.wiki / "decisions/primary.md").read_text(encoding="utf-8")
         self.assertIn(self.revision, doc)
         self.assertNotIn("Reason for rounding", doc)
         self.assertNotIn("Staff planning", doc)
         self.assertIn("당시 설명", doc)
-        self.assertEqual(self.code.read_bytes(), b"price = 100\n")
+        self.assertEqual(self.code.read_bytes(), b"limit = 100\n")
         self.assertEqual(self.send.call_count, 4)
 
     def test_notes_interrupted_no_implicit_retry(self):
@@ -206,9 +206,9 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.send.call_count, 5)
 
     def test_unsafe_description_never_displayed_or_sent(self):
-        self.code.write_bytes(b"price = 75\n")
+        self.code.write_bytes(b"limit = 75\n")
         self.commit("token = EXCLUDED_DESCRIPTION")
-        self.code.write_bytes(b"price = 100\n")
+        self.code.write_bytes(b"limit = 100\n")
         self.revision = self.commit("back")
         self.approve()
         self.args = self.args[:3]

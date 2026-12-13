@@ -25,7 +25,7 @@ class ReconstructionParsingTests(unittest.TestCase):
     def test_no_implicit_ai_execution_or_codex_option_silently_ignored(self):
         for arguments in (["--preview", "--models"], ["--models", "--scope", "src"],
                           ["--summary"], ["--models", "--summary"],
-                          ["--models", "--feature", "pay"], ["--choices", "--preview"],
+                          ["--models", "--feature", "api"], ["--choices", "--preview"],
                           ["--choices", "--summary"], ["--choices", "--document", "abc"],
                           ["--scope", "path", "--summary"], ["--feature", "name"], ["--exclude", "file"],
                           ["--preview", "--max-documents", "0"], ["--preview", "--max-documents", "-1"],
@@ -50,7 +50,7 @@ class ReconstructionCommandTests(ConnectionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         (self.root / ".gitignore").write_text("/.oneploom/\n")
-        (self.root / "cart.py").write_text("total = 0\n")
+        (self.root / "core.py").write_text("total = 0\n")
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
 
@@ -64,18 +64,18 @@ class ReconstructionCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(output["stage"], "preview")
         self.assertEqual(output["history"], "not_selected")
         self.assertEqual(output["tokens"], "unknown")
-        self.assertEqual(output["files"], 3)  # .gitignore, cart.py, map.json
+        self.assertEqual(output["files"], 3)  # .gitignore, core.py, map.json
         self.assertEqual(self.files(), before)
 
     def test_summary_uses_the_same_scope_without_listing_paths_or_changing_state(self):
-        folder = self.root / "결제 기능"
+        folder = self.root / "실행 기능"
         folder.mkdir()
-        (folder / "order.py").write_bytes(b"items")
+        (folder / "rules.py").write_bytes(b"items")
         (folder / "secret.py").write_bytes(b"excluded")
         (folder / ".env").write_bytes(b"secret")
         before = self.files()
         args = ["reconstruct", "--project", str(self.root), "--preview", "--scope", str(folder),
-                "--scope", str(folder / "order.py"), "--exclude", str(folder / "secret.py")]
+                "--scope", str(folder / "rules.py"), "--exclude", str(folder / "secret.py")]
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main([*args, "--json"]), 0)
         full = json.loads(output.getvalue())
@@ -90,7 +90,7 @@ class ReconstructionCommandTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(compact["tokens"], "unknown")
         self.assertEqual(compact["notice"], full["notice"])
         self.assertNotIn("inventory", compact)
-        for name in (self.base.name, folder.name, "secret.py", "order.py", ".env", "map.json"):
+        for name in (self.base.name, folder.name, "secret.py", "rules.py", ".env", "map.json"):
             self.assertNotIn(name, output.getvalue())
         self.assertEqual(self.files(), before)
 

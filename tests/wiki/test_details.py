@@ -9,29 +9,29 @@ from oneploom.wiki import detail_changes, detail_review, details
 
 class DetailsTests(unittest.TestCase):
     def setUp(self):
-        self.sources = [{"source": 1, "root": "code", "path": "src/item.py", "text": "price = 10\n",
+        self.sources = [{"source": 1, "root": "code", "path": "src/item.py", "text": "limit = 10\n",
                          "first": 1, "references": []},
                         {"source": 2, "root": "code", "path": "src/retry.py", "text": "delay = 5\n",
                          "first": 1, "references": []},
-                        {"source": 3, "root": "wiki", "path": "guide.md", "text": "unit: KRW\n", "first": 4,
-                         "references": [{"role": "contract", "scope": "pay", "section": "Money"},
-                                        {"role": "architecture", "scope": "pay", "section": "Money"}]}]
-        self.goals = details.targets(self.sources, ["pay"], True)
+                        {"source": 3, "root": "wiki", "path": "guide.md", "text": "unit: milliseconds\n", "first": 4,
+                         "references": [{"role": "contract", "scope": "api", "section": "Timing"},
+                                        {"role": "architecture", "scope": "api", "section": "Timing"}]}]
+        self.goals = details.targets(self.sources, ["api"], True)
         self.saved = {"items": [{"basis": "observed", "statement": "LOCAL_ONLY",
                                  "evidence": [{"source": 1, "line": 1}]}]}
         self.candidate = {"routes": [
             {"target": n, "reason": "기존 단위와 입력 대조", "status": "needed", "related": [1],
              "sources": [3], "owner": 3, "standalone": False}
             for n in (1, 2)]}
-        self.item = {"basis": "documented", "statement": "결제 단위는 원입니다.", "related": [1],
-                     "evidence": [{"source": 3, "line": 4, "quote": "KRW"}]}
+        self.item = {"basis": "documented", "statement": "실행 시간은 밀리초 단위입니다.", "related": [1],
+                     "evidence": [{"source": 3, "line": 4, "quote": "milliseconds"}]}
 
     def test_explainer_is_only_a_target_for_an_explicit_document(self):
-        self.sources[2]["references"] = [{"role": "explainer", "scope": "pay"}]
-        core = details.targets(self.sources, ["pay"], False)
+        self.sources[2]["references"] = [{"role": "explainer", "scope": "api"}]
+        core = details.targets(self.sources, ["api"], False)
         self.assertNotIn("explainer", {g["role"] for g in core})
-        chosen = details.targets(self.sources, ["pay"], True)
-        self.assertEqual(chosen, [{"target": 1, "role": "explainer", "scope": "pay", "existing": [3]}])
+        chosen = details.targets(self.sources, ["api"], True)
+        self.assertEqual(chosen, [{"target": 1, "role": "explainer", "scope": "api", "existing": [3]}])
         self.assertIn("독자의 질문", details.route_prompt(chosen, self.sources, self.saved).decode())
 
     def test_same_owner_uses_one_context_and_only_required_sources(self):
@@ -45,18 +45,18 @@ class DetailsTests(unittest.TestCase):
         self.assertNotIn(b"delay", prompt)
         self.assertNotIn(b"LOCAL_ONLY", prompt)
         result = details.check_document({"items": [self.item]}, job)
-        self.assertNotIn("KRW", str(result))
+        self.assertNotIn("milliseconds", str(result))
         expanded, = details.check_document(result, job, stored=True)
         self.assertEqual(expanded["evidence"], [{"root": "wiki", "path": "guide.md", "line": 4}])
 
     def test_configuration_evidence_stays_with_its_consumer_across_profiles(self):
-        self.sources[0].update(path="Pay.java", text='@Value("${shop.pay.min:5000}") long min;')
+        self.sources[0].update(path="Api.java", text='@Value("${core.api.min:5000}") long min;')
         for path, text in [
-            ("application.yml", "shop:\n  pay:\n    min: 10000\n  retry: 2"),
-            ("application-prod.yml", "shop.pay.min: ${MINIMUM:15000}"),
-            ("application-dev.properties", "shop.pay.min=1000"),
-            ("Settings.java", '@ConfigurationProperties(prefix="shop.pay")'),
-            ("unrelated.properties", "shop.retry=8"),
+            ("application.yml", "core:\n  api:\n    min: 10000\n  retry: 2"),
+            ("application-prod.yml", "core.api.min: ${MINIMUM:15000}"),
+            ("application-dev.properties", "core.api.min=1000"),
+            ("Settings.java", '@ConfigurationProperties(prefix="core.api")'),
+            ("unrelated.properties", "core.retry=8"),
         ]:
             self.sources.append(dict(self.sources[0], source=len(self.sources) + 1, path=path, text=text))
         _, (job,) = details.plan(self.candidate, self.goals, self.sources, self.saved)
@@ -71,7 +71,7 @@ class DetailsTests(unittest.TestCase):
         for modified in ({"target": "other.md"}, {"related": [9]}, {"related": [True]},
                          {"statement": "wrong\nline"}, {"basis": "observed"},
                          {"evidence": [{"source": 2, "line": 1, "quote": "delay"}]},
-                         {"evidence": [{"source": 3, "line": 4, "quote": "USD"}]}):
+                         {"evidence": [{"source": 3, "line": 4, "quote": "minutes"}]}):
             with self.subTest(modified=modified), self.assertRaises(Problem):
                 details.check_document({"items": [{**self.item, **modified}]}, job)
 
@@ -84,8 +84,8 @@ class DetailsTests(unittest.TestCase):
             self.assertEqual(jobs, [])
 
     def test_missing_observation_needs_an_unambiguous_new_owner_and_independent_code(self):
-        rows = [{"basis": "observed", "statement": "음수 주문액은 거부한다.",
-                 "evidence": [{"root": "code", "path": "order.py", "line": 2}]}]
+        rows = [{"basis": "observed", "statement": "음수 요청 시간은 거부한다.",
+                 "evidence": [{"root": "code", "path": "rules.py", "line": 2}]}]
         routing = [{"related": [1]}]
         job = {"unit": 1, "path": None, "targets": [{"target": 1, "role": "contract"}], "items": []}
         for docs, held in (([job], {1}), ([job, dict(job, unit=2)], set()),

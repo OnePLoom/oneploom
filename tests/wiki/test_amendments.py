@@ -12,20 +12,20 @@ from oneploom.wiki.selection import Choices, DocumentChoice, Reference
 
 class AmendmentTests(unittest.TestCase):
     def setUp(self):
-        self.ref = Reference("payment", Role.REQUIREMENTS, "결제")
-        self.doc = DocumentChoice("기준.md", (self.ref,), frozenset({"반품"}))
+        self.ref = Reference("primary", Role.REQUIREMENTS, "실행")
+        self.doc = DocumentChoice("기준.md", (self.ref,), frozenset({"보존"}))
         self.result = {
-            "items": [{"basis": "unknown", "evidence": [{"root": "code"}], "statement": "가격 미확인"}],
-            "feedback": {"answers": [{"decision": "corrected", "item": 1, "text": "1,000원 이상 허용"}],
+            "items": [{"basis": "unknown", "evidence": [{"root": "code"}], "statement": "시간 미확인"}],
+            "feedback": {"answers": [{"decision": "corrected", "item": 1, "text": "1,000밀리초 이상 허용"}],
                          "draft": {"pending": [], "deferred": [], "compare": []}},
             "review": {"unresolved_items": []},
         }
-        self.head = b"\xef\xbb\xbf" + "# 결제\r\n조건입니다.\r\n".encode()
-        self.tail = "## 참고\r\n기존 메모\r\n# 반품\r\n별도 정책".encode()
+        self.head = b"\xef\xbb\xbf" + "# 실행\r\n조건입니다.\r\n".encode()
+        self.tail = "## 참고\r\n기존 메모\r\n# 보존\r\n별도 정책".encode()
 
     def test_keeps_original_encoding_nested_headings_and_other_sections(self):
         proposal = propose(self.result, self.doc, self.ref, self.head + self.tail, {})
-        self.assertEqual(proposal.content, self.head + "\r\n- **기대 동작** 1,000원 이상 허용\r\n\r\n".encode() + self.tail)
+        self.assertEqual(proposal.content, self.head + "\r\n- **기대 동작** 1,000밀리초 이상 허용\r\n\r\n".encode() + self.tail)
         self.assertEqual(propose(self.result, self.doc, self.ref, proposal.content, {}).reused, (1,))
 
     def test_user_text_cannot_add_a_link_html_or_image(self):
@@ -54,45 +54,45 @@ class AmendmentTests(unittest.TestCase):
     def test_existing_policy_is_not_copied_when_only_a_condition_is_new(self):
         self.result["items"][0].update(basis="documented", statement="수령일부터 7일", evidence=[{"root": "wiki"}])
         answer = self.result["feedback"]["answers"][0]
-        answer.update(decision="confirmed", text=None, conditions=["미개봉 상품만 가능"])
+        answer.update(decision="confirmed", text=None, conditions=["검증한 파일만 가능"])
         current = self.head + "수령일부터 7일\r\n".encode() + self.tail
         proposal = propose(self.result, self.doc, self.ref, current, {})
         self.assertEqual(proposal.content.count("수령일부터 7일".encode()), 1)
-        self.assertEqual(proposal.content.count("미개봉 상품만 가능".encode()), 1)
+        self.assertEqual(proposal.content.count("검증한 파일만 가능".encode()), 1)
         saved = {"1": proposal.changes[0]["fingerprint"]}
-        answer["conditions"] = ["하자가 있는 상품도 가능"]
+        answer["conditions"] = ["경고가 있는 파일도 가능"]
         changed = propose(self.result, self.doc, self.ref, proposal.content, saved)
         self.assertEqual((changed.compared, changed.content), ((1,), proposal.content))
 
-    def test_conditions_are_literal_and_do_not_merge_into_the_scheduled_amount(self):
+    def test_conditions_are_literal_and_do_not_merge_into_the_scheduled_period(self):
         answer = self.result["feedback"]["answers"][0]
         answer.update(conditions=["수령일 포함 [기준](doc)", "수령일 포함 [기준](doc)"],
-                      scheduled={"start": "2027-01", "text": "2,000원 이상 허용"})
+                      scheduled={"start": "2027-01", "text": "2,000밀리초 이상 허용"})
         result = propose(self.result, self.doc, self.ref, self.head + self.tail, {})
         text = result.changes[0]["markdown"]
-        self.assertIn("2027-01 시행 전 기준 · 1,000원 이상 허용 / 2027-01부터 2,000원 이상 허용", text)
+        self.assertIn("2027-01 시행 전 기준 · 1,000밀리초 이상 허용 / 2027-01부터 2,000밀리초 이상 허용", text)
         self.assertIn(r"\[기준\]", text)
         self.assertEqual(text.count("수령일 포함"), 1)
 
     def test_replacement_is_limited_to_a_unique_plain_sentence_at_the_original_position(self):
         answer = self.result["feedback"]["answers"][0]
-        sentence = "환불은 7일 이내다."
-        answer.update(replaces=sha256(sentence.encode()).hexdigest(), text="환불은 14일 이내다")
+        sentence = "보존은 7일 이내다."
+        answer.update(replaces=sha256(sentence.encode()).hexdigest(), text="보존은 14일 이내다")
         ref = {"root": "wiki", "path": self.doc.path, "line": 2}
         self.result["items"][0].update(basis="documented", evidence=[ref])
-        tail = "\n# 반품\n다른 범위\n"
-        original = "# 결제\n" + sentence + " 개봉 후에는 교환할 수 없다." + tail
+        tail = "\n# 보존\n다른 범위\n"
+        original = "# 실행\n" + sentence + " 처리 중에는 취소할 수 없다." + tail
         source = {**ref, "first": 1, "text": original}
         change = propose(self.result, self.doc, self.ref, original.encode(), {}, sources=[source])
         self.assertEqual(change.content, original.replace("7일", "14일").encode())
         for body, line, different_source in [
-            ("# 결제\n" + sentence + " " + sentence + tail, 2, False),
-            ("# 결제\n" + sentence + tail, 1, False),
-            ("# 결제\n```text\n" + sentence + "\n```" + tail, 3, False),
-            ("# 결제\n" + sentence + "\n===" + tail, 2, False),
-            ("# 결제\n# 반품\n" + sentence, 3, False),
-            ("# 결제\n**" + sentence + "**" + tail, 2, False),
-            ("# 결제\n" + sentence + tail, 2, True),
+            ("# 실행\n" + sentence + " " + sentence + tail, 2, False),
+            ("# 실행\n" + sentence + tail, 1, False),
+            ("# 실행\n```text\n" + sentence + "\n```" + tail, 3, False),
+            ("# 실행\n" + sentence + "\n===" + tail, 2, False),
+            ("# 실행\n# 보존\n" + sentence, 3, False),
+            ("# 실행\n**" + sentence + "**" + tail, 2, False),
+            ("# 실행\n" + sentence + tail, 2, True),
         ]:
             with self.subTest(body=body, line=line):
                 ref["line"] = line
@@ -112,7 +112,7 @@ class AmendmentTests(unittest.TestCase):
         self.assertEqual(propose(self.result, self.doc, self.ref, plan.content, {}).reused, (1,))
 
     def test_common_or_ambiguous_target_cannot_silently_receive_a_feature_change(self):
-        scope = SimpleNamespace(features=("payment",), documents=())
+        scope = SimpleNamespace(features=("primary",), documents=())
         common = DocumentChoice("README.md", (Reference("common", Role.REQUIREMENTS, ""),), frozenset())
         other = DocumentChoice("billing.md", (self.ref,), frozenset())
         for documents in ((common,), (other, self.doc)):
@@ -122,7 +122,7 @@ class AmendmentTests(unittest.TestCase):
 
     def test_only_registered_feature_is_not_the_target_for_the_whole_project(self):
         scope = SimpleNamespace(features=(), documents=())
-        choices = Choices(("payment",), (self.doc,), (), 0, ())
+        choices = Choices(("primary",), (self.doc,), (), 0, ())
         with self.assertRaises(Problem):
             requirement_target(choices, scope)
         scope.documents = (self.doc.path,)

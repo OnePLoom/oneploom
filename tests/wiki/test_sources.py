@@ -18,8 +18,8 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
         (self.root / ".gitignore").write_text("/.oneploom/\n/cache/\nlocal.toml\n", encoding="utf-8")
         self.source = self.root / "src"
         self.source.mkdir()
-        (self.source / "cart.py").write_text("price = 100\n", encoding="utf-8")
-        (self.source / "test_cart.py").write_text("assert price > 0\n", encoding="utf-8")
+        (self.source / "core.py").write_text("limit = 100\n", encoding="utf-8")
+        (self.source / "test_core.py").write_text("assert limit > 0\n", encoding="utf-8")
         (self.root / "README.md").write_text("# Project\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.root), "add", "--", ".gitignore", "src", "README.md"],
                        check=True, capture_output=True)
@@ -32,14 +32,14 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
 
     def test_nested_scope_overlap_exclusion_and_untracked_input(self):
         (self.source / "new.py").write_text("# untracked\n")
-        result = self.scan(includes=("src/cart.py", "src", str(self.source)), excludes=("src/test_cart.py",))
+        result = self.scan(includes=("src/core.py", "src", str(self.source)), excludes=("src/test_core.py",))
         self.assertEqual(result.includes, ("src",))
         files = self.by_path(result)
-        self.assertEqual(set(files), {"src/cart.py", "src/test_cart.py", "src/new.py"})
-        self.assertEqual(files["src/test_cart.py"].reason, "user_excluded")
+        self.assertEqual(set(files), {"src/core.py", "src/test_core.py", "src/new.py"})
+        self.assertEqual(files["src/test_core.py"].reason, "user_excluded")
         self.assertEqual(files["src/new.py"].status, SourceStatus.AVAILABLE)
         self.assertFalse(files["src/new.py"].tracked)
-        self.assertTrue(files["src/cart.py"].tracked)
+        self.assertTrue(files["src/core.py"].tracked)
         self.assertIsNone(result.head)  # 첫 커밋 전인 프로젝트도 범위를 확인할 수 있다.
 
     def test_default_is_current_directory_not_project_or_script_location(self):
@@ -70,11 +70,11 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
 
     def test_ignored_tracked_files_and_local_exclusions(self):
         with (self.root / ".gitignore").open("a") as rules:
-            rules.write("src/cart.py\n")
-        (self.root / ".git/info/exclude").write_text("src/test_cart.py\n")
-        for selection in (("src",), ("src/cart.py", "src/test_cart.py")):
+            rules.write("src/core.py\n")
+        (self.root / ".git/info/exclude").write_text("src/test_core.py\n")
+        for selection in (("src",), ("src/core.py", "src/test_core.py")):
             files = self.by_path(self.scan(includes=selection))
-            for path in ("src/cart.py", "src/test_cart.py"):
+            for path in ("src/core.py", "src/test_core.py"):
                 self.assertTrue(files[path].tracked)
                 self.assertEqual(files[path].reason, "git_ignored")
                 self.assertIsNone(files[path].size)
@@ -115,8 +115,8 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(self.by_path(self.scan())[".oneploom"].reason, "private_directory")
 
     def test_deleted_tracked_file_is_missing_not_success_or_silent_omission(self):
-        (self.source / "cart.py").unlink()
-        self.assertEqual(self.by_path(self.scan())["src/cart.py"].status, SourceStatus.MISSING)
+        (self.source / "core.py").unlink()
+        self.assertEqual(self.by_path(self.scan())["src/core.py"].status, SourceStatus.MISSING)
 
     def test_unresolved_git_conflict_is_not_available_source(self):
         def git(*args, input=None):
@@ -124,9 +124,9 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
                                   check=True, capture_output=True).stdout
         before = git("hash-object", "-w", "--stdin", input=b"before\n").strip()
         after = git("hash-object", "-w", "--stdin", input=b"other\n").strip()
-        git("update-index", "--index-info", input=(b"0 " + b"0" * 40 + b"\tsrc/cart.py\n"
-             + b"100644 " + before + b" 2\tsrc/cart.py\n" + b"100644 " + after + b" 3\tsrc/cart.py\n"))
-        item = self.by_path(self.scan())["src/cart.py"]
+        git("update-index", "--index-info", input=(b"0 " + b"0" * 40 + b"\tsrc/core.py\n"
+             + b"100644 " + before + b" 2\tsrc/core.py\n" + b"100644 " + after + b" 3\tsrc/core.py\n"))
+        item = self.by_path(self.scan())["src/core.py"]
         self.assertEqual(item.reason, "git_conflict")
         self.assertEqual(item.status, SourceStatus.EXCLUDED)
 
@@ -162,7 +162,7 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
         subprocess.run(["git", "init", "--quiet", str(other)], check=True, capture_output=True)
         (other / "other.txt").write_text("other\n")
         with patch.dict(os.environ, {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}):
-            self.assertIn("src/cart.py", self.by_path(self.scan()))
+            self.assertIn("src/core.py", self.by_path(self.scan()))
             self.assertNotIn("other.txt", self.by_path(self.scan()))
 
     def test_junction_does_not_traverse_outside_wiki(self):

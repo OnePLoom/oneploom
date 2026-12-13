@@ -31,7 +31,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         first = self.reviewed_fixture()
         self.number = str(first["record"]["id"])
         self.review_args = self.args
-        self.query(self.number, "--edit", terminal=Terminal("확인 2\n정정 3 배송비는 2,500원입니다.\n보류 4\n저장\n"),
+        self.query(self.number, "--edit", terminal=Terminal("확인 2\n정정 3 지연 시간은 2,500밀리초입니다.\n보류 4\n저장\n"),
                    code=0)
         self.args = self.args[:3] + ["--draft", self.number]
         return self.query(code=0)
@@ -41,25 +41,25 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
                            "evidence": {"channel": "agent", "response": "y"}})
 
     def test_questions_remain_resumable_after_a_correction_and_an_independent_write(self):
-        self.code.write_bytes(b"price = 100\nfee = 2500\n")
-        fee = {"source": 1, "line": 2, "quote": "2500"}
-        self.candidate["items"].insert(0, {"basis": "observed", "statement": "기본 배송비 2,500원",
-                                           "evidence": [fee]})
+        self.code.write_bytes(b"limit = 100\nlag = 2500\n")
+        lag = {"source": 1, "line": 2, "quote": "2500"}
+        self.candidate["items"].insert(0, {"basis": "observed", "statement": "기본 지연 시간 2,500밀리초",
+                                           "evidence": [lag]})
         self.candidate["source_checks"] = [
-            {"role": "unresolved", "related": [1], "reason": reason, "evidence": fee}
-            for reason in ("무료 배송의 경계가 불명확합니다.", "도서산간 요금을 확인해야 합니다.")]
+            {"role": "unresolved", "related": [1], "reason": reason, "evidence": lag}
+            for reason in ("대기 생략의 경계가 불명확합니다.", "예외 시간을 확인해야 합니다.")]
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
         number = str(first["record"]["id"])
         self.use_local_review()
         root = self.args[:3]
         self.args = root + ["--resume", number]
-        self.query(terminal=Terminal("정정 1 기본 배송비 2,500원\n확인 2\n저장\n"), code=0)
+        self.query(terminal=Terminal("정정 1 기본 지연 시간 2,500밀리초\n확인 2\n저장\n"), code=0)
         self.args = root + ["--draft", number]
         plan = self.query(code=0)
         self.assertEqual((plan["remaining"], plan["held"]), ([1], [1]))
         self.assertEqual([x["item"] for x in plan["additions"]], [2])
         self.query("--apply", "--input", "-", body=self.approval(plan), code=0)
-        price_only = self.document.read_bytes()
+        limit_only = self.document.read_bytes()
         self.args = root + ["--resume"]
         self.assertEqual(self.query(code=0)["records"][0]["remaining"], [1])
         self.assertIn("--resume " + number, self.query(terminal=Terminal(""), code=0))
@@ -67,25 +67,25 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         before = self.query(code=0)
         self.assertEqual(before["review"]["unresolved_items"], [1])
         self.assertTrue(before["can_resume"])
-        screen = self.query(terminal=Terminal("답변 1.1 25,000원 이상 무료\n보기\n저장\n"), code=0)
+        screen = self.query(terminal=Terminal("답변 1.1 25,000밀리초 이상 대기 생략\n보기\n저장\n"), code=0)
         self.assertIn("1.1 [답변 완료]", screen)
         self.assertIn("1.2 [답변 대기]", screen)
         self.assertIn("답변 1.2", screen)
         partial = self.query(code=0)
         self.assertEqual(partial["review"]["unresolved_items"], [1])
-        self.assertEqual(partial["review"]["questions"][0]["answer"], "25,000원 이상 무료")
+        self.assertEqual(partial["review"]["questions"][0]["answer"], "25,000밀리초 이상 대기 생략")
         self.assertEqual(partial["review"]["source_checks"], first["review"]["source_checks"])
-        self.assertEqual(self.document.read_bytes(), price_only)
-        reply = {"action": "answer", "item": 1, "question": 2, "text": "도서산간은 3,000원 추가"}
+        self.assertEqual(self.document.read_bytes(), limit_only)
+        reply = {"action": "answer", "item": 1, "question": 2, "text": "예외는 3,000밀리초 추가"}
         stale = json.dumps({"review_ref": before["review_ref"], "changes": [reply]})
         self.assertEqual(self.query("--input", "-", body=stale)["reason"], "review_changed")
         overwrite = json.dumps({"review_ref": partial["review_ref"], "changes": [dict(reply, question=1)]})
         self.assertEqual(self.query("--input", "-", body=overwrite)["reason"], "resume_answer_mismatch")
-        screen = self.query(terminal=Terminal("답변 1.2 도서산간은 3,000원 추가\n남은 항목\n취소\n"), code=4)
-        self.assertIn("기본 배송비 2,500원", screen)
+        screen = self.query(terminal=Terminal("답변 1.2 예외는 3,000밀리초 추가\n남은 항목\n취소\n"), code=4)
+        self.assertIn("기본 지연 시간 2,500밀리초", screen)
         self.assertIn("1.2 [답변 대기]", screen)
         self.assertNotIn("1.1 [답변 완료]", screen)
-        self.assertNotIn("가격을 100으로", screen)
+        self.assertNotIn("시간을 100으로", screen)
         self.assertIn("답할 질문이 없습니다", screen)
         self.assertEqual(self.query(code=0)["review_ref"], partial["review_ref"])
         self.args = root + ["--draft", number]
@@ -97,7 +97,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         reviewed = self.query("--input", "-", body=request, code=0)
         self.assertFalse(reviewed["can_resume"])
         self.assertEqual(reviewed["review"]["unresolved_items"], [])
-        self.assertEqual(self.document.read_bytes(), price_only)
+        self.assertEqual(self.document.read_bytes(), limit_only)
         self.args = root + ["--resume"]
         self.assertEqual(self.query(code=0)["records"], [])
         self.args = root + ["--draft", number]
@@ -106,7 +106,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(final["review"]["source_checks"], [])
         self.query("--apply", "--input", "-", body=self.approval(final), code=0)
         body = self.document.read_text(encoding="utf-8")
-        for expected in ("기본 배송비 2,500원", "25,000원 이상 무료", "도서산간은 3,000원 추가", "가격을 100으로"):
+        for expected in ("기본 지연 시간 2,500밀리초", "25,000밀리초 이상 대기 생략", "예외는 3,000밀리초 추가", "시간을 100으로"):
             self.assertEqual(body.count(expected), 1)
         self.assertNotIn("경계가 불명확", body)
         self.assertEqual(self.query(code=0)["status"], "unchanged")
@@ -114,31 +114,31 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
 
     def test_saved_answer_keeps_only_its_linked_contract_and_verification_in_view(self):
         contract = self.wiki / "terms.md"
-        contract.write_bytes(b"# Pay\nAmount in cents\n# Return\nEXCLUDED_CONTRACT\n")
+        contract.write_bytes(b"# Api\nPeriod in ms\n# Extra\nEXCLUDED_CONTRACT\n")
         notes = self.wiki / "unused.md"
         notes.write_bytes(b"Unrelated note\n")
         entries = json.loads(self.mapping.read_bytes())["entries"]
         entries.extend(dict(root="wiki", role="contract", scope=scope, path=contract.name, section=section)
-                       for scope, section in (("payment", "Pay"), ("refund", "Return")))
-        entries.append(dict(root="wiki", role="evidence", scope="payment", path=notes.name))
+                       for scope, section in (("primary", "Api"), ("second", "Extra")))
+        entries.append(dict(root="wiki", role="evidence", scope="primary", path=notes.name))
         self.write_json(self.mapping, {"entries": entries})
-        self.code.write_bytes(b"price = 100\nassert price == 100\n")
+        self.code.write_bytes(b"limit = 100\nassert limit == 100\n")
         before = {p: p.read_bytes() for p in (self.mapping, self.code, contract, notes)}
         self.candidate["items"].append({"basis": "unknown", "statement": "환산 시점 미확인",
                                         "evidence": [{"source": 2, "line": 2, "quote": "100"}]})
-        context = {"source": 3, "line": 2, "quote": "cents"}
+        context = {"source": 3, "line": 2, "quote": "ms"}
         self.candidate["source_checks"] = [
-            {"role": "context", "related": [1, 2], "reason": "계약의 금액 단위", "evidence": context},
+            {"role": "context", "related": [1, 2], "reason": "계약의 시간 단위", "evidence": context},
             {"role": "unresolved", "related": [1], "reason": "단위는 무엇인가?", "evidence": context},
-            {"role": "verification", "related": [1, 2], "reason": "금액 검사",
+            {"role": "verification", "related": [1, 2], "reason": "시간 검사",
              "evidence": {"source": 1, "line": 2, "quote": "assert"}},
             {"role": "verification_gap", "related": [2], "reason": "별개 조건의 검사 부족",
-             "evidence": {"source": 1, "line": 1, "quote": "price"}}]
+             "evidence": {"source": 1, "line": 1, "quote": "limit"}}]
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
         number = str(first["record"]["id"])
         self.use_local_review()
         self.args = self.args[:3] + ["--resume", number]
-        self.query(terminal=Terminal("정정 1 기본 가격은 100\n보류 2\n답변 1.1 센트 단위\n저장\n"), code=0)
+        self.query(terminal=Terminal("정정 1 기본 시간은 100\n보류 2\n답변 1.1 센트 단위\n저장\n"), code=0)
         self.args = self.args[:3] + ["--draft", number]
         plan = self.query(code=0)
         self.assertNotIn("followup", plan)
@@ -148,10 +148,10 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(followup["items"], [1])
         self.assertEqual(followup["documents"], [
             {"path": contract.name, "line": 2, "items": [1],
-             "references": [{"scope": "payment", "role": "contract", "section": "Pay"}]}])
+             "references": [{"scope": "primary", "role": "contract", "section": "Api"}]}])
         self.assertEqual(followup["verification"], [
-            {"role": "verification", "related": [1], "reason": "금액 검사",
-             "evidence": {"root": "code", "path": "payment/order.py", "line": 2}}])
+            {"role": "verification", "related": [1], "reason": "시간 검사",
+             "evidence": {"root": "code", "path": "primary/rules.py", "line": 2}}])
         again = self.query(code=0)
         self.assertEqual(again["status"], "unchanged")
         self.assertEqual(again["followup"], followup)
@@ -159,28 +159,28 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual([r["path"] for r in again["review"]["uncited_sources"]], [notes.name])
         screen = self.query(terminal=Terminal(""), code=0)
         self.assertIn("wiki/terms.md:2", screen)
-        self.assertIn("payment/order.py:2", screen)
+        self.assertIn("primary/rules.py:2", screen)
         self.assertNotIn("별개 조건의 검사 부족", screen)
-        self.assertNotIn("Amount in cents", screen)
+        self.assertNotIn("Period in ms", screen)
         self.assertIn("--resume " + number, screen)
         self.assertEqual({p: p.read_bytes() for p in before}, before)
         self.send.assert_called_once()
-        contract.write_bytes(b"# Pay\nChanged\n# Return\nEXCLUDED_CONTRACT\n")
+        contract.write_bytes(b"# Api\nChanged\n# Extra\nEXCLUDED_CONTRACT\n")
         self.assertEqual(self.query()["reason"], "resume_source_changed")
 
     def test_draft_links_shared_evidence_once_and_holds_only_the_unresolved_rule(self):
-        self.code.write_bytes(b"price = 100\nfee = 2500\nassert price == 100\n")
-        fee = {"source": 1, "line": 2, "quote": "fee"}
+        self.code.write_bytes(b"limit = 100\nlag = 2500\nassert limit == 100\n")
+        lag = {"source": 1, "line": 2, "quote": "lag"}
         self.candidate["items"].extend([
-            {"basis": "observed", "statement": "배송비는 2,500원입니다.", "evidence": [fee]},
-            {"basis": "unknown", "statement": "쿠폰 적용 시점", "evidence": [fee]}])
+            {"basis": "observed", "statement": "지연 시간은 2,500밀리초입니다.", "evidence": [lag]},
+            {"basis": "unknown", "statement": "보정 적용 시점", "evidence": [lag]}])
         self.candidate["source_checks"] = [
-            {"role": "verification", "related": [1], "reason": "기본 가격 검사",
+            {"role": "verification", "related": [1], "reason": "기본 시간 검사",
              "evidence": {"source": 1, "line": 3, "quote": "assert"}},
             {"role": "verification_gap", "related": [1, 2], "reason": "합계 검사는 확인하지 못했습니다.",
-             "evidence": fee},
-            {"role": "unresolved", "related": [2], "reason": "무료 배송 경계가 빠졌습니다.", "evidence": fee},
-            {"role": "unresolved", "related": [3], "reason": "별도 쿠폰 규칙", "evidence": fee}]
+             "evidence": lag},
+            {"role": "unresolved", "related": [2], "reason": "대기 생략 경계가 빠졌습니다.", "evidence": lag},
+            {"role": "unresolved", "related": [3], "reason": "별도 보정 규칙", "evidence": lag}]
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
         number = str(first["record"]["id"])
         self.use_local_review()
@@ -196,13 +196,13 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         screen = self.query("--apply", terminal=Terminal("y\n"), code=0)
         self.assertIn("검사 근거", screen)
         self.assertEqual(screen.count("합계 검사는"), 1)
-        self.assertIn("무료 배송 경계", screen)
-        self.assertNotIn("별도 쿠폰 규칙", screen)
+        self.assertIn("대기 생략 경계", screen)
+        self.assertNotIn("별도 보정 규칙", screen)
         self.assertIn("wiki/rules.md:1~2", screen)
         self.assertIn("--resume " + number, screen)
         body = self.document.read_text(encoding="utf8")
-        self.assertIn("가격을 100으로", body)
-        for excluded in ("배송비", "합계 검사", "무료 배송", "쿠폰", "order.py"):
+        self.assertIn("시간을 100으로", body)
+        for excluded in ("지연 시간", "합계 검사", "대기 생략", "보정", "rules.py"):
             self.assertNotIn(excluded, body)
         again = self.query(code=0)
         self.assertEqual(again["status"], "unchanged")
@@ -211,7 +211,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.send.assert_called_once()
 
     def test_requirements_only_finish_after_verifying_all_selected_writes(self):
-        self.candidate["items"].append({"basis": "documented", "statement": "기본 가격은 100원입니다.",
+        self.candidate["items"].append({"basis": "documented", "statement": "기본 시간은 100밀리초입니다.",
                                         "evidence": [{"source": 2, "line": 2, "quote": "100"}]})
         candidate = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
         self.assertEqual(candidate["completion"]["status"], "needs_review")
@@ -228,14 +228,14 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.send.assert_called_once()
 
     def test_reviewed_but_blocked_item_explains_the_conflict_without_requesting_another_answer(self):
-        self.candidate["items"].append({"basis": "conflict", "statement": "원화와 포인트 단위가 다릅니다.",
+        self.candidate["items"].append({"basis": "conflict", "statement": "분 단위와 포인트 단위가 다릅니다.",
                                         "evidence": [self.candidate["items"][0]["evidence"][0],
                                                      {"source": 2, "line": 2, "quote": "100"}]})
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
         number = str(first["record"]["id"])
         self.use_local_review()
         self.args = self.args[:3] + ["--resume", number]
-        self.query(terminal=Terminal("확인 1\n정정 2 가격은 원화로 표시합니다.\n저장\n"), code=0)
+        self.query(terminal=Terminal("확인 1\n정정 2 시간은 밀리초로 표시합니다.\n저장\n"), code=0)
         self.args = self.args[:3] + ["--draft", number]
         plan = self.query(code=0)
         self.assertEqual(plan["status"], "unchanged")
@@ -245,7 +245,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertIn("1번과 인용 위치가 겹치는 충돌 항목: 2", screen)
         self.assertIn("--review " + number + " --edit", screen)
         self.assertNotIn("--resume", screen)
-        self.assertNotIn("원화", self.document.read_text(encoding="utf8"))
+        self.assertNotIn("분 단위", self.document.read_text(encoding="utf8"))
         self.send.assert_called_once()
 
     def test_long_review_prioritizes_unresolved_conditions_and_keeps_all_links_in_json(self):
@@ -277,17 +277,17 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.send.assert_called_once()
 
     def test_resume_resolves_one_rule_with_a_new_effective_month_and_preserves_its_neighbor(self):
-        original = "반품 기간은 7일이다."
-        text = f"# Pay\r\n{original} 배송비는 구매자가 부담한다.\r\n# Return\r\nEXCLUDED_REFUND\r\n"
+        original = "보존 기간은 7일이다."
+        text = f"# Api\r\n{original} 지연 시간은 호출자가 지정한다.\r\n# Extra\r\nEXCLUDED_SECOND\r\n"
         self.document.write_bytes(text.encode("utf-8-sig"))
-        self.candidate["items"][0].update(basis="conflict", statement="반품 기간의 불일치")
+        self.candidate["items"][0].update(basis="conflict", statement="보존 기간의 불일치")
         self.candidate["items"][0]["evidence"].append({"source": 2, "line": 2, "quote": "7일"})
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
         number = str(first["record"]["id"])
         self.use_local_review()
         self.args = self.args[:3] + ["--resume", number]
-        changes = [{"action": "correct", "item": 1, "text": "반품 기간은 10일이다"},
-                   {"action": "schedule", "item": 1, "start": "2027-01", "text": "반품 기간은 14일이다"},
+        changes = [{"action": "correct", "item": 1, "text": "보존 기간은 10일이다"},
+                   {"action": "schedule", "item": 1, "start": "2027-01", "text": "보존 기간은 14일이다"},
                    {"action": "replace", "item": 1, "text": original}]
         request = json.dumps({"review_ref": first["review_ref"], "changes": changes})
         saved = self.query("--input", "-", body=request, code=0)
@@ -297,7 +297,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         plan = self.query(code=0)
         self.assertEqual(plan["additions"], [])
         self.assertEqual(plan["replacements"][0]["before"], original)
-        new = "2027-01 시행 전 기준 · 반품 기간은 10일이다 / 2027-01부터 반품 기간은 14일이다."
+        new = "2027-01 시행 전 기준 · 보존 기간은 10일이다 / 2027-01부터 보존 기간은 14일이다."
         screen = self.query("--apply", terminal=Terminal("\n"), code=4)
         self.assertIn(original, screen)
         self.assertIn(new, screen)
@@ -312,18 +312,18 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         first = self.reviewed_fixture()
         number = str(first["record"]["id"])
         self.args = self.args[:3] + ["--resume", number]
-        screen = self.query(terminal=Terminal("정정 3 배송비 2,500원\n시행 3 2027-02-29 배송비 500원\n"
-                                              "시행 3 2028-02-29 배송비 1,000원\n보기\n저장\n"), code=0)
+        screen = self.query(terminal=Terminal("정정 3 지연 시간 2,500밀리초\n시행 3 2027-02-29 지연 시간 500밀리초\n"
+                                              "시행 3 2028-02-29 지연 시간 1,000밀리초\n보기\n저장\n"), code=0)
         self.assertIn("YYYY-MM", screen)
-        self.assertIn("2028-02-29부터 배송비 1,000원", screen)
+        self.assertIn("2028-02-29부터 지연 시간 1,000밀리초", screen)
         saved = self.query(code=0)
         self.assertEqual(saved["feedback"]["revision"], 1)
         self.assertEqual(saved["feedback"]["answers"][0]["scheduled"]["start"], "2028-02-29")
         self.args = self.args[:3] + ["--draft", number]
         plan = self.query(code=0)
-        self.assertIn("2028-02-29부터 배송비 1,000원", plan["additions"][0]["markdown"])
+        self.assertIn("2028-02-29부터 지연 시간 1,000밀리초", plan["additions"][0]["markdown"])
         self.assertNotIn("2027-02", str(plan))
-        self.assertNotIn("배송비", self.document.read_text(encoding="utf8"))
+        self.assertNotIn("지연 시간", self.document.read_text(encoding="utf8"))
         self.send.assert_called_once()
 
     def test_apply_and_resume_one_more_answer_without_rewriting_other_sections(self):
@@ -337,26 +337,26 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(plan["completion"]["pending_requirements"], [1, 4])
         self.assertEqual(plan["completion"]["scope"], "requirements")
         self.assertEqual(plan["reused"], [2])
-        self.assertEqual((plan["path"], plan["section"]), ("rules.md", "Pay"))
+        self.assertEqual((plan["path"], plan["section"]), ("rules.md", "Api"))
         applied = self.query("--apply", "--input", "-", body=self.approval(plan), code=0)
         self.assertEqual(applied["status"], "applied")
         first = self.document.read_text(encoding="utf8")
-        self.assertEqual(first, "# Pay\n100\n\n- **기대 동작** 배송비는 2,500원입니다.\n\n# Return\nEXCLUDED_REFUND\n")
+        self.assertEqual(first, "# Api\n100\n\n- **기대 동작** 지연 시간은 2,500밀리초입니다.\n\n# Extra\nEXCLUDED_SECOND\n")
         self.assertEqual(self.query(code=0)["status"], "unchanged")
         self.assertEqual(self.query("--apply", "--input", "-", body=self.approval(plan))["reason"], "draft_changed")
         draft_args = self.args
         self.args = draft_args[:3] + ["--resume", self.number]
-        self.query(terminal=Terminal("정정 4 쿠폰을 먼저 적용합니다.\n저장\n"), code=0)
+        self.query(terminal=Terminal("정정 4 보정을 먼저 적용합니다.\n저장\n"), code=0)
         self.args = draft_args
         second = self.query(code=0)
         self.assertEqual([item["item"] for item in second["additions"]], [4])
         self.assertEqual(second["citation_basis"], "before_application")
-        self.assertIn("쿠폰", second["additions"][0]["markdown"])
+        self.assertIn("보정", second["additions"][0]["markdown"])
         self.query("--apply", terminal=Terminal("y\n"), code=0)
         after = self.document.read_text(encoding="utf8")
-        self.assertEqual(after.count("배송비"), 1)
-        self.assertEqual(after.count("쿠폰"), 1)
-        self.assertEqual(after.split("# Return")[1], first.split("# Return")[1])
+        self.assertEqual(after.count("지연 시간"), 1)
+        self.assertEqual(after.count("보정"), 1)
+        self.assertEqual(after.split("# Extra")[1], first.split("# Extra")[1])
         self.assertEqual((self.code.read_bytes(), self.mapping.read_bytes()), (code, index))
         self.assertEqual(self.query(code=0)["status"], "unchanged")
         self.send.assert_called_once()
@@ -374,7 +374,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
                                     code=2)["reason"], "invalid_document_approval")
         draft_args = self.args
         self.args = self.review_args
-        self.query(self.number, "--edit", terminal=Terminal("정정 3 배송비는 1,000원입니다.\n저장\n"), code=0)
+        self.query(self.number, "--edit", terminal=Terminal("정정 3 지연 시간은 1,000밀리초입니다.\n저장\n"), code=0)
         self.args = draft_args
         self.assertEqual(self.query("--apply", "--input", "-", body=self.approval(plan))["reason"], "draft_changed")
         self.assertEqual(self.document.read_bytes(), original)
@@ -412,7 +412,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertTrue(ready["retry_write"])
         self.assertEqual(ready["plan_ref"], plan["plan_ref"])
         code = self.code.read_bytes()
-        self.code.write_bytes(b"price = 200\n")
+        self.code.write_bytes(b"limit = 200\n")
         self.assertEqual(self.query("--apply", "--input", "-", body=self.approval(ready))["reason"],
                          "resume_source_changed")
         self.assertEqual(self.document.read_bytes(), original)
@@ -420,14 +420,14 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.code.write_bytes(code)
         self.assertEqual(self.query("--apply", "--input", "-", body=self.approval(ready), code=0)["status"], "applied")
         self.assertEqual([r[0] for r in self.edits()], [before[0][0]])
-        self.assertEqual(self.document.read_text(encoding="utf8").count("배송비"), 1)
+        self.assertEqual(self.document.read_text(encoding="utf8").count("지연 시간"), 1)
         self.send.assert_called_once()
 
     def test_after_writing_only_confirms_the_result_and_never_rewrites_the_document(self):
         plan = self.prepare()
         self.interrupt("_result", plan)
         current = self.document.read_bytes()
-        self.assertEqual(current.count("배송비".encode()), 1)
+        self.assertEqual(current.count("지연 시간".encode()), 1)
         pending = self.edits()
         self.assertIsNone(pending[0][1])
         draft = self.args
@@ -456,7 +456,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.interrupt("_result", plan)
         ready = self.query(code=0)
         pending = self.edits()
-        for changed in (b"# Pay\n\xf0", self.document.read_bytes() + b"team note\n"):
+        for changed in (b"# Api\n\xf0", self.document.read_bytes() + b"team note\n"):
             self.document.write_bytes(changed)
             failed = self.query("--apply", "--input", "-", body=self.approval(ready))
             self.assertEqual(failed["reason"], "edit_recovery_required")
@@ -471,7 +471,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.interrupt("_result", plan)
         pending = self.edits()
         index = self.mapping.read_bytes()
-        self.mapping.write_bytes(index.replace(b'Pay"', b'Billing"'))
+        self.mapping.write_bytes(index.replace(b'Api"', b'Billing"'))
         with patch("oneploom.installation.wiki_edits.InterruptedAmendment.inspect",
                    side_effect=AssertionError("target no longer selected")):
             self.assertEqual(self.query()["reason"], "draft_changed")
@@ -496,7 +496,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.prepare()
         draft = self.args
         self.args = draft[:3] + ["--resume"]
-        self.query(self.number, terminal=Terminal("확인 1\n정정 4 쿠폰 적용 이후\n저장\n"), code=0)
+        self.query(self.number, terminal=Terminal("확인 1\n정정 4 보정 적용 이후\n저장\n"), code=0)
         self.args = draft
         plan = self.query(code=0)
         self.assertEqual(plan["remaining"], [])
