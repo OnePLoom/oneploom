@@ -22,6 +22,7 @@ class Role(StrEnum):
     DECISION = "decision"
     RUNBOOK = "runbook"
     EVIDENCE = "evidence"
+    EXPLAINER = "explainer"
 
 
 @dataclass(frozen=True)

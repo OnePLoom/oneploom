@@ -47,20 +47,21 @@ def ensure_connection(root, stream, output):
 
 
 def run(root, args, stream, output, *, connected=False):
+    explainers = getattr(args, "explainers", False)
     if args.preview:
-        result = installation.preview(root)
+        result = installation.preview(root, explainers=explainers)
         return {"operation": "init", "stage": "plan",
                 "message": "하네스 자산의 준비 범위를 조회했습니다. 파일과 설정은 수정하지 않았습니다.", **result}, 0
     data = read_request(args, stream)
     if getattr(args, "cancel", False) or data.get("decision") == "cancelled":
-        current = installation.read_installation(root)
+        current = installation.read_installation(root, explainers=explainers)
         if current is None:
             if args.apply:
                 raise Problem("harness_plan_changed", "취소 입력에 해당하는 미완료 계획이 없습니다. init --preview로 확인해 주세요.", 3)
             return {"operation": "init", "status": "unchanged", "message": "취소할 미적용 계획이 없습니다."}, 0
         reference = current.reference()
         if args.apply:
-            installation.cancel(root, data["plan_ref"], evidence=data["evidence"])
+            installation.cancel(root, data["plan_ref"], evidence=data["evidence"], explainers=explainers)
         elif args.json or not stream.isatty():
             return {"operation": "init", "stage": "cancel", "status": "needs_input", "plan_ref": reference,
                     "message": "파일 적용 전 계획만 취소할 수 있습니다. plan_ref, decision=cancelled와 실제 확인 evidence를 init --apply --input으로 전달해 주세요."}, 0
@@ -69,13 +70,19 @@ def run(root, args, stream, output, *, connected=False):
             response, agreed = confirm(stream, output, "미적용 계획을 취소할까요?", default=False)
             if not agreed:
                 return {"operation": "init", "status": "unchanged", "message": "현재 계획을 유지했습니다."}, 4
-            installation.cancel(root, reference, evidence={"channel": "terminal", "response": response})
+            installation.cancel(root, reference, evidence={"channel": "terminal", "response": response},
+                            explainers=explainers)
         return {"operation": "init", "status": "cancelled", "message": "미적용 계획을 취소했습니다. init으로 현재 파일을 반영한 새 계획을 준비할 수 있습니다."}, 0
     if not connected and not args.apply and not args.prepare and not args.json:
         _, code = ensure_connection(root, stream, output)
         if code:
             return {"operation": "init", "stage": "connection", "status": "cancelled", "message": "최초 연결을 중단했습니다."}, code
-    plan = installation.read_installation(root)
+    plan = installation.read_installation(root, explainers=explainers)
+    if plan is None and explainers and not args.apply and installation.read_installation(root):
+        if (args.json or not stream.isatty()) and not args.prepare:
+            raise Problem("extension_plan_required", "init --explainers --preview로 범위를 확인하고 "
+                          "init --explainers --prepare로 설명 스킬 추가 계획을 준비하세요.", 3)
+        plan = installation.prepare(root, explainers=True)
     if plan is None:
         if args.apply:
             raise Problem("harness_plan_changed", "적용할 기존 계획이 없습니다. init --prepare로 먼저 후보를 확인해 주세요.", 3)
@@ -85,7 +92,7 @@ def run(root, args, stream, output, *, connected=False):
             print("\n기존 규칙 분석\n\n현재 Codex의 모델/프로필로 기존 규칙을 분석합니다. AI 사용량이 발생하며, 이번 분석의 셸은 읽기 전용입니다. "
                   "분석 뒤 변경 전후를 확인받고 적용합니다. 이후 일반 시작에서는 이 분석을 반복하지 않습니다.", file=output, flush=True)
         reviewed = analysis.analyze(root, codex_path=getattr(args, "codex", None), arguments=getattr(args, "forwarded", ()))
-        plan = installation.prepare(root, reviewed=reviewed)
+        plan = installation.prepare(root, reviewed=reviewed, explainers=explainers)
     scope = plan.scope()
     expected_settings = scope["change"]["context"].get("analysis_settings_key")
     if not plan.completed and expected_settings is not None and expected_settings != analysis.settings_key(getattr(args, "forwarded", ())):
@@ -110,7 +117,7 @@ def run(root, args, stream, output, *, connected=False):
     while True:
         try:
             with Progress(output, enabled=not args.json) as progress:
-                installation.apply(root, plan.reference(), evidence=evidence, recovery=recovery,
+                installation.apply(root, plan.reference(), evidence=evidence, recovery=recovery, explainers=explainers,
                                    progress=None if args.json else progress.update)
             break
         except Problem as error:
@@ -120,7 +127,7 @@ def run(root, args, stream, output, *, connected=False):
                 raise
             needs_recovery = error.reason != "harness_confirmation_required"
             if needs_recovery:
-                recovery = installation.recovery_reference(root)
+                recovery = installation.recovery_reference(root, explainers=explainers)
                 result["recovery_ref"] = recovery
             if args.json or not stream.isatty():
                 return result | {"status": "needs_input", "reason": error.reason,
@@ -151,8 +158,14 @@ def run(root, args, stream, output, *, connected=False):
             if not agreed:
                 return result | {"status": "cancelled", "message": "하네스 적용을 취소했습니다. 기록과 현재 파일을 보존했습니다."}, 4
             evidence = {"channel": "terminal", "response": response}
-    return result | {"status": "ready", "message": "하네스 파일을 준비하고 다시 읽어 확인했습니다. "
-                     "Codex에서 프로젝트 신뢰와 /hooks의 OnepLoom 항목을 확인해 주세요. 호스트 승인과 실제 AI 사용은 아직 확인하지 않았습니다."}, 0
+    message = ""
+    if not scope["request"].get("extension"):
+        message = ("하네스 파일을 준비하고 다시 읽어 확인했습니다. Codex에서 프로젝트 신뢰와 /hooks의 "
+                   "OnepLoom 항목을 확인해 주세요. 호스트 승인과 실제 AI 사용은 아직 확인하지 않았습니다.")
+    if scope["request"].get("explainers"):
+        message += (" 설명 스킬을 준비했습니다. Codex에서 $oneploom-explain 뒤에 주제와 독자를 알려 주세요. "
+                    "WIKI 문서는 요청할 때만 작성합니다.")
+    return result | {"status": "ready", "message": message.strip()}, 0
 
 
 def ensure_harness(root, stream, output, *, codex_path=None, arguments=()):

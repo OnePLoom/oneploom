@@ -96,6 +96,7 @@ def parse_args(argv):
     reconstruct.add_argument("--json", action="store_true", help="조회 결과를 JSON으로 반환")
     reconstruct.set_defaults(select=False)
     initialize = commands.add_parser("init", help="WIKI 연결과 프로젝트 하네스의 최초 준비", allow_abbrev=False)
+    initialize.add_argument("--explainers", action="store_true", help="설명·학습 문서 작성 스킬을 최초 준비하거나 기존 설치에 추가")
     initialize.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
     initialize.add_argument("--codex", action="append", metavar="PATH", help="최초 의미 분석에 사용할 공식 Codex 경로")
     initialize.add_argument("--input", metavar="FILE", help="확인한 plan_ref/evidence의 JSON 파일 또는 표준 입력(-)")
