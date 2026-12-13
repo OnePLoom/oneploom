@@ -184,7 +184,7 @@ def _resume(root, connection, args):
                    for task in tasks]
         return {"operation": "wiki.reconstruct", "stage": "resume", "status": "ready",
                 "records": records, "message": (
-                    "미검토·보류 또는 저장 확인이 남았습니다. 저장 중단은 --draft 번호로, "
+                    "미검토·보류, 세부 질문 또는 저장 확인이 남았습니다. 저장 중단은 --draft 번호로, "
                     "검토는 --resume 번호로 이어가세요." if records else
                     "현재 연결에 재개할 검토 항목이 없습니다. 범위를 저장하지 않은 기록은 원래 조건으로 "
                     "--review를 사용하세요. 상세 문서 완료 여부는 별도입니다.")}, 0
@@ -193,7 +193,7 @@ def _resume(root, connection, args):
             raise Problem("draft_not_found", "현재 연결에서 이 검토 기록을 찾지 못했습니다. 원래 범위와 "
                           "--review로 분석 번호를 확인하세요.", 3)
         raise Problem("resume_not_found", "현재 연결에서 이 번호로 재개할 검토가 없습니다. "
-                      "--resume으로 미검토·보류 목록을 확인하세요. 새 분석은 시작하지 않았습니다.", 3)
+                      "--resume으로 미검토·보류와 남은 세부 질문을 확인하세요. 새 분석은 시작하지 않았습니다.", 3)
     task, = tasks
     scope = task.scope
     selected = copy(args)
@@ -361,9 +361,11 @@ def print_result(result):
     if result["stage"] == "resume":
         for record in result["records"]:
             label = ", ".join(record["features"] or record["scope"])
-            print(f"  기록 {record['id']} · {label} · 답변 대기 {len(record['remaining'])}건")
+            print(f"  기록 {record['id']} · {label} · 답변 대기 {len(record['remaining'])}개 항목")
             if record["write_pending"]:
                 print(f"    먼저 저장 상태 확인 · oneploom reconstruct --draft {record['id']}")
+            elif record["remaining"]:
+                print(f"    질문 보기와 답변 · oneploom reconstruct --resume {record['id']}")
         return
     if result["stage"] == "analysis_rejected":
         return  # CLI가 이미 사유와 사용량, 재개 방법을 출력했다.

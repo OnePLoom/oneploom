@@ -51,6 +51,29 @@ class AmendmentTests(unittest.TestCase):
         self.result["feedback"]["draft"]["deferred"] = [1]
         self.assertEqual(propose(self.result, self.doc, self.ref, current, {}).held, (1,))
 
+    def test_existing_policy_is_not_copied_when_only_a_condition_is_new(self):
+        self.result["items"][0].update(basis="documented", statement="수령일부터 7일", evidence=[{"root": "wiki"}])
+        answer = self.result["feedback"]["answers"][0]
+        answer.update(decision="confirmed", text=None, conditions=["미개봉 상품만 가능"])
+        current = self.head + "수령일부터 7일\r\n".encode() + self.tail
+        proposal = propose(self.result, self.doc, self.ref, current, {})
+        self.assertEqual(proposal.content.count("수령일부터 7일".encode()), 1)
+        self.assertEqual(proposal.content.count("미개봉 상품만 가능".encode()), 1)
+        saved = {"1": proposal.changes[0]["fingerprint"]}
+        answer["conditions"] = ["하자가 있는 상품도 가능"]
+        changed = propose(self.result, self.doc, self.ref, proposal.content, saved)
+        self.assertEqual((changed.compared, changed.content), ((1,), proposal.content))
+
+    def test_conditions_are_literal_and_do_not_merge_into_the_scheduled_amount(self):
+        answer = self.result["feedback"]["answers"][0]
+        answer.update(conditions=["수령일 포함 [기준](doc)", "수령일 포함 [기준](doc)"],
+                      scheduled={"start": "2027-01", "text": "2,000원 이상 허용"})
+        result = propose(self.result, self.doc, self.ref, self.head + self.tail, {})
+        text = result.changes[0]["markdown"]
+        self.assertIn("2027-01 시행 전 기준 · 1,000원 이상 허용 / 2027-01부터 2,000원 이상 허용", text)
+        self.assertIn(r"\[기준\]", text)
+        self.assertEqual(text.count("수령일 포함"), 1)
+
     def test_replacement_is_limited_to_a_unique_plain_sentence_at_the_original_position(self):
         answer = self.result["feedback"]["answers"][0]
         sentence = "환불은 7일 이내다."

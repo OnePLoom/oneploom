@@ -218,7 +218,8 @@ class AnalysisStore:
                     or not isinstance(result["source_checks"], list)
                     or not isinstance(result["items"], list) or type(revision) is not int or revision < 0):
                 raise ValueError
-            feedback = Feedback.restore(digest, result["items"], revision, parse_json(body) if revision else None)
+            feedback = Feedback.restore(digest, result["items"], revision, parse_json(body) if revision else None,
+                                        checks=result["source_checks"])
             if (revision and feedback.reference != ref) or (not revision and (ref is not None or body is not None)):
                 raise ValueError
             result["feedback"] = feedback

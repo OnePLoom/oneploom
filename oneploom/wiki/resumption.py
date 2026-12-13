@@ -1,6 +1,6 @@
 """이번 연결에서 사용자 답변을 기다리는 후보와 원래 선택 조건을 찾는다."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import json
 from pathlib import PureWindowsPath
@@ -72,14 +72,22 @@ class ReviewScope:
 
 
 def open_items(feedback):
-    return [number for number, answer in enumerate(feedback.answers, 1)
-            if answer.decision in (Decision.PENDING, Decision.DEFERRED)]
+    return [number for number, answer in enumerate(feedback.answers, 1) if answer.incomplete]
 
 
 def check_answers(before, after):
     """답변에 같은 항목의 시행 조건을 붙여도 확정한 항목과 다른 요구는 바꾸지 않는다."""
-    if (len(after.answers) != len(before.answers)
-            or any(old != new and old.decision not in (Decision.PENDING, Decision.DEFERRED)
-                   for old, new in zip(before.answers, after.answers))):
-        raise Problem("resume_answer_mismatch", "현재 미검토·보류 항목만 답할 수 있습니다. "
-                      "기존 결정의 변경이나 별개 요구 추가는 원래 범위의 --review --edit를 사용하세요.", 3)
+    if len(after.answers) == len(before.answers):
+        for old, new in zip(before.answers, after.answers):
+            if old == new:
+                continue
+            if (len(old.conditions) != len(new.conditions)
+                    or any(a is not None and a != b for a, b in zip(old.conditions, new.conditions))):
+                break
+            if (old.decision not in (Decision.PENDING, Decision.DEFERRED)
+                    and replace(old, conditions=new.conditions) != new):
+                break
+        else:
+            return
+    raise Problem("resume_answer_mismatch", "미검토·보류 항목과 답이 남은 질문만 처리할 수 있습니다. "
+                  "기존 답을 바꾸거나 별개 요구를 추가하려면 원래 범위의 --review --edit를 사용하세요.", 3)

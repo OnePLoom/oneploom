@@ -119,24 +119,29 @@ def print_review(result):
     print(f"원래 분석 · 충돌 {summary['conflicts']}건 · 미확인 {summary['unknowns']}건 · "
           f"인용되지 않은 구간 {len(uncited)}/{summary['source_count']}개")
     feedback.print_draft(result["items"], result["feedback"])
-    print_source_checks(summary["source_checks"])
-    if summary["unresolved_items"]:
-        print("미해결 조건이 연결된 항목은 따로 검토합니다. 보류하면 해당 항목을 후속 복원에서 제외합니다.")
+    print_source_checks(check for check in summary["source_checks"] if check["role"] != SourceRole.UNRESOLVED)
+    feedback.print_questions(summary.get("questions", ()), summary["source_checks"])
+    draft = result["feedback"]["draft"]
+    waiting = set(draft["pending"] + draft["deferred"])
+    answered = {q["item"] for q in summary.get("questions", ()) if q["answer"] is not None}
+    if needs_decision := waiting.intersection(answered):
+        number = min(needs_decision)
+        print(f"세부 답변과 기본 요구는 별도입니다. {number}번은 기본 요구를 확인하거나 "
+              f"정정 {number} <현재 기준>으로 입력하세요.")
     if uncited:
-        if not result["feedback"]["draft"]["pending"]:
+        if not (draft["pending"] or draft["deferred"] or summary["unresolved_items"]):
             print("미답변은 없지만 원래 분석에서 아래 구간을 인용하지 않았습니다.")
         print_uncited(uncited)
     usage = result["usage"] or {}
     print(f"후보 생성 시 입력 {usage.get('input_tokens', '미확인')} · 출력 {usage.get('output_tokens', '미확인')} 토큰")
     print(f"의견을 바꾸거나 빠진 요구를 추가하려면 같은 범위로 --review {entry['id']} --edit를 사용하세요.")
-    draft = result["feedback"]["draft"]
-    if draft["from_candidate"] or draft["from_user"]:
+    if set(draft["from_candidate"] + draft["from_user"]).difference(summary["unresolved_items"]):
         print(f"요구사항 생성·보강안 확인  oneploom reconstruct --draft {entry['id']}")
     if result["can_resume"]:
         print(f"터미널에서 남은 질문에 답하는 명령  oneploom reconstruct --resume {entry['id']}")
         print("Codex에서는 $oneploom-reconstruct --resume 뒤에 질문 주제와 답을 적으세요. "
               f"이 기록만 지정하려면 --resume {entry['id']} 뒤에 적으세요.")
-    if uncited or summary["unresolved_items"]:
+    if uncited:
         print(f"누락이나 오판을 다시 분석하려면 같은 범위에 --requirements --recheck {entry['id']} 옵션을 쓰세요. "
               "새 후보 분석에는 토큰이 듭니다.")
     print("상세 복원과 WIKI 저장은 진행하지 않았습니다.")
@@ -147,6 +152,16 @@ def _review_status(summary, opinions):
     if unresolved or summary["uncited_sources"] or opinions["counts"][Decision.PENDING]:
         return "needs_review"
     return "deferred" if opinions["counts"][Decision.DEFERRED] else "reviewed"
+
+
+def _review_progress(summary, feedback, opinions, scope):
+    questions = feedback.questions(summary["source_checks"])
+    if questions:
+        remaining = {q["item"] for q in questions if q["answer"] is None}
+        summary = {**summary, "questions": questions, "unresolved_items": sorted(remaining)}
+    return {"review": summary, "feedback": opinions, "review_ref": feedback.reference,
+            "status": _review_status(summary, opinions),
+            "can_resume": scope is not None and bool(open_items(feedback))}
 
 
 def _rejected_candidate(error, usage):
@@ -163,11 +178,10 @@ def _result(saved, materials, choice, entry, *, reused):
     items, checks = review(candidate, materials.sources, stored=True)
     summary = materials.review_summary(candidate, checks)
     opinions = saved["feedback"].summary(items)
-    return {"operation": "wiki.reconstruct", "stage": "requirements", "status": _review_status(summary, opinions),
-            "analysis": choice, "review": summary,
+    return {"operation": "wiki.reconstruct", "stage": "requirements",
+            "analysis": choice, **_review_progress(summary, saved["feedback"], opinions, saved["scope"]),
             "analysis_ref": entry.input_ref, "record": entry.summary(), "items": items, "usage": saved["usage"],
-            "reused": reused, "can_resume": saved["scope"] is not None and bool(open_items(saved["feedback"])),
-            "review_ref": saved["feedback"].reference, "feedback": opinions,
+            "reused": reused,
             "message": ("동일 입력의 후보를 다시 열었습니다. 추가 분석은 없었습니다." if reused
                         else "요구사항 후보의 인용 위치를 확인했습니다. 내용은 검토가 필요합니다.")}, 0
 
@@ -256,7 +270,8 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         before = saved["feedback"]
         if args.edit:
             print_review(result)
-            after = feedback.edit(sys.stdin, before, result["items"], resuming=bool(pending))
+            after = feedback.edit(sys.stdin, before, result["items"], checks=result["review"]["source_checks"],
+                                  resuming=bool(pending))
         else:
             after = feedback.read_response(sys.stdin, before, result["items"], resuming=bool(pending))
         if pending:
@@ -269,8 +284,7 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         if current != after:
             raise review_changed()
         opinions = current.summary(result["items"])
-        result["can_resume"] = saved["scope"] is not None and bool(open_items(current))
-        result.update(feedback=opinions, review_ref=current.reference, status=_review_status(result["review"], opinions),
+        result.update(_review_progress(result["review"], current, opinions, saved["scope"]),
                       message=("검토 의견을 로컬에 저장했습니다. 원래 후보와 WIKI는 그대로입니다."
                                if after != before else "검토 의견에 변경이 없습니다."))
     return result, code

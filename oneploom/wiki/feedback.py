@@ -8,7 +8,7 @@ import json
 import re
 
 from ..errors import Problem
-from .requirements import Basis, valid_statement
+from .requirements import Basis, SourceRole, valid_statement
 from .screening import MAX_INPUT_BYTES
 
 
@@ -39,6 +39,22 @@ class Answer:
     text: str | None = None
     scheduled: ScheduledRule | None = None
     replaces: str | None = None
+    conditions: tuple[str | None, ...] = ()
+
+    @property
+    def incomplete(self):
+        return self.decision in (Decision.PENDING, Decision.DEFERRED) or None in self.conditions
+
+    def answer_question(self, change, answered):
+        number = change.get("question")
+        if (change.keys() != {"action", "item", "question", "text"} or type(number) is not int
+                or not 1 <= number <= len(self.conditions) or (change["item"], number) in answered):
+            raise Problem("invalid_question", "같은 기록에 표시된 질문 번호마다 한 번만 답하세요. "
+                          "예: 답변 1.1 조건과 단위를 포함한 문장", 2)
+        values = list(self.conditions)
+        values[number - 1] = change["text"].strip()
+        answered.add((change["item"], number))
+        return replace(self, conditions=tuple(values))
 
     def value(self):
         # 추가 정보가 없는 기존 의견은 같은 review_ref로 다시 열려야 한다.
@@ -47,6 +63,8 @@ class Answer:
             row["scheduled"] = asdict(self.scheduled)
         if self.replaces:
             row["replaces"] = self.replaces
+        if any(self.conditions):
+            row["conditions"] = list(self.conditions)
         return row
 
 
@@ -58,6 +76,30 @@ def review_changed():
 def invalid_feedback():
     return Problem("invalid_feedback", "항목마다 현재 답을 먼저 한 번 지정한 뒤 시행 조건과 교체할 원문을 "
                    "각각 한 번만 지정하세요. 개인 경로나 비밀값이 없는 한 줄로 입력하세요.", 2)
+
+
+def _question_links(checks, size):
+    """같은 분석의 원래 사유 순서로 번호를 정한다. 이미 답한 질문도 자리를 유지한다."""
+    counts = [0] * size
+    for position, check in enumerate(checks, 1):
+        if not isinstance(check, dict):
+            raise ValueError
+        if check["role"] != SourceRole.UNRESOLVED:
+            continue
+        for item in check["related"]:
+            if type(item) is not int or not 1 <= item <= size:
+                raise ValueError
+            counts[item - 1] += 1
+            yield item, counts[item - 1], position
+
+
+def _conditions(saved, count):
+    if saved is None:
+        return (None,) * count
+    if (not isinstance(saved, list) or len(saved) != count or not any(saved)
+            or any(text is not None and not valid_statement(text) for text in saved)):
+        raise ValueError
+    return tuple(saved)
 
 
 def _supplement(answer, item, change):
@@ -105,6 +147,11 @@ class Feedback:
     def values(self):
         return [answer.value() for answer in self.answers]
 
+    def questions(self, checks):
+        return [{"item": item, "question": number, "source_check": position,
+                 "answer": self.answers[item - 1].conditions[number - 1]}
+                for item, number, position in _question_links(checks, len(self.answers))]
+
     def summary(self, items):
         counts = {action: 0 for action in Decision}
         # 번호로 원문과 의견을 참조한다. 보류 뒤에도 남겨 둔 정정 문장은 채택하지 않는다.
@@ -132,15 +179,20 @@ class Feedback:
         return {"revision": self.revision, "counts": counts, "answers": answers, "draft": draft}
 
     @classmethod
-    def restore(cls, candidate_hash, items, revision, values):
+    def restore(cls, candidate_hash, items, revision, values, *, checks=()):
+        counts = {}
+        for item, number, _ in _question_links(checks, len(items)):
+            counts[item] = number
         if not revision:
-            return cls(candidate_hash, 0, (Answer(Decision.PENDING),) * len(items))
+            answers = tuple(Answer(Decision.PENDING, conditions=(None,) * counts.get(item, 0))
+                            for item in range(1, len(items) + 1))
+            return cls(candidate_hash, 0, answers)
         if not isinstance(values, list) or len(values) < len(items):
             raise ValueError
         answers = []
         for number, row in enumerate(values):
             if (not isinstance(row, dict) or not {"decision", "text"} <= row.keys()
-                    or row.keys() - {"decision", "text", "scheduled", "replaces"}):
+                    or row.keys() - {"decision", "text", "scheduled", "replaces", "conditions"}):
                 raise ValueError
             action = Decision(row["decision"])
             text = row["text"]
@@ -166,7 +218,8 @@ class Feedback:
                         or items[number]["basis"] not in (Basis.DOCUMENTED, Basis.CONFLICT)
                         or not isinstance(row["replaces"], str) or not re.fullmatch("[0-9a-f]{64}", row["replaces"])):
                     raise ValueError
-            answers.append(Answer(action, text, rule, row.get("replaces")))
+            conditions = _conditions(row.get("conditions"), counts.get(number + 1, 0))
+            answers.append(Answer(action, text, rule, row.get("replaces"), conditions))
         return cls(candidate_hash, revision, tuple(answers))
 
     def apply(self, items, changes, confirm_remaining):
@@ -175,11 +228,12 @@ class Feedback:
             raise invalid_feedback()
         answers = list(self.answers)
         seen = {}
+        answered = set()
         for change in changes:
             if not isinstance(change, dict):
                 raise invalid_feedback()
             action = change.get("action")
-            if action in ("add", "correct") and not valid_statement(change.get("text")):
+            if action in ("add", "correct", "answer") and not valid_statement(change.get("text")):
                 raise invalid_feedback()
             if action == "add" and change.keys() == {"action", "text"}:
                 answers.append(Answer(Decision.ADDED, change["text"].strip()))
@@ -187,31 +241,34 @@ class Feedback:
             index = change.get("item")
             if type(index) is not int or not 1 <= index <= len(self.answers):
                 raise invalid_feedback()
+            position = index - 1
+            if action == "answer":
+                answers[position] = answers[position].answer_question(change, answered)
+                continue
             supplement = action in ("schedule", "replace")
             actions = seen.setdefault(index, set())
             if (supplement and action in actions) or (not supplement and actions):
                 raise invalid_feedback()
             actions.add(action if supplement else "decision")
-            position = index - 1
             if supplement and index <= len(items):
                 answers[position] = _supplement(answers[position], items[position], change)
             elif action == "correct" and change.keys() == {"action", "item", "text"}:
                 kind = Decision.CORRECTED if index <= len(items) else Decision.ADDED
-                answers[position] = Answer(kind, change["text"].strip())
+                answers[position] = Answer(kind, change["text"].strip(), conditions=answers[position].conditions)
             elif action == "defer" and change.keys() == {"action", "item"}:
                 answers[position] = replace(answers[position], decision=Decision.DEFERRED)
             elif action == "confirm" and change.keys() == {"action", "item"} and index <= len(items):
                 if items[position]["basis"] not in (Basis.DOCUMENTED, Basis.OBSERVED):
                     raise Problem("expectation_required", "추정·미확인·충돌은 그대로 확정하지 않습니다. "
                                   "기대 동작을 정정하거나 해당 번호를 보류하세요.", 3)
-                answers[position] = Answer(Decision.CONFIRMED)
+                answers[position] = Answer(Decision.CONFIRMED, conditions=answers[position].conditions)
             else:
                 raise invalid_feedback()
         if confirm_remaining:
             for index, item in enumerate(items):
                 if (answers[index].decision == Decision.PENDING
                         and item["basis"] in (Basis.DOCUMENTED, Basis.OBSERVED)):
-                    answers[index] = Answer(Decision.CONFIRMED)
+                    answers[index] = Answer(Decision.CONFIRMED, conditions=answers[index].conditions)
         if not changes and not confirm_remaining:
             raise invalid_feedback()
         updated = Feedback(self.candidate_hash, self.revision + 1, tuple(answers))

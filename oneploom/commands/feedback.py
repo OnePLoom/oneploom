@@ -74,6 +74,25 @@ def print_draft(items, summary):
             _show_policy(answers[number], held=True)
 
 
+def print_questions(questions, checks):
+    pending = []
+    for question in questions:
+        check = checks[question["source_check"] - 1]
+        source = check["evidence"]
+        number = f"{question['item']}.{question['question']}"
+        if question["answer"] is None:
+            pending.append(number)
+            label = "답변 대기"
+        else:
+            label = "답변 완료"
+        print(f"  {number} [{label}] {check['reason']} ({source['root']}/{source['path']}:{source['line']})")
+        if question["answer"] is not None:
+            print(f"      답변 · {question['answer']}")
+    if pending:
+        print(f"남은 세부 질문 {len(pending)}건 · 답변 {pending[0]} <조건과 단위를 포함한 한 문장>")
+        print("지금 답할 질문만 작성하고 저장하세요. 답하지 않은 질문은 다음에 이어갈 수 있습니다.")
+
+
 def read_response(stream, before, items, *, resuming=False):
     if stream.isatty():
         raise Problem("feedback_input_required", "대화의 검토 응답은 UTF-8 표준 입력으로 보내세요. "
@@ -101,6 +120,12 @@ def _parse_line(line):
     arguments = arguments.strip()
     if command == "추가":
         return [{"action": "add", "text": arguments}]
+    if command == "답변":
+        address, _, text = arguments.partition(" ")
+        item, _, number = address.partition(".")
+        if all(part.isascii() and part.isdecimal() for part in (item, number)) and text.strip():
+            return [{"action": "answer", "item": int(item), "question": int(number), "text": text.strip()}]
+        raise Problem("invalid_question", "화면에 표시된 번호와 답을 함께 적으세요. 예: 답변 1.1 주말에도 접수 가능", 2)
     if command in ("정정", "시행", "원문"):
         number, _, text = arguments.partition(" ")
         if number.isascii() and number.isdigit():
@@ -117,7 +142,7 @@ def _parse_line(line):
     raise invalid_feedback()
 
 
-def edit(stream, before, items, *, resuming=False):
+def edit(stream, before, items, *, checks=(), resuming=False):
     if not stream.isatty():
         raise Problem("feedback_input_required", "직접 입력할 수 있는 터미널에서 실행하거나 "
                       "--review --json --input -를 사용하세요.", 3)
@@ -126,7 +151,7 @@ def edit(stream, before, items, *, resuming=False):
     print("  현재 답에 시행 조건이 있으면  시행 4 2027-01 20,000원부터 무료 배송")
     print("  기존 기준을 고치려면 정정 후  원문 4 교체할 문장 그대로  ·  문서 반영 전 변경안을 확인합니다.")
     if resuming:
-        print("  미검토·보류 항목의 번호만 입력하세요. 여러 답변을 작성한 뒤 한 번에 저장할 수 있습니다.")
+        print("  미검토·보류 항목과 답이 남은 세부 질문만 입력하세요. 여러 답을 한 번에 저장할 수 있습니다.")
     else:
         print("  추가 도서산간은 별도 요금  /  나머지 확인  ·  미검토인 기존 문서와 관찰만 확인합니다. 추정·미확인·충돌은 남겨 둡니다.")
     print("  저장  ·  의견을 한 번에 저장합니다.  취소 또는 n  ·  이번 입력을 버립니다.")
@@ -139,6 +164,7 @@ def edit(stream, before, items, *, resuming=False):
         line = raw.strip()
         if line == "보기":
             print_draft(items, draft.summary(items))
+            print_questions(draft.questions(checks), checks)
             continue
         if line == "저장":
             if draft.answers == before.answers:
@@ -157,4 +183,9 @@ def edit(stream, before, items, *, resuming=False):
             print(str(error) if isinstance(error, Problem) else str(invalid_feedback()))
             continue
         pending = sum(answer.decision == Decision.PENDING for answer in draft.answers)
-        print(f"저장 전 · 미검토 {pending}건. 정정한 내용과 원래 근거를 함께 보려면 보기 입력")
+        unanswered = [q for q in draft.questions(checks) if q["answer"] is None]
+        print(f"저장 전 · 미검토 {pending}건 · 남은 세부 질문 {len(unanswered)}건. 답과 근거를 보려면 보기 입력")
+        if unanswered:
+            next_question = unanswered[0]
+            reason = checks[next_question["source_check"] - 1]["reason"]
+            print(f"  {reason} · 답변 {next_question['item']}.{next_question['question']} <답> 또는 저장 후 재개")

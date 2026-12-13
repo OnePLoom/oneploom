@@ -63,7 +63,7 @@ def parse_args(argv):
     preview.add_argument("--review", metavar="N", nargs="?", type=int, action="append",
                          help="같은 범위와 원문의 요구사항 후보를 로컬에서 검토. 여러 건이면 표시된 기록 번호로 선택")
     preview.add_argument("--resume", metavar="N", nargs="?", type=int, action="append",
-                         help="미검토·보류와 중단된 문서 저장 목록 조회. 번호를 주면 저장한 범위로 검토 재개")
+                         help="미검토·보류, 남은 세부 질문과 저장 중단 조회. 기록 번호로 재개하고 답변 1.1처럼 질문별로 입력")
     preview.add_argument("--draft", metavar="N", type=int, action="append",
                          help="기록 N의 요구사항 생성·보강안과 필요한 위치표 연결 또는 중단된 저장 확인. 새 분석과 저장 없음")
     reconstruct.add_argument("--apply", action="store_true", help="--draft N에서 확인한 문서와 필요한 위치표 연결 반영 또는 중단된 저장 재개")
