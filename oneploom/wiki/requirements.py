@@ -77,10 +77,23 @@ related는 관련된 items 번호(1부터), reason은 관계나 남은 문제를
 """
 
 
-def _cited_sources(saved):
-    numbers = {ref["source"] for item in saved["items"] for ref in item["evidence"]}
-    numbers.update(check["evidence"]["source"] for check in saved["source_checks"])
-    return numbers
+def source_lines(part):
+    """인용 위치와 같은 CR, LF, CRLF 기준이다. 마지막 개행 뒤의 빈 줄은 세지 않는다."""
+    text = part["text"]
+    count = text.count("\n") + text.count("\r") - text.count("\r\n")
+    count += bool(text) and not text.endswith(("\r", "\n"))
+    return range(part["first"], part["first"] + count)
+
+
+def _cited_lines(saved):
+    cited = {}
+    for item in saved["items"]:
+        for ref in item["evidence"]:
+            cited.setdefault(ref["source"], set()).add(ref["line"])
+    for check in saved["source_checks"]:
+        ref = check["evidence"]
+        cited.setdefault(ref["source"], set()).add(ref["line"])
+    return cited
 
 
 @dataclass
@@ -138,23 +151,31 @@ class Materials:
     def source_ranges(self):
         """전송 동의와 결과 검토에 동일한 원문 구간을 표시한다."""
         for part in self.sources:
-            lines = re.split(r"\r\n?|\n", part["text"])
-            last = part["first"] + len(lines) - 1 - int(not lines[-1])
+            last = source_lines(part).stop - 1
             yield {"root": part["root"], "path": part["path"], "first": part["first"], "last": last}
 
-    def review_summary(self, saved, checks):
+    def review_summary(self, saved, checks, *, groups=None):
         """검사한 직접 근거와 보조 자료는 따로 표시하고, 미해결 조건은 인용 수와 무관하게 남긴다."""
         items = saved["items"]
-        cited = _cited_sources(saved)
+        cited = _cited_lines(saved)
+        # 한 원문이 여러 묶음에 나뉘어도 첫 인용으로 다른 구간을 덮지 않는다.
+        # 공통 자료를 반복 전송했다면 같은 범위를 한 번만 센다.
+        spans = {}
+        for group in groups or (self.sources,):
+            for part in group:
+                lines = source_lines(part)
+                spans[part["source"], lines] = part
+        missing = [part for (number, lines), part in spans.items()
+                   if not any(line in lines for line in cited.get(number, ()))]
         unresolved = {number for check in checks if check["role"] == SourceRole.UNRESOLVED
                       for number in check["related"]}
         return {
             "conflicts": sum(item["basis"] == Basis.CONFLICT for item in items),
             "unknowns": sum(item["basis"] == Basis.UNKNOWN for item in items),
-            "source_count": len(self.sources),
+            "source_count": len(spans),
             "source_checks": checks,
             "unresolved_items": sorted(unresolved),
-            "uncited_sources": [span for number, span in enumerate(self.source_ranges(), 1) if number not in cited],
+            "uncited_sources": list(Materials(missing).source_ranges()),
         }
 
     def require_code(self):
@@ -172,8 +193,12 @@ class Materials:
         if recheck is None:
             return (_TASK + configuration.GUIDANCE + body).encode()
         # 이전 답변과 로컬 검토 의견은 전송하지 않는다. 같은 원문에서 재확인할 위치만 제공한다.
-        cited = _cited_sources(recheck)
-        missing = [str(part["source"]) for part in self.sources if part["source"] not in cited]
+        cited = _cited_lines(recheck)
+        missing = []
+        for part in self.sources:
+            lines = source_lines(part)
+            if not any(line in lines for line in cited.get(part["source"], ())):
+                missing.append(str(part["source"]))
         focus = ("같은 범위를 독립적으로 다시 검토합니다. 호출부와 경계, 예외를 대조해 누락이나 오판을 확인하고 "
                  "범위 전체의 후보를 작성하세요. 이전에 인용하지 않은 구간도 실제 역할을 판별하세요.\n"
                  f"미인용 자료 번호: {', '.join(missing) or '없음'}\n")

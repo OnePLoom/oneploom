@@ -210,6 +210,23 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(again["review"]["source_checks"], first["review"]["source_checks"][1:3])
         self.send.assert_called_once()
 
+    def test_requirements_only_finish_after_verifying_all_selected_writes(self):
+        self.candidate["items"].append({"basis": "documented", "statement": "기본 가격은 100원입니다.",
+                                        "evidence": [{"source": 2, "line": 2, "quote": "100"}]})
+        candidate = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        self.assertEqual(candidate["completion"]["status"], "needs_review")
+        number = str(candidate["record"]["id"])
+        self.use_local_review()
+        self.query(number, "--edit", terminal=Terminal("확인 1\n확인 2\n저장\n"), code=0)
+        self.args = self.args[:3] + ["--draft", number]
+        plan = self.query(code=0)
+        self.assertEqual(plan["completion"]["status"], "draft")
+        updated = self.query("--apply", "--input", "-", body=self.approval(plan), code=0)
+        self.assertEqual(updated["completion"]["status"], "complete")
+        self.assertEqual(updated["completion"]["scope"], "requirements")
+        self.assertIn("요청 범위 완료", self.query(terminal=Terminal(""), code=0))
+        self.send.assert_called_once()
+
     def test_reviewed_but_blocked_item_explains_the_conflict_without_requesting_another_answer(self):
         self.candidate["items"].append({"basis": "conflict", "statement": "원화와 포인트 단위가 다릅니다.",
                                         "evidence": [self.candidate["items"][0]["evidence"][0],
@@ -317,6 +334,8 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.document.read_bytes(), original)
         self.assertEqual([item["item"] for item in plan["additions"]], [3])
         self.assertEqual(plan["held"], [1, 4])
+        self.assertEqual(plan["completion"]["pending_requirements"], [1, 4])
+        self.assertEqual(plan["completion"]["scope"], "requirements")
         self.assertEqual(plan["reused"], [2])
         self.assertEqual((plan["path"], plan["section"]), ("rules.md", "Pay"))
         applied = self.query("--apply", "--input", "-", body=self.approval(plan), code=0)

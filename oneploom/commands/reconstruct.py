@@ -15,6 +15,7 @@ from ..platforms.windows.files import directory_identity, protected_root
 from ..projects.loading import load_connection
 from ..wiki.analysis_store import AnalysisStore
 from ..wiki.changes import collect_changes
+from ..wiki.completion import assess
 from ..wiki.inspection import inspect_inputs
 from ..wiki.mapping import Role
 from ..wiki.requirements import Materials, SourceRole
@@ -405,11 +406,13 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
                 outside = sum(check["role"] == SourceRole.OUTSIDE_SCOPE for check in response["review"]["source_checks"])
                 if outside:
                     draft["outside_scope"] = {"count": outside, "review": f"oneploom reconstruct --review {pending.record.id}"}
+                draft["completion"] = assess(response, change=draft, history=result.get("changes"))
                 return draft, code
         else:
             response, code = requirements.run(connection, args, result, inputs, session)
         if response["stage"] == "requirements":
             response["targets"] = result["targets"]
+            response["completion"] = assess(response, history=result.get("changes"))
             if changes and not args.recheck:
                 response["changes"] = result["changes"]
         return response, code
@@ -438,10 +441,23 @@ def _print_targets(result):
         print(f"확인하지 못한 문서: {targets['unavailable']}개")
 
 
+def _print_completion(outcome):
+    label = {"incomplete": "미처리 있음", "needs_review": "확인 필요", "limited": "복원 근거 부족",
+             "draft": "변경안 확인", "candidate": "후보 준비", "complete": "요청 범위 완료"}
+    scope = "요구사항만" if outcome["scope"] == "requirements" else f"상세 문서 {outcome['analyzed_documents']}개 분석"
+    print(f"복원 범위 · {scope} · {label[outcome['status']]}")
+    if outcome["insufficient_targets"]:
+        print("현재 분석 자료로 복원할 수 없는 대상 번호:", *outcome["insufficient_targets"])
+    if outcome["status"] not in ("draft", "candidate"):
+        print(outcome["action"])
+
+
 def print_result(result):
     if result["stage"] in ("document_draft", "requirement_draft"):
         handler = document_drafts if result["stage"] == "document_draft" else drafts
         handler.display(result)
+        if "completion" in result:
+            _print_completion(result["completion"])
         if outside := result.get("outside_scope"):
             print(f"이번 복원 범위 밖의 연결 {outside['count']}건 · 확인하려면 {outside['review']}")
         return
@@ -485,6 +501,7 @@ def print_result(result):
     if result["stage"] == "requirements":
         _print_targets(result)
         requirements.print_review(result)
+        _print_completion(result["completion"])
         return
     if result["stage"] == "guide":
         for example in result["examples"]:

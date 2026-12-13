@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
-from oneploom.wiki import batches
+from oneploom.wiki import batches, requirements
 
 
 def source(n, text, *, shared=False):
@@ -28,6 +28,21 @@ class BatchTests(unittest.TestCase):
             batches.check({"source_checks": [], "items": [{
                 "basis": "observed", "statement": "금액은 100원입니다.",
                 "evidence": [{"source": 1, "line": 10, "quote": "100원"}]}]}, [parts[-1]])
+
+    def test_one_citation_cannot_cover_a_later_segment_of_the_same_file(self):
+        original = source(1, "price = 100\r\nrefund = 50\r")
+        first = source(1, "price = 100\r\n")
+        last = dict(source(1, "refund = 50\r"), first=11)
+        common = source(2, "public rule", shared=True)
+        saved = {"items": [{"basis": "observed", "evidence": [{"source": 1, "line": 10}]}],
+                 "source_checks": [{"evidence": {"source": 2, "line": 10}}]}
+        groups = [[first, common], [last, common]]
+        result = requirements.Materials([original, common]).review_summary(saved, [], groups=groups)
+        self.assertEqual(result["source_count"], 3)
+        self.assertEqual(result["uncited_sources"], [{"root": "code", "path": original["path"], "first": 11, "last": 11}])
+        self.assertIn("미인용 자료 번호: 1", batches.prompt(groups[1], prior=saved).decode())
+        self.assertEqual(batches._visible(saved, groups[0]), [1])
+        self.assertEqual(batches._visible(saved, groups[1]), [])
 
     def test_large_aggregate_is_not_one_request_or_silent_truncation(self):
         sources = [source(n, "amount = 100\n" * 245000) for n in range(1, 4)]
