@@ -211,8 +211,8 @@ class AnalysisStore:
         except (ValueError, TypeError, KeyError, RecursionError) as error:
             raise _invalid() from error
 
-    def resumable(self, workspace, number):
-        """한 조회 시점의 미결 기록만 추린다. 번호 조회에는 다른 후보를 읽지 않는다."""
+    def reviews(self, workspace, number, *, pending_only):
+        """한 조회 시점의 검토 범위를 찾는다. 번호 조회에는 다른 후보를 읽지 않는다."""
         query = (f"SELECT {_RECORD_FIELDS},{_RESULT_FIELDS} FROM requirement_analyses "
                  "WHERE candidate IS NOT NULL")
         if number is not None:
@@ -227,7 +227,7 @@ class AnalysisStore:
                 if scope is None or scope.workspace != workspace:
                     continue
                 remaining = open_items(saved["feedback"])
-                if remaining:
+                if remaining or not pending_only:
                     tasks.append(PendingReview(entry, scope, remaining, saved["feedback"].reference))
         return tasks
 

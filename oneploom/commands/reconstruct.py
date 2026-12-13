@@ -10,13 +10,14 @@ from ..codex.discovery import discover_codex
 from ..codex.models import read_model_catalog
 from ..codex.options import parse_options
 from ..errors import Problem
+from ..installation.wiki_edits import document_history
 from ..platforms.windows.files import directory_identity, protected_root
 from ..projects.loading import load_connection
 from ..wiki.analysis_store import AnalysisStore
 from ..wiki.inspection import inspect_inputs
 from ..wiki.mapping import Role
 from ..wiki.requirements import Materials
-from ..wiki.resumption import workspace_key
+from ..wiki.resumption import ReviewScope, workspace_key
 from ..wiki.screening import Finding, suspect_text
 from ..wiki.selection import checked_roles, document_choices, select_documents
 from ..wiki.sources import SourceStatus, collect_sources
@@ -173,7 +174,7 @@ def _resume(root, connection, args):
     wiki = connection.wiki_root
     with protected_root(root), protected_root(wiki):
         key = workspace_key(store, directory_identity(root), directory_identity(wiki))
-        tasks = store.resumable(key, args.review_id)
+        tasks = store.reviews(key, args.review_id, pending_only=True)
     if args.review_id is None:
         # 1건이어도 조회를 저장 동의나 사용자의 답변으로 취급하지 않는다.
         records = [{"id": task.record.id, "recheck_of": task.record.recheck_of,
@@ -259,10 +260,23 @@ def run(root, args):
     return _collect(root, connection, args, store=store, analysis=analysis, session=session)
 
 
+def _previous_documents(store, inventory, args, pending):
+    if pending:
+        return document_history(store, pending.record)
+    scope = ReviewScope.capture(store, inventory, args)
+    if scope:
+        for task in store.reviews(scope["workspace"], args.review_id, pending_only=False):
+            if task.scope.features == scope["features"] and task.scope.documents == scope["documents"]:
+                task.scope.check(inventory)
+                return document_history(store, task.record)
+    return {}
+
+
 def _collect(root, connection, args, *, store, analysis=None, session=None, pending=None):
     selecting = args.plan or args.requirements
     collecting = args.requirements or args.review is not None or pending is not None
     wiki = connection.wiki_root
+    originals = {}
     with protected_root(root), protected_root(wiki):
         inventory = collect_sources(root, wiki, cwd=root if pending else Path.cwd(),
                                     includes=args.scope or (), excludes=args.exclude or ())
@@ -277,8 +291,12 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
         if args.inspect or selecting or collecting:
             documents = (selected or choices.documents) if choices else None
             materials = Materials() if collecting else None
+            if pending or args.review is not None and args.review_id is not None:
+                store = store or AnalysisStore.open(root, connection)
+                originals = _previous_documents(store, inventory, args, pending)
             checks = inspect_inputs(root, wiki, inventory, documents=documents, history_limit=args.history,
-                                    prepare=selecting or collecting, collect=materials.add if materials else None)
+                                    prepare=selecting or collecting, collect=materials.add if materials else None,
+                                    originals=originals)
             if choices and document_choices(wiki, inventory, args.feature or ()) != choices:
                 raise Problem("source_changed", "점검 도중 문서 선택지가 바뀌었습니다. --choices로 다시 확인하세요.", 3)
             result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0, analysis)
@@ -290,7 +308,7 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
     if selecting or collecting or args.feature or args.document or args.max_documents:
         result["targets"] = _targets(args, choices, selected)
     if collecting and code == 0:
-        inputs = requirements.Inputs(inventory, checks, choices, materials)
+        inputs = requirements.Inputs(inventory, checks, choices, materials, len(originals))
         store = store or AnalysisStore.open(root, connection)
         if args.review is not None or pending:
             response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)

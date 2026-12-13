@@ -80,6 +80,23 @@ def _work_directory(journal, intent, progress):
         yield work
 
 
+def read_before_image(journal, intent, progress):
+    """승인한 저장 이전의 근거를 읽기만 한다. 없어진 폴더나 사본을 만들지 않는다."""
+    if "directory_identity" not in progress or "before" not in progress:
+        raise Problem("edit_backup_mismatch", "보존한 원본의 기록이 없습니다. 기존 자료와 복원 기록을 확인하세요.", 3)
+    with _work_directory(journal, intent, progress) as work:
+        before = observation(intent["before"])
+        backup = observation(progress["before"])
+        if (before.sha256, before.size) != (backup.sha256, backup.size):
+            raise Problem("edit_backup_changed", "승인 당시 원문과 보존 기록이 다릅니다. 원문을 확인하세요.", 3)
+        with protected_file(work / "before", read_shared=True) as stream:
+            if os.fstat(stream.fileno()).st_size == before.size:
+                actual, body = observe_stream(stream, work / "before", read_content=True)
+                if actual == backup:
+                    return body
+    raise Problem("edit_backup_changed", "복원 직전의 사본이 변경됐습니다. 원문과 보존 기록을 확인하세요.", 3)
+
+
 def _prepare_copy(journal, progress, work, name, content):
     """고정된 이름 하나를 재사용한다. 소유 불명의 기존 후보는 지우거나 늘리지 않는다."""
     path = work / name

@@ -33,7 +33,13 @@ def _changed():
     return Problem("source_changed", "점검 도중 자료가 바뀌었습니다. 현재 파일과 Git 상태를 확인한 뒤 같은 범위를 다시 점검하세요.", 3)
 
 
-def _check_file(root, entry, document, prepare, collect):
+def _screen(document, body):
+    finding = check_content(body)
+    sections = check_sections(document, body) if not finding and document else None
+    return sections.finding if sections else finding, sections
+
+
+def _check_file(root, entry, document, prepare, collect, history=None):
     if entry.reason == "git_conflict":
         return FileCheck(entry, None, Finding.CONFLICT)
     if entry.status != SourceStatus.AVAILABLE:
@@ -53,12 +59,17 @@ def _check_file(root, entry, document, prepare, collect):
         if isinstance(error, Problem) and error.reason in ("file_changed", "source_changed"):
             raise _changed() from error
         return FileCheck(entry, None, Finding.UNAVAILABLE)
-    finding = check_content(body)
-    sections = check_sections(document, body) if not finding and document else None
-    if sections:
-        finding = sections.finding
+    finding, sections = _screen(document, body)
     if finding or not prepare:
         return FileCheck(entry, None if finding else observation, finding, sections)
+    # 현재 파일의 관측은 그대로 유지한다. 이전 검토의 줄 번호와 인용 대조에만 원문을 쓴다.
+    if history is not None:
+        body = history.original(observation)
+        if body is None:
+            return FileCheck(entry, observation, None, sections)
+        finding, sections = _screen(document, body)
+        if finding:
+            return FileCheck(entry, None, finding, sections)
     # 공통 파일을 여러 기능이 가리켜도 같은 줄은 한 번만 준비한다. 원문은 결과에 보관하지 않는다.
     size = count = 0
     for part in selected_excerpts(body, document, sections):
@@ -69,10 +80,12 @@ def _check_file(root, entry, document, prepare, collect):
     return FileCheck(entry, observation, None, sections, size, count)
 
 
-def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None, prepare=False, collect=None):
+def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None, prepare=False, collect=None,
+                   originals=None):
     """None은 WIKI 전체, 빈 집합은 WIKI 본문 없음이다. 파일의 검사와 수정 허용은 별개다."""
     roots = {"code": root, "wiki": wiki}
     allowed = None if documents is None else {PureWindowsPath(doc.path): doc for doc in documents}
+    remaining = dict(originals or {})
     checks = []
     for entry in inventory.entries:
         if entry.status == SourceStatus.EXCLUDED and entry.reason != "git_conflict":
@@ -82,7 +95,11 @@ def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None,
             document = allowed.get(PureWindowsPath(entry.path))
             if document is None:
                 continue
-        checks.append(_check_file(roots[entry.root], entry, document, prepare, collect))
+        original = remaining.pop(PureWindowsPath(entry.path), None) if entry.root == "wiki" else None
+        checks.append(_check_file(roots[entry.root], entry, document, prepare, collect, original))
+    if remaining:
+        raise Problem("resume_source_changed", "복원으로 변경한 문서가 현재 확인 범위에 없습니다. "
+                      "원래 선택과 문서 위치를 확인하세요. 의견은 보존했습니다.", 3)
     history = None
     if history_limit is not None:
         paths = {item.entry.path for item in checks if item.entry.root == "code"

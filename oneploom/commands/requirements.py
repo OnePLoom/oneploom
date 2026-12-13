@@ -43,6 +43,7 @@ class Inputs:
     checks: Inspection
     choices: Choices | None
     materials: Materials
+    applied_documents: int = 0
 
     def source_reference(self, store, plan):
         # 로컬 열람은 현재 모델 목록과 무관하다. 원문과 제외, 문서별 선택은 그대로 대조한다.
@@ -97,6 +98,8 @@ def print_review(result):
     entry = result["record"]
     label = f" · 기록 {entry['recheck_of']}의 추가 검토" if entry["recheck_of"] else ""
     print(f"요구사항 기록 {entry['id']}{label}")
+    if result.get("applied_documents"):
+        print(f"저장한 문서 {result['applied_documents']}개를 대조했습니다. 인용은 저장 전 원문 기준입니다.")
     summary = result["review"]
     uncited = summary["uncited_sources"]
     print(f"원래 분석 · 충돌 {summary['conflicts']}건 · 미확인 {summary['unknowns']}건 · "
@@ -233,6 +236,9 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
     choice = {"model_id": entry.model_id, "name": entry.name, "effort": entry.effort,
               "source": "분석 당시 기록", "quality": "not_verified"}
     result, code = _result(saved, inputs.materials, choice, entry, reused=True)
+    if inputs.applied_documents:
+        result["applied_documents"] = inputs.applied_documents
+        result["citation_basis"] = "before_application"
     result["message"] = ("같은 원문의 기존 후보입니다. 모델은 분석 당시 기록입니다. "
                          "현재 모델 목록을 조회하거나 원문을 다시 보내지 않았습니다.")
     if args.edit or args.input:
