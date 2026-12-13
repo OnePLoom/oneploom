@@ -15,6 +15,7 @@ from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database
 from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
+from . import part_store
 from .feedback import Feedback, review_changed
 from .resumption import ReviewScope, open_items
 
@@ -156,7 +157,8 @@ class AnalysisStore:
                 raise _changed()
             columns = {row[1] for row in db.execute("PRAGMA table_info(requirement_analyses)")}
             expected = {"source_ref", "analysis_id", "attempts", "model_id", "model_name", "effort",
-                        "review_revision", "feedback", "review_ref", "recheck_of"}
+                        "review_revision", "feedback", "review_ref", "recheck_of", "workspace",
+                        "pending_scope", "scope_sha256", "review_open"}
             if not expected <= columns:
                 raise Problem("analysis_store_missing", "현재 상태 DB에서 복원 기록 구조를 확인하지 못했습니다. "
                               "기존 자료를 보존하고 설치본과 상태 DB를 확인하세요.", 3)
@@ -214,6 +216,22 @@ class AnalysisStore:
         settings = ChatSettings(choice["model_id"], choice["model"], choice["effort"], chat.settings.approved_policy)
         with self._write() as db:
             self._save_settings(db, chat, settings)
+
+    def progress(self, number):
+        with self._read() as db:
+            return part_store.progress(db, number)
+
+    def pause(self, number):
+        with self._write() as db:
+            part_store.pause(db, number)
+
+    def reserve_part(self, part, *, retry):
+        with self._write() as db:
+            return part.reserve(db, retry=retry)
+
+    def finish_part(self, part, value):
+        with self._write() as db:
+            return part.finish(db, value)
 
     def records(self, source_ref):
         with self._read() as db:
@@ -416,6 +434,7 @@ class AnalysisStore:
                                  step.input_ref, step.attempts))
             if cursor.rowcount != 1:
                 raise _changed()
+            part_store.settle(db, entry.id, step.unit)
         return DocumentAnalysis(step.unit, step.input_ref, step.attempts, data, step.digest(entry, text))
 
     @contextmanager
@@ -480,4 +499,5 @@ class AnalysisStore:
                                  entry.attempts, entry.recheck_of))
             if cursor.rowcount != 1:
                 raise _pending()
+            part_store.settle(db, entry.id, -1)
             return AnalysisRecord(*db.execute(_RECORD + "WHERE analysis_id=?", (entry.id,)).fetchone())

@@ -184,6 +184,9 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
                     "write_pending": task.write_pending, "analysis_pending": task.analysis_pending,
                     **({"first_pending": True} if not task.record.received else {})}
                    for task in tasks]
+        for row in records:
+            if row["analysis_pending"] and (progress := store.progress(row["id"])):
+                row["progress"] = progress.summary()
         return {"operation": "wiki.reconstruct", "stage": "resume", "status": "ready",
                 "records": records, "message": (
                     "검토, 상세 후보 분석 또는 저장 확인이 남았습니다. 저장 중단은 --draft 번호로, "
@@ -202,6 +205,10 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
                       "--resume으로 미검토·보류와 남은 세부 질문을 확인하세요. 새 분석은 시작하지 않았습니다.", 3)
     task, = tasks
     scope = task.scope
+    if args.pause:
+        store.pause(task.record.id)
+        return {"operation": "wiki.reconstruct", "stage": "resume", "status": "pause_requested",
+                "records": [], "message": "현재 묶음의 응답을 확인한 뒤 다음 묶음 전에 멈춥니다."}, 0
     selected = copy(args)
     selected.feature, selected.document = scope.features, scope.documents
     selected.scope = scope.includes
@@ -442,7 +449,11 @@ def print_result(result):
         for record in result["records"]:
             label = ", ".join(record["features"] or record["scope"])
             print(f"  기록 {record['id']} · {label} · 답변 대기 {len(record['remaining'])}개 항목")
-            if record.get("first_pending"):
+            if progress := record.get("progress"):
+                state = "응답 미확인" if progress["pending"] else "나머지 진행 가능"
+                print(f"    묶음 {progress['received']}/{progress['total']} · {state} · "
+                      f"oneploom reconstruct --resume {record['id']}")
+            elif record.get("first_pending"):
                 print(f"    최초 응답 미확인 · oneploom reconstruct --resume {record['id']}")
             elif record["analysis_pending"]:
                 print(f"    상세 분석이 남았습니다. 상태 확인 · oneploom reconstruct --review {record['id']}")

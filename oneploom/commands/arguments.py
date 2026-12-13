@@ -87,6 +87,7 @@ def parse_args(argv):
     history.add_argument("--no-history", action="store_true", help="상세 문서에도 현재 자료만 사용")
     reconstruct.add_argument("--feature", action="append", metavar="NAME", help="위치표에 등록한 기능 이름. 코드 경로는 --scope로 지정")
     reconstruct.add_argument("--document", action="append", metavar="PATH", help="후보 중 선택할 WIKI 상대 경로. 여러 번 지정 가능")
+    reconstruct.add_argument("--pause", action="store_true", help="--resume 번호와 함께 진행 중인 묶음이 끝나면 중지 요청")
     reconstruct.add_argument("--max-documents", metavar="N", type=int, action="append", help="전체 목표를 유지하고 이번 착수량만 제한")
     reconstruct.add_argument("--summary", action="store_true", help="미리보기나 본문 점검에서 경로와 파일 목록 없이 집계만 표시")
     reconstruct.add_argument("--scope", action="append", metavar="PATH", help="분석할 파일/폴더. 단계 생략 시 동의 후 핵심 문서 전체의 후보 분석")
@@ -159,6 +160,8 @@ def parse_args(argv):
             if args.apply and (not args.draft or args.json != bool(args.input)):
                 raise Problem("invalid_document_approval", "--draft 번호 --apply로 변경안을 확인하세요. "
                               "자동 입력은 --json --input -로 실제 승인을 전달하세요.", 2)
+            if args.pause and (not args.resume or args.resume[0] is None or args.input or args.edit or args.commit_notes):
+                raise Problem("invalid_pause", "--resume 기록번호와 --pause만 지정하세요.", 2)
             if args.resume:
                 number = args.resume[0]
                 if (len(args.resume) != 1 or number is not None and not 1 <= number <= 2**63 - 1
