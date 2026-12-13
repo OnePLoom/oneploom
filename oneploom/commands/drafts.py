@@ -163,7 +163,8 @@ def read_current(wiki, name, inputs):
 
 def _target(store, wiki, inputs, task, histories, registration):
     has_map = any(e.root == "wiki" and e.path.casefold() == MAP_PATH for e in inputs.inventory.entries)
-    choices = inputs.choices
+    # 첫 등록의 결과 기록만 끊겼다면 방금 쓴 위치표를 기존 문서의 근거로 재해석하지 않는다.
+    choices = None if registration else inputs.choices
     if has_map and not registration:
         choices = choices or document_choices(wiki, inputs.inventory, ())
     if choices and any(r.role == Role.REQUIREMENTS for doc in choices.documents for r in doc.references):

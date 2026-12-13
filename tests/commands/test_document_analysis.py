@@ -43,6 +43,36 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         ref = self.query(*flags)["analysis_ref"]
         return self.query(*flags, "--approve-analysis", ref, code=code)
 
+    def test_whole_wiki_uses_registered_roles_but_never_sends_a_nested_map(self):
+        self.args = [a for a in self.args if a not in ("--feature", "payment")]
+        self.write_json(self.mapping, {"maps": ["sections.json"]})
+        self.write_json(self.wiki / "sections.json", {"entries": [
+            dict(root="wiki", role="contract", scope="common", path="rules.md")]})
+        self.document.write_bytes(b"# Contract\n100\n")
+        (self.wiki / "notes.md").write_bytes(b"Existing note")
+        offer = self.query()
+        self.assertEqual({s["path"] for s in offer["sources"] if s["root"] == "wiki"}, {"rules.md", "notes.md"})
+
+        def respond(*args):
+            schema, prompt = args[-2:]
+            self.assertNotIn(b"sections.json", prompt)
+            self.assertNotIn(b'"entries"', prompt)
+            if schema != details.ROUTING:
+                return self.respond(*args)
+            data = json.loads(prompt[prompt.index(b'{"targets":'):])
+            owner = next(s["source"] for s in data["sources"] if s["path"] == "rules.md")
+            contract, = [g for g in data["targets"] if g["role"] == "contract"]
+            self.assertEqual(contract["existing"], [owner])
+            return {"routes": [dict(target=g["target"], owner=owner if g == contract else 0,
+                                    status="covered" if g == contract else "insufficient", standalone=False,
+                                    sources=[], related=[1] if g == contract else [], reason="기존 계약 확인")
+                               for g in data["targets"]]}, None
+
+        self.send.side_effect = respond
+        result = self.query("--approve-analysis", offer["analysis_ref"], code=0)
+        self.assertEqual(result["details"]["unlinked_requirements"], [])
+        self.assertEqual(self.send.call_count, 2)
+
     def test_first_interrupted_full_request_reopens_without_transmission(self):
         self.send.side_effect = KeyboardInterrupt
         self.approve("--no-history", "--max-documents", "1", code=4)

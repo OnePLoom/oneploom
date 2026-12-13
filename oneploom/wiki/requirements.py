@@ -102,8 +102,11 @@ class Materials:
     size: int = 0
     omitted: set = field(default_factory=set, repr=False)
 
+    maps: frozenset[PureWindowsPath] = frozenset()
+
     def add(self, entry, part):
-        if is_guidance(entry.path) or (entry.root == "wiki" and entry.path.casefold() == "map.json"):
+        if is_guidance(entry.path) or (entry.root == "wiki" and (
+                entry.path.casefold() == "map.json" or PureWindowsPath(entry.path) in self.maps)):
             self.omitted.add((entry.root, entry.path))
             return
         if not part.text.strip():
