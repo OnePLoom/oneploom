@@ -1,4 +1,6 @@
 import base64
+from contextlib import redirect_stdout
+import io
 import hashlib
 import json
 import os
@@ -7,8 +9,9 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
+from oneploom.cli import main
 from oneploom.errors import Problem
-from tests.harness.fixtures import prepare
+from tests.harness.fixtures import prepare, reviewed
 
 from oneploom.harness import bundle, installation
 from oneploom.installation import editing
@@ -39,6 +42,80 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(caught.exception.reason, "harness_confirmation_required")
         self.assertFalse((self.root / "oneploom").exists())
         self.assertFalse((self.root / "AGENTS.md").exists())
+
+    def test_explainer_is_opt_in_at_install_and_reuses_user_edits(self):
+        path = self.root / bundle.EXPLAINER
+        self.assertNotIn(bundle.EXPLAINER, bundle.assets())
+        plan = installation.prepare(self.root, reviewed=reviewed(self.root), explainers=True)
+        self.assertFalse(path.exists())
+        installation.apply(self.root, plan.reference(), evidence=self.evidence, explainers=True)
+        self.assertIn("oneploom docs --role explainer", path.read_text(encoding="utf-8"))
+        path.write_text("team edit", encoding="utf-8")
+        self.assertTrue(installation.prepare(self.root, explainers=True).completed)
+        self.assertEqual(path.read_text(encoding="utf-8"), "team edit")
+        self.assertEqual(installation.read_installation(self.root).reference(), plan.reference())
+
+    def test_explainer_addition_has_separate_approval_and_preserves_base(self):
+        base = self.install()
+        path = self.root / bundle.EXPLAINER
+        self.assertFalse(path.exists())
+        docs = self.root / ".agents/skills/oneploom-docs/SKILL.md"
+        docs.write_text("original user docs", encoding="utf-8")
+        untouched = [docs, self.root / "AGENTS.md", self.root / ".codex/hooks.json"]
+        before = [p.read_bytes() for p in untouched]
+        preview = installation.preview(self.root, explainers=True)
+        self.assertEqual(preview["changes"], [{"action": "create", "path": bundle.EXPLAINER}])
+        plan = installation.prepare(self.root, explainers=True)
+        self.assertNotEqual(base.reference(), plan.reference())
+        self.assertFalse(path.exists())
+        self.assertEqual(installation.read_installation(self.root).reference(), base.reference())
+        self.assert_rejected("harness_plan_changed", lambda: installation.apply(
+            self.root, base.reference(), evidence=self.evidence, explainers=True))
+        installation.apply(self.root, plan.reference(), evidence=self.evidence, explainers=True)
+        self.assertEqual(path.read_bytes(), bundle.assets(explainers=True)[bundle.EXPLAINER])
+        self.assertEqual([p.read_bytes() for p in untouched], before)
+        self.assertEqual(installation.prepare(self.root, explainers=True).reference(), plan.reference())
+
+    def test_optional_extension_cli_keeps_preview_and_approval_separate(self):
+        self.install()
+        def invoke(*extra, data=None, expected=0):
+            with redirect_stdout(io.StringIO()) as out, patch("sys.stdin", io.StringIO(json.dumps(data))):
+                code = main(["init", "--project", str(self.root), "--explainers", "--json", *extra])
+                self.assertEqual(code, expected, out.getvalue())
+                return json.loads(out.getvalue())
+
+        with patch("oneploom.harness.analysis.analyze", side_effect=AssertionError("unexpected analysis")):
+            self.assertEqual(invoke("--preview")["status"], "available")
+            self.assertEqual(invoke(expected=3)["reason"], "extension_plan_required")
+            self.assertIsNone(installation.read_installation(self.root, explainers=True))
+            plan = invoke("--prepare")
+            self.assertIsNone(plan["review"])
+            self.assertFalse((self.root / bundle.EXPLAINER).exists())
+            result = invoke("--apply", "--input", "-", data={"plan_ref": plan["plan_ref"], "evidence": self.evidence})
+            self.assertIn("$oneploom-explain", result["message"])
+            self.assertEqual(invoke()["status"], "ready")
+
+    def test_preserved_docs_skill_is_checked_before_adding_explainer(self):
+        self.install()
+        plan = installation.prepare(self.root, explainers=True)
+        docs = self.root / ".agents/skills/oneploom-docs/SKILL.md"
+        docs.write_bytes(b"later version")
+        self.assert_rejected("harness_inputs_changed", lambda: installation.apply(
+            self.root, plan.reference(), evidence=self.evidence, explainers=True))
+        self.assertEqual(docs.read_bytes(), b"later version")
+        self.assertFalse((self.root / bundle.EXPLAINER).exists())
+        installation.cancel(self.root, plan.reference(), evidence=self.evidence, explainers=True)
+        self.assertTrue(installation.read_installation(self.root).completed)
+        self.assertIsNone(installation.read_installation(self.root, explainers=True))
+
+    def test_explainer_conflict_preserves_user_skill_and_existing_install(self):
+        plan = self.install()
+        path = self.root / bundle.EXPLAINER
+        path.parent.mkdir()
+        path.write_bytes(b"user version")
+        self.assert_rejected("explainer_conflict", lambda: installation.prepare(self.root, explainers=True))
+        self.assertEqual(path.read_bytes(), b"user version")
+        self.assertEqual(installation.prepare(self.root).reference(), plan.reference())
 
     def test_install_reuses_records_and_keeps_later_user_changes(self):
         plan = self.install()

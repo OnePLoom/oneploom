@@ -26,6 +26,14 @@ class DetailsTests(unittest.TestCase):
         self.item = {"basis": "documented", "statement": "결제 단위는 원입니다.", "related": [1],
                      "evidence": [{"source": 3, "line": 4, "quote": "KRW"}]}
 
+    def test_explainer_is_only_a_target_for_an_explicit_document(self):
+        self.sources[2]["references"] = [{"role": "explainer", "scope": "pay"}]
+        core = details.targets(self.sources, ["pay"], False)
+        self.assertNotIn("explainer", {g["role"] for g in core})
+        chosen = details.targets(self.sources, ["pay"], True)
+        self.assertEqual(chosen, [{"target": 1, "role": "explainer", "scope": "pay", "existing": [3]}])
+        self.assertIn("독자의 질문", details.route_prompt(chosen, self.sources, self.saved).decode())
+
     def test_same_owner_uses_one_context_and_only_required_sources(self):
         self.assertEqual(len(self.goals), 2)
         coverage, jobs = details.plan(self.candidate, self.goals, self.sources, self.saved)

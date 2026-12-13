@@ -79,7 +79,7 @@ def targets(sources, features, selected):
     for source in sources:
         for ref in source["references"]:
             role, scope = ref["role"], ref["scope"]
-            if role == Role.REQUIREMENTS or role == Role.INDEX and not selected:
+            if role == Role.REQUIREMENTS or role in (Role.INDEX, Role.EXPLAINER) and not selected:
                 continue
             key = (scope, role, source["path"])
             owners.setdefault(key, []).append(source["source"])
@@ -108,7 +108,10 @@ def _prompt(instruction, **data):
 def route_prompt(goals, sources, saved, *, numbers=None):
     if numbers is None:
         numbers = range(1, len(saved["items"]) + 1)
-    return _prompt(_SELECT, targets=goals, requirements=_coordinates(saved, numbers), sources=sources)
+    selection = _SELECT
+    if any(goal["role"] == Role.EXPLAINER for goal in goals):
+        selection += "explainer는 명시적으로 선택한 기존 해설입니다. 독자의 질문과 사용 예시를 다루고 정책은 원본에 둡니다.\n"
+    return _prompt(selection, targets=goals, requirements=_coordinates(saved, numbers), sources=sources)
 
 
 def request_ref(parent, schema, prompt):
