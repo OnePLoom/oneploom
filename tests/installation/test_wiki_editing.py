@@ -123,9 +123,9 @@ class WikiFileEditingTests(test_editing.FileEditingTests):
                         {"project_id": "project-a", "project_root": str(self.root),
                          "wiki_root": str(wiki), "wiki_identity": directory_identity(wiki)},
                         {"operation": self.operation}, "새 기능 문서 생성", {}, {})
-        change = PlanChange("document", 0, "create", {"path": "features/cart.md", "role": "contract", "before": None,
+        change = PlanChange("document", 0, "create", {"path": "features/core.md", "role": "contract", "before": None,
                             "after_sha256": hashlib.sha256(self.content).hexdigest(), "after_size": len(self.content)})
-        unit = PlanUnit("cart", "required", "not_required", "not_required", {}, (change,))
+        unit = PlanUnit("core", "required", "not_required", "not_required", {}, (change,))
         with self.tx(write=True) as db:
             prepare_plan(db, task, revision=0, verification=VerificationPlan(identifier + "-checks", "파일 저장", {}, {}, ()), units=(unit,))
             review = read_review(db, [identifier], operation=self.operation)
@@ -134,12 +134,12 @@ class WikiFileEditingTests(test_editing.FileEditingTests):
                         decision="approved", evidence={"channel": "terminal", "response": "y"})
         journal = FileEditJournal.start(self.path.parent, self.root, review, decision_id=decision, change_id="document")
         result = editing.apply_file_edit(journal, self.content)
-        target = wiki / "features/cart.md"
+        target = wiki / "features/core.md"
         self.assertEqual(target.read_bytes(), self.content)
         self.assertEqual(editing.apply_file_edit(journal, self.content), result)
         with self.tx() as db:
             self.assertEqual(db.execute("SELECT root,path FROM attempt_files WHERE attempt_id=?",
-                                        (journal.attempt_id,)).fetchall(), [("wiki", "features\\cart.md")])
+                                        (journal.attempt_id,)).fetchall(), [("wiki", "features\\core.md")])
         target.write_bytes(b"later user edit")
         with self.assertRaises(Problem) as caught:
             editing.apply_file_edit(journal, self.content)

@@ -44,7 +44,7 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         return self.query(*flags, "--approve-analysis", ref, code=code)
 
     def test_whole_wiki_uses_registered_roles_but_never_sends_a_nested_map(self):
-        self.args = [a for a in self.args if a not in ("--feature", "payment")]
+        self.args = [a for a in self.args if a not in ("--feature", "primary")]
         self.write_json(self.mapping, {"maps": ["sections.json"]})
         self.write_json(self.wiki / "sections.json", {"entries": [
             dict(root="wiki", role="contract", scope="common", path="rules.md")]})
@@ -79,16 +79,16 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.args = self.args[:3] + ["--resume"]
         row, = self.query(code=0)["records"]
         self.assertTrue(row["first_pending"])
-        self.assertEqual(row["features"], ["payment"])
+        self.assertEqual(row["features"], ["primary"])
         result = self.query(str(row["id"]))
         self.assertEqual(result["required"], "check_previous_attempt")
         self.assertIn("상세 복원", result["message"])
         self.assertEqual(result["max_documents"], 1)
         self.assertIsNone(result["history"])
         self.assertNotIn("--requirements", result["message"])
-        self.assertEqual(result["excludes"], ["payment/skip.py"])
+        self.assertEqual(result["excludes"], ["primary/skip.py"])
         self.send.assert_called_once()
-        self.code.write_text("price = 250")
+        self.code.write_text("limit = 250")
         self.assertEqual(self.query(str(row["id"]))["reason"], "resume_source_changed")
         self.send.assert_called_once()
 
@@ -198,13 +198,13 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         def change(*args):
             data = self.respond(*args)
             if args[-2] == details.ROUTING:
-                self.code.write_bytes(b"price = 300\n")
+                self.code.write_bytes(b"limit = 300\n")
             return data
         self.send.side_effect = change
         result = self.approve(code=3)
         self.assertEqual(result["reason"], "source_changed")
         self.assertEqual(self.send.call_count, 2)
-        self.code.write_bytes(b"price = 100\n")
+        self.code.write_bytes(b"limit = 100\n")
         self.assertEqual(self.approve()["details"]["started"], [1, 2])
 
     def test_model_policy_change_never_sends_the_next_request(self):
@@ -223,7 +223,7 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.approve("--requirements")
         self.assertEqual(self.query()["required"], "analysis_consent")
         self.approve()
-        self.code.write_bytes(b"price = 100\n# next\n")
+        self.code.write_bytes(b"limit = 100\n# next\n")
         following = self.query(code=0)
         self.assertEqual(following["required"], "continue_analysis")
         again = self.query("--continue-analysis", following["analysis_ref"], code=0)
@@ -239,7 +239,7 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query("--approve-analysis", current["analysis_ref"])["reason"], "analysis_changed")
         self.send.assert_not_called()
         self.approve("--no-history")
-        self.code.write_bytes(b"price = 100\n# next\n")
+        self.code.write_bytes(b"limit = 100\n# next\n")
         self.assertEqual(self.query("--no-history", code=0)["required"], "continue_analysis")
         self.assertEqual(self.query()["required"], "analysis_consent")
 

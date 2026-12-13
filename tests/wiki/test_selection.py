@@ -19,20 +19,20 @@ class SelectionTests(ConnectionFixture, unittest.TestCase):
         (self.root / ".gitignore").write_text("/.oneploom/\n")
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
-        for name in ("src/payment", "tests/payment", "src/refund", "무관한 폴더"):
+        for name in ("src/primary", "tests/primary", "src/second", "무관한 폴더"):
             folder = self.root / name
             folder.mkdir(parents=True)
             (folder / "example.py").write_bytes(b"do not read")
         (self.root / "README.md").write_bytes(b"code readme")
-        for name in ("amount.md", "결제 계약.md", "refund.md", "unregistered.md"):
+        for name in ("period.md", "실행 계약.md", "second.md", "unregistered.md"):
             (self.wiki / name).write_bytes(b"do not read")
         self.entries = [
-            dict(root="wiki", path="amount.md", scope="common", role="contract"),
-            dict(root="wiki", path="amount.md", scope="payment", role="contract", section="승인"),
-            dict(root="wiki", path="amount.md", scope="refund", role="contract", section="반환"),
-            dict(root="wiki", path="결제 계약.md", scope="payment", role="requirements"),
-            dict(root="wiki", path="refund.md", scope="refund", role="decision"),
-            dict(root="code", path="README.md", scope="payment", role="development"),
+            dict(root="wiki", path="period.md", scope="common", role="contract"),
+            dict(root="wiki", path="period.md", scope="primary", role="contract", section="승인"),
+            dict(root="wiki", path="period.md", scope="second", role="contract", section="반환"),
+            dict(root="wiki", path="실행 계약.md", scope="primary", role="requirements"),
+            dict(root="wiki", path="second.md", scope="second", role="decision"),
+            dict(root="code", path="README.md", scope="primary", role="development"),
         ]
         self.write_json(self.mapping, {"entries": self.entries})
 
@@ -50,68 +50,68 @@ class SelectionTests(ConnectionFixture, unittest.TestCase):
         return result
 
     def test_selection_order_preserves_one_common_document_and_each_feature_section(self):
-        first = self.query("--choices", "--feature", "refund", "--feature", "payment")
-        second = self.query("--choices", "--feature", "payment", "--feature", "refund",
-                            "--feature", "payment")
+        first = self.query("--choices", "--feature", "second", "--feature", "primary")
+        second = self.query("--choices", "--feature", "primary", "--feature", "second",
+                            "--feature", "primary")
         self.assertEqual(first, second)
         self.assertEqual(len(first["documents"]), 3)
         common = first["documents"][0]
-        self.assertEqual(common["path"], "amount.md")
+        self.assertEqual(common["path"], "period.md")
         self.assertEqual([(item["scope"], item["section"]) for item in common["references"]],
-                         [("common", ""), ("payment", "승인"), ("refund", "반환")])
-        self.assertEqual(first["code_hints"], ["src/payment", "src/refund", "tests/payment"])
+                         [("common", ""), ("primary", "승인"), ("second", "반환")])
+        self.assertEqual(first["code_hints"], ["src/primary", "src/second", "tests/primary"])
         self.assertNotIn("README.md", str(first))
 
     def test_exact_feature_scoped_hints_do_not_select_files_or_other_features(self):
-        result = self.query("--choices", "--feature", "payment", "--exclude", "tests")
-        self.assertEqual(result["code_hints"], ["src/payment"])
-        self.assertEqual([doc["path"] for doc in result["documents"]], ["amount.md", "결제 계약.md"])
+        result = self.query("--choices", "--feature", "primary", "--exclude", "tests")
+        self.assertEqual(result["code_hints"], ["src/primary"])
+        self.assertEqual([doc["path"] for doc in result["documents"]], ["period.md", "실행 계약.md"])
         self.assertNotIn("반환", str(result))
-        subdir = self.query("--choices", "--feature", "payment", cwd=self.root / "tests")
-        self.assertEqual(subdir["code_hints"], ["tests/payment"])
-        file_only = self.query("--choices", "--feature", "payment", "--scope", "src/payment/example.py")
+        subdir = self.query("--choices", "--feature", "primary", cwd=self.root / "tests")
+        self.assertEqual(subdir["code_hints"], ["tests/primary"])
+        file_only = self.query("--choices", "--feature", "primary", "--scope", "src/primary/example.py")
         self.assertEqual(file_only["code_hints"], [])
-        self.assertEqual(self.query("--preview", "--feature", "payment", code=3)["reason"],
+        self.assertEqual(self.query("--preview", "--feature", "primary", code=3)["reason"],
                          "feature_scope_required")
 
     def test_unknown_name_never_expands_to_common_or_all(self):
-        result = self.query("--choices", "--feature", "pay", code=3)
-        self.assertEqual(result["features"], ["payment", "refund"])
+        result = self.query("--choices", "--feature", "api", code=3)
+        self.assertEqual(result["features"], ["primary", "second"])
         self.assertEqual(result["documents"], [])
         self.assertEqual(result["code_hints"], [])
-        reply = self.query("--preview", "--feature", "payment", "--feature", "pay",
+        reply = self.query("--preview", "--feature", "primary", "--feature", "api",
                            "--scope", "src", "--summary", code=3)
         self.assertEqual(reply["reason"], "unknown_feature")
         self.assertNotIn("counts", reply)
 
     def test_multiple_selected_documents_and_limit_are_independent_of_source_inventory(self):
-        options = ("--preview", "--scope", "src/payment", "--feature", "payment",
-                   "--document", "결제 계약.md", "--document", "amount.md",
-                   "--document", "AMOUNT.md", "--max-documents", "1")
+        options = ("--preview", "--scope", "src/primary", "--feature", "primary",
+                   "--document", "실행 계약.md", "--document", "period.md",
+                   "--document", "PERIOD.md", "--max-documents", "1")
         result = self.query(*options)
-        self.assertEqual(result["inventory"]["includes"], ["src/payment"])
+        self.assertEqual(result["inventory"]["includes"], ["src/primary"])
         self.assertEqual(len(result["targets"]["documents"]), 2)
         summary = self.query(*options, "--summary")
         self.assertEqual(summary["files"], result["files"])
         self.assertEqual(summary["counts"]["code"]["available"], 1)
         self.assertEqual(summary["targets"], {"goal": "selected", "max_documents": 1,
                          "selected_count": 2, "feature_count": 1, "unavailable": 0})
-        for private in ("amount.md", "결제 계약.md", "payment", "example.py"):
+        for private in ("period.md", "실행 계약.md", "primary", "example.py"):
             self.assertNotIn(private, str(summary))
         goal = self.query("--preview", "--scope", "src", "--max-documents", "1")["targets"]
         self.assertEqual((goal["goal"], goal["max_documents"]), ("all_core", 1))
 
     def test_foreign_excluded_unregistered_or_missing_targets_are_not_user_approved(self):
-        scope = ("--preview", "--summary", "--scope", "src", "--feature", "payment", "--document")
-        for value in ("refund.md", "unregistered.md", "README.md", "1", "map.json"):
+        scope = ("--preview", "--summary", "--scope", "src", "--feature", "primary", "--document")
+        for value in ("second.md", "unregistered.md", "README.md", "1", "map.json"):
             with self.subTest(value=value):
                 self.assertEqual(self.query(*scope, value, code=3)["reason"], "unknown_document")
-        for value in ("../README.md", "docs/../amount.md", str(self.wiki / "amount.md")):
+        for value in ("../README.md", "docs/../period.md", str(self.wiki / "period.md")):
             with self.subTest(value=value):
                 self.assertEqual(self.query(*scope, value, code=2)["reason"], "invalid_document_path")
-        (self.wiki / "amount.md").rename(self.wiki / "different.md")
-        self.assertEqual(self.query("--choices", "--feature", "payment")["unavailable"], 1)
-        self.assertEqual(self.query(*scope, "amount.md", code=3)["reason"], "unknown_document")
+        (self.wiki / "period.md").rename(self.wiki / "different.md")
+        self.assertEqual(self.query("--choices", "--feature", "primary")["unavailable"], 1)
+        self.assertEqual(self.query(*scope, "period.md", code=3)["reason"], "unknown_document")
 
     def test_missing_map_preserves_unmapped_preview(self):
         self.mapping.rename(self.wiki / "old.json")
@@ -129,19 +129,19 @@ class SelectionTests(ConnectionFixture, unittest.TestCase):
     def test_split_map_keeps_documents_but_not_the_registry_itself(self):
         self.write_json(self.mapping, {"maps": ["child.json"]})
         self.write_json(self.wiki / "child.json", {"entries": self.entries + [
-            dict(root="wiki", path="child.json", scope="payment", role="index")]})
-        result = self.query("--choices", "--feature", "payment")
-        self.assertEqual([doc["path"] for doc in result["documents"]], ["amount.md", "결제 계약.md"])
+            dict(root="wiki", path="child.json", scope="primary", role="index")]})
+        result = self.query("--choices", "--feature", "primary")
+        self.assertEqual([doc["path"] for doc in result["documents"]], ["period.md", "실행 계약.md"])
         self.assertEqual(result["unavailable"], 1)
 
     def test_terminal_guidance_and_selection_use_the_same_cli(self):
         with contextlib.chdir(self.root), contextlib.redirect_stdout(io.StringIO()) as stream:
             self.assertEqual(cli.main(["reconstruct"]), 0)
-            self.assertEqual(cli.main(["reconstruct", "--choices", "--feature", "payment"]), 0)
-            self.assertEqual(cli.main(["reconstruct", "--preview", "--scope", "src/payment",
-                                       "--feature", "payment", "--document", "amount.md",
+            self.assertEqual(cli.main(["reconstruct", "--choices", "--feature", "primary"]), 0)
+            self.assertEqual(cli.main(["reconstruct", "--preview", "--scope", "src/primary",
+                                       "--feature", "primary", "--document", "period.md",
                                        "--max-documents", "1"]), 0)
-        for text in ("--choices", "토큰", "선택 문서 1개", "1. amount.md", "승인", "착수 한도"):
+        for text in ("--choices", "토큰", "선택 문서 1개", "1. period.md", "승인", "착수 한도"):
             self.assertIn(text, stream.getvalue())
 
     def test_internal_wiki_exclusion_applies_to_both_documents_and_maps(self):
@@ -149,9 +149,9 @@ class SelectionTests(ConnectionFixture, unittest.TestCase):
         self.wiki.rename(wiki)
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=?", (str(wiki),))
-        filtered = self.query("--choices", "--exclude", "docs/amount.md")
+        filtered = self.query("--choices", "--exclude", "docs/period.md")
         self.assertEqual(filtered["unavailable"], 1)
-        self.assertNotIn("amount.md", str(filtered))
+        self.assertNotIn("period.md", str(filtered))
         with patch("oneploom.wiki.mapping.read_observed_file") as read:
             self.assertEqual(self.query("--choices", "--exclude", "docs", code=3)["reason"], "map_unavailable")
         read.assert_not_called()
@@ -168,58 +168,58 @@ class SelectionTests(ConnectionFixture, unittest.TestCase):
         self.assertNotIn(self.base.name, stream.getvalue())
 
     def test_mixed_roles_do_not_substitute_one_features_contract_for_another(self):
-        args = ("--inspect", "--scope", "src", "--feature", "payment", "--feature", "refund")
-        rows = [self.entries[3], dict(root="wiki", path="amount.md", scope="payment", role="contract"),
-                dict(root="wiki", path="refund.md", scope="refund", role="requirements")]
+        args = ("--inspect", "--scope", "src", "--feature", "primary", "--feature", "second")
+        rows = [self.entries[3], dict(root="wiki", path="period.md", scope="primary", role="contract"),
+                dict(root="wiki", path="second.md", scope="second", role="requirements")]
         self.write_json(self.mapping, {"entries": rows})
         inspected = self.query(*args)
         self.assertEqual(inspected["wiki_references"]["by_scope"], [
-            {"scope": "payment", "roles": ["contract", "requirements"]},
-            {"scope": "refund", "roles": ["requirements"]},
+            {"scope": "primary", "roles": ["contract", "requirements"]},
+            {"scope": "second", "roles": ["requirements"]},
         ])
         self.assertEqual(inspected["wiki_references"]["unresolved_contracts"], 1)
         self.assertEqual(inspected["wiki_references"]["unresolved_requirements"], 0)
-        rows.append(dict(root="wiki", path="amount.md", scope="common", role="contract"))
+        rows.append(dict(root="wiki", path="period.md", scope="common", role="contract"))
         self.write_json(self.mapping, {"entries": rows})
         summary = self.query(*args, "--summary")
         self.assertEqual(summary["wiki_references"]["unresolved_contracts"], 1)
         self.assertNotIn("by_scope", summary["wiki_references"])
-        self.assertNotIn("refund", str(summary))
-        rows.append(dict(root="wiki", path="amount.md", scope="refund", role="contract"))
+        self.assertNotIn("second", str(summary))
+        rows.append(dict(root="wiki", path="period.md", scope="second", role="contract"))
         self.write_json(self.mapping, {"entries": rows})
         ready = self.query(*args)
         self.assertEqual(ready["wiki_references"]["unresolved_contracts"], 0)
         self.assertEqual(ready["checked"]["wiki"], 3)
-        partial = self.query(*args, "--document", "refund.md")
+        partial = self.query(*args, "--document", "second.md")
         self.assertEqual(partial["checked"]["wiki"], 1)
         self.assertEqual(partial["wiki_references"]["unresolved_contracts"], 2)
         self.assertEqual(partial["wiki_references"]["unresolved_requirements"], 1)
-        self.assertEqual(partial["wiki_references"]["by_scope"][0], {"scope": "payment", "roles": []})
-        self.assertNotIn("amount.md", str(partial))
+        self.assertEqual(partial["wiki_references"]["by_scope"][0], {"scope": "primary", "roles": []})
+        self.assertNotIn("period.md", str(partial))
 
     def test_document_selection_uses_its_own_scopes_and_masks_suspect_names(self):
         name = "token=SYNTHETIC_VALUE"
         self.write_json(self.mapping, {"entries": [
-            dict(root="wiki", path="amount.md", scope=name, role="requirements"),
+            dict(root="wiki", path="period.md", scope=name, role="requirements"),
             dict(root="code", path="README.md", scope=name, role="contract"),
         ]})
         self.assertNotIn(name, str(self.query("--choices")))
         self.assertNotIn(name, str(self.query("--choices", "--feature", name + "X", code=3)))
-        result = self.query("--inspect", "--scope", ".", "--document", "amount.md")
+        result = self.query("--inspect", "--scope", ".", "--document", "period.md")
         self.assertNotIn(name, str(result))
         self.assertEqual(result["wiki_references"]["unresolved_contracts"], 1)
         self.assertEqual(result["wiki_references"]["by_scope"], [{"scope": "(생략)", "roles": ["requirements"]}])
 
     def test_failed_section_and_excluded_content_cannot_count_as_checked(self):
         self.write_json(self.mapping, {"entries": [self.entries[0], self.entries[2], self.entries[3]]})
-        args = ("--inspect", "--scope", "src", "--feature", "payment")
+        args = ("--inspect", "--scope", "src", "--feature", "primary")
         bad = self.query(*args, code=3)
         self.assertEqual(bad["findings"], {"section_missing": 1})
         self.assertEqual(bad["checked"]["wiki"], 1)
-        self.assertEqual(bad["wiki_references"]["by_scope"], [{"scope": "payment", "roles": ["requirements"]}])
-        (self.wiki / "amount.md").write_bytes("# 공통\n원\n# 반환\nREFUND_BODY".encode())
+        self.assertEqual(bad["wiki_references"]["by_scope"], [{"scope": "primary", "roles": ["requirements"]}])
+        (self.wiki / "period.md").write_bytes("# 공통\n초\n# 반환\nSECOND_BODY".encode())
         ok = self.query(*args)
-        item = next(i for i in ok["files"] if i["path"] == "amount.md")
+        item = next(i for i in ok["files"] if i["path"] == "period.md")
         self.assertEqual(item["sections"]["ranges"], [[1, 2]])
-        self.assertNotIn("REFUND_BODY", str(ok))
+        self.assertNotIn("SECOND_BODY", str(ok))
         self.assertEqual(ok["wiki_references"]["by_scope"][0], {"scope": "common", "roles": ["contract"]})

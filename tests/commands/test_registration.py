@@ -19,7 +19,7 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         self.mapping.unlink()
         self.document.unlink()
         self.document = self.wiki / "REQUIREMENTS.md"
-        self.args = [v for v in self.args if v not in ("--feature", "payment")]
+        self.args = [v for v in self.args if v not in ("--feature", "primary")]
 
     def prepare(self, *, answer=True):
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
@@ -45,7 +45,7 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertIn("# 요구사항", screen)
         self.assertEqual(list(self.wiki.iterdir()), [])
         self.assertEqual(self.apply(plan)["status"], "applied")
-        self.assertIn("가격을 100", self.document.read_text(encoding="utf8"))
+        self.assertIn("시간을 100", self.document.read_text(encoding="utf8"))
         found = locate_documents(self.root, self.wiki, roles=["requirements"])
         self.assertEqual(found["issues"], [])
         self.assertEqual(found["entries"][0]["path"], str(self.document))

@@ -35,7 +35,7 @@ class InputTests(unittest.TestCase):
                        'clientSecret: demo', 'secret_key=demo', 'secretAccessKey: demo'):
             with self.subTest(source=source):
                 self.assertEqual(check_content(source.encode()), Finding.SENSITIVE)
-        for source in ('password = $' + '{INPUT}', 'token = os.getenv("ACCESS_TOKEN")', '가격 = 100'):
+        for source in ('password = $' + '{INPUT}', 'token = os.getenv("ACCESS_TOKEN")', '시간 = 100'):
             self.assertIsNone(check_content(source.encode()))
         self.assertEqual(check_content(b"\xff"), Finding.ENCODING)
         self.assertEqual(check_content(b"\0"), Finding.BINARY)
@@ -45,16 +45,16 @@ class InputTests(unittest.TestCase):
 class InspectionTests(ConnectionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.source = self.root / "결제 예시"
+        self.source = self.root / "실행 예시"
         self.source.mkdir()
-        self.price = self.source / "price[1].py"
-        self.price.write_bytes(b"price = 100\n")
+        self.limit = self.source / "limit[1].py"
+        self.limit.write_bytes(b"limit = 100\n")
         (self.root / ".gitignore").write_bytes(b"/.oneploom/\n")
         self.write_json(self.mapping, {"entries": [
-            dict(root="wiki", role="contract", scope="payment", path="금액 계약.md"),
-            dict(root="wiki", role="decision", scope="refund", path="refund.md")]})
-        (self.wiki / "금액 계약.md").write_bytes(b"amount in won\n")
-        (self.wiki / "refund.md").write_bytes(b"other feature\n")
+            dict(root="wiki", role="contract", scope="primary", path="시간 계약.md"),
+            dict(root="wiki", role="decision", scope="second", path="second.md")]})
+        (self.wiki / "시간 계약.md").write_bytes(b"period in ms\n")
+        (self.wiki / "second.md").write_bytes(b"other feature\n")
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
 
@@ -79,13 +79,13 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(actual, code, out.getvalue())
         return out.getvalue() if text else json.loads(out.getvalue())
 
-    def test_payment_ranges_leave_out_refund_without_printing_its_title_or_content(self):
+    def test_primary_ranges_leave_out_second_without_printing_its_title_or_content(self):
         self.write_json(self.mapping, {"entries": [
-            dict(root="wiki", role="contract", scope=scope, path="금액 계약.md", section=section)
-            for scope, section in (("payment", "승인"), ("common", "단위"), ("refund", "취소"))]})
-        path = self.wiki / "금액 계약.md"
-        path.write_bytes("# 단위\n원\n# 승인\n## 취소\nPRIVATE_VALUE\n## 영수증".encode())
-        args = ("--feature", "payment", "--document", path.name)
+            dict(root="wiki", role="contract", scope=scope, path="시간 계약.md", section=section)
+            for scope, section in (("primary", "승인"), ("common", "단위"), ("second", "취소"))]})
+        path = self.wiki / "시간 계약.md"
+        path.write_bytes("# 단위\n초\n# 승인\n## 취소\nPRIVATE_VALUE\n## 결과".encode())
+        args = ("--feature", "primary", "--document", path.name)
         before = self.files()
         result = self.run_cli(*args)
         checked = next(item for item in result["files"] if item["root"] == "wiki")
@@ -104,48 +104,48 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
 
     def test_secret_outside_the_selected_section_still_blocks_the_file(self):
         self.write_json(self.mapping, {"entries": [
-            dict(root="wiki", role="contract", scope="payment", path="금액 계약.md", section="승인")]})
-        (self.wiki / "금액 계약.md").write_bytes("# 승인\n# 기타\ntoken = PRIVATE_VALUE".encode())
+            dict(root="wiki", role="contract", scope="primary", path="시간 계약.md", section="승인")]})
+        (self.wiki / "시간 계약.md").write_bytes("# 승인\n# 기타\ntoken = PRIVATE_VALUE".encode())
         with patch.object(inspection, "check_sections", side_effect=AssertionError):
-            result = self.run_cli("--feature", "payment", code=3)
+            result = self.run_cli("--feature", "primary", code=3)
         self.assertEqual(result["findings"], {"sensitive_content": 1})
         self.assertNotIn("sections", result)
 
     def test_change_after_resolving_title_invalidates_the_ranges(self):
         self.write_json(self.mapping, {"entries": [
-            dict(root="wiki", role="contract", scope="payment", path="금액 계약.md", section="승인")]})
-        path = self.wiki / "금액 계약.md"
+            dict(root="wiki", role="contract", scope="primary", path="시간 계약.md", section="승인")]})
+        path = self.wiki / "시간 계약.md"
         path.write_bytes("# 승인".encode())
         resolve = inspection.check_sections
 
         def rename_title(document, body):
             result = resolve(document, body)
-            path.write_bytes("# 환불".encode())
+            path.write_bytes("# 보존".encode())
             return result
 
         with patch.object(inspection, "check_sections", side_effect=rename_title):
-            result = self.run_cli("--feature", "payment", code=3)
+            result = self.run_cli("--feature", "primary", code=3)
         self.assertEqual(result["reason"], "source_changed")
         self.assertNotIn("sections", result)
 
     def test_filtered_files_and_document_scope_are_checked_without_persisting_data(self):
         skip = self.source / "skip.py"
         for file in (skip, self.root / "else.py", self.source / ".env", self.source / ".npmrc",
-                     self.wiki / "refund.md"):
+                     self.wiki / "second.md"):
             file.write_bytes(b"token = PRIVATE_VALUE")
         before = self.files()
         with patch("oneploom.wiki.inspection.check_history", side_effect=AssertionError):
-            result = self.run_cli("--exclude", str(skip), "--feature", "payment",
-                                  "--document", "금액 계약.md", "--summary")
+            result = self.run_cli("--exclude", str(skip), "--feature", "primary",
+                                  "--document", "시간 계약.md", "--summary")
         self.assertEqual(result["checked"], {"code": 1, "wiki": 1})
         self.assertEqual(result["excluded"], 3)
         self.assertEqual(result["history"], "not_selected")
         self.assertNotIn("files", result)
-        self.assertNotIn("price", str(result))
+        self.assertNotIn("limit", str(result))
         self.assertEqual(before, self.files())
 
     def test_current_content_blockers_and_recovery_guidance(self):
-        self.price.write_bytes(b"password = PRIVATE_VALUE")
+        self.limit.write_bytes(b"password = PRIVATE_VALUE")
         (self.source / "picture").write_bytes(b"\0\0")
         (self.wiki / "broken").write_bytes(b"\xff")
         before = self.files()
@@ -157,26 +157,26 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
 
     def test_history_only_reads_literal_tracked_paths_and_separates_truncation(self):
         first = self.commit("original")
-        self.price.write_bytes(b"price = 120\n")
+        self.limit.write_bytes(b"limit = 120\n")
         newest = self.commit("change")
-        (self.source / "price1.py").write_bytes(b"password = PRIVATE_VALUE")
+        (self.source / "limit1.py").write_bytes(b"password = PRIVATE_VALUE")
         self.commit("token = PRIVATE_VALUE")
-        self.price.write_bytes(b"price = 150\n")
+        self.limit.write_bytes(b"limit = 150\n")
         before = self.files()
-        result = self.run_cli("--history", "2", scope=self.price)
+        result = self.run_cli("--history", "2", scope=self.limit)
         self.assertEqual(result["history"]["revisions"], [newest, first])
         self.assertEqual(result["history"]["blobs"], 2)
         self.assertFalse(result["history"]["more"])
-        partial = self.run_cli("--history", "1", "--summary", scope=self.price, code=3)
+        partial = self.run_cli("--history", "1", "--summary", scope=self.limit, code=3)
         self.assertTrue(partial["history"]["more"])
         self.assertNotIn("revisions", partial["history"])
         self.assertNotIn(newest, str(partial))
         self.assertEqual(before, self.files())
 
     def test_history_catches_deleted_value_and_commit_message_never_prints_either(self):
-        self.price.write_bytes(b"token = PRIVATE_VALUE")
+        self.limit.write_bytes(b"token = PRIVATE_VALUE")
         self.commit("before")
-        self.price.write_bytes(b"price = 120\n")
+        self.limit.write_bytes(b"limit = 120\n")
         self.commit("password = PRIVATE_VALUE")
         self.assertEqual(self.run_cli()["findings"], {})
         before = self.files()
@@ -196,23 +196,23 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
     def test_equal_length_edit_during_history_check_invalidates_current_result(self):
         self.commit("before")
         # 두 시점 모두 Git 상태는 수정됨이고 파일 크기도 같다.
-        self.price.write_bytes(b"price = 150\n")
+        self.limit.write_bytes(b"limit = 150\n")
 
         def edit(*args):
-            self.price.write_bytes(b"price = 200\n")
+            self.limit.write_bytes(b"limit = 200\n")
             return inspection.HistoryCheck()
 
         with patch("oneploom.wiki.inspection.check_history", side_effect=edit):
             result = self.run_cli("--history", "1", "--summary", code=3)
         self.assertEqual(result["reason"], "source_changed")
-        self.assertEqual(self.price.read_bytes(), b"price = 200\n")
+        self.assertEqual(self.limit.read_bytes(), b"limit = 200\n")
 
     def test_ignored_history_stays_out_and_shallow_history_is_incomplete(self):
         self.commit("start")
-        self.price.write_bytes(b"price = 200\n")
+        self.limit.write_bytes(b"limit = 200\n")
         hidden = self.source / "other.py"
         hidden.write_bytes(b"token = PRIVATE_VALUE")
-        head = self.commit("price and other")
+        head = self.commit("limit and other")
         args = ["--history", "2", "--exclude", str(hidden)]
         self.assertEqual(self.run_cli(*args)["history"]["findings"], {})
         (self.root / ".git/shallow").write_bytes(head.encode() + b"\n")
@@ -234,7 +234,7 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
         self.assertNotIn(private.name, str(result))
 
     def test_external_wiki_exclusions_survive_reinspection_without_reading_the_body(self):
-        private = self.wiki / "refund.md"
+        private = self.wiki / "second.md"
         private.write_bytes(b"token = PRIVATE_VALUE")
         for versioned in (False, True):
             if versioned:
@@ -243,13 +243,13 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
             result = self.run_cli("--exclude", str(private))
             self.assertEqual(result["checked"]["wiki"], 2)
             self.assertNotIn(private.name, str(result))
-            self.assertEqual(self.run_cli("--exclude", str(private), "--feature", "refund", code=3)["checked"]["wiki"], 0)
+            self.assertEqual(self.run_cli("--exclude", str(private), "--feature", "second", code=3)["checked"]["wiki"], 0)
             self.assertEqual(self.files(), before)
 
     def test_new_ignore_rule_during_inspection_invalidates_the_previous_scope(self):
         original = inspection.check_content
         def change(data):
-            (self.wiki / ".gitignore").write_text("refund.md\n")
+            (self.wiki / ".gitignore").write_text("second.md\n")
             return original(data)
 
         with patch.object(inspection, "check_content", side_effect=change):
@@ -274,11 +274,11 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
 
         def change(*args):
             self.write_json(self.mapping, {"entries": [
-                dict(root="wiki", role="contract", scope="payment", path="refund.md")]})
+                dict(root="wiki", role="contract", scope="primary", path="second.md")]})
             return original(*args)
 
         with patch("oneploom.wiki.inspection.check_history", side_effect=change):
-            result = self.run_cli("--feature", "payment", "--history", "1", code=3)
+            result = self.run_cli("--feature", "primary", "--history", "1", code=3)
         self.assertEqual(result["reason"], "source_changed")
 
     def test_held_sources_are_never_returned_on_error_or_accepted_after_interrupt(self):
@@ -289,7 +289,7 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(before, self.files())
 
     def test_no_history_request_or_document_filter_does_not_change_preview(self):
-        self.price.write_bytes(b"password = PRIVATE_VALUE")
+        self.limit.write_bytes(b"password = PRIVATE_VALUE")
         with patch("oneploom.wiki.inspection.check_content", side_effect=AssertionError), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             status = cli.main(["reconstruct", "--project", str(self.root), "--scope", str(self.source),
@@ -298,8 +298,8 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())["counts"]["code"]["available"], 1)
 
     def test_hard_link_and_oversize_file_are_not_accepted_as_text(self):
-        os.link(self.price, self.root / "another.py")
+        os.link(self.limit, self.root / "another.py")
         (self.source / "large.py").write_bytes(b"1" * 128)
         with patch("oneploom.wiki.inspection.MAX_INPUT_BYTES", 64):
-            result = self.run_cli("--feature", "payment", code=3)
+            result = self.run_cli("--feature", "primary", code=3)
         self.assertEqual(result["findings"], {"unavailable": 1, "split_required": 1})

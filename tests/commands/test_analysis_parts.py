@@ -30,7 +30,7 @@ class AnalysisPartsTests(RequirementsFixture, unittest.TestCase):
                                     status="needed" if i == 0 else "insufficient")
                                for i, row in enumerate(data["targets"])]}, {"input_tokens": 3}
         item = {"basis": "observed" if n == 1 else "documented",
-                "statement": f"{n}번의 금액은 100원입니다.",
+                "statement": f"{n}번의 시간은 100밀리초입니다.",
                 "evidence": [{"source": n, "line": n, "quote": "100"}]}
         if schema == SCHEMA:
             return {"items": [item], "source_checks": []}, {"input_tokens": 4}

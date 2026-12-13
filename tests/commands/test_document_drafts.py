@@ -20,9 +20,9 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         super().setUp()
         self.args.remove("--requirements")
         self.send.side_effect = self.respond
-        self.contract = self.wiki / "contracts/payment.md"
-        self.design = self.wiki / "features/payment.md"
-        self.changes = ["계산기는 주문에서 단가를 읽는다.", "단가는 정수다."]
+        self.contract = self.wiki / "contracts/primary.md"
+        self.design = self.wiki / "features/primary.md"
+        self.changes = ["처리기는 설정에서 제한 시간을 읽는다.", "시간은 정수다."]
         self.extra = []
 
     def respond(self, *args):
@@ -59,12 +59,12 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         return self.query("--apply", "--input", "-", body=json.dumps(decision), code=code)
 
     def test_external_call_is_reported_without_adding_a_document_or_an_extra_analysis(self):
-        self.code.write_bytes(b"price = 100\nsettle(price)\n")
+        self.code.write_bytes(b"limit = 100\nsettle(limit)\n")
         other = self.root / "settlement.py"
         other.write_text("EXCLUDED_SETTLEMENT")
-        reason = "정산 요청 이후의 내부 반올림 규칙은 확인하지 않았습니다."
+        reason = "저장 요청 이후의 내부 정규화 규칙은 확인하지 않았습니다."
         self.candidate["source_checks"] = [{"role": "outside_scope", "related": [1], "reason": reason,
-                                            "evidence": {"source": 1, "line": 2, "quote": "settle(price)"}}]
+                                            "evidence": {"source": 1, "line": 2, "quote": "settle(limit)"}}]
         plan = self.prepare()
         self.assertEqual(plan["outside_scope"], {"count": 1, "review": "oneploom reconstruct --review 1"})
         self.assertEqual(len(plan["documents"]), 2)
@@ -76,7 +76,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertFalse(review["can_resume"])
         screen = self.query(terminal=Terminal(""), code=0)
         self.assertEqual(screen.count(reason), 1)
-        self.assertIn("code/payment/order.py:2", screen)
+        self.assertIn("code/primary/rules.py:2", screen)
         self.assertIn("답변은 필요하지 않습니다", screen)
         self.assertIn("--scope", screen)
         for path in self.wiki.rglob("*.md"):
@@ -111,14 +111,14 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertNotIn("연결 미확인", self.contract.read_text(encoding="utf8"))
 
     def test_new_detail_conflict_holds_only_the_linked_claim_across_documents(self):
-        self.code.write_bytes(b"display_price = 100\ncharge_price = 200\nretries = 2\n")
+        self.code.write_bytes(b"display_limit = 100\nactual_limit = 200\nretries = 2\n")
         before = self.document.read_bytes(), self.code.read_bytes()
 
         def conflicting(*args):
             response, usage = self.respond(*args)
             if args[-2] == details.DOCUMENT:
                 if b'"role":"contract"' in args[-1]:
-                    response["items"] = [{"statement": "표시 가격 100원과 결제 가격 200원이 다르다.",
+                    response["items"] = [{"statement": "표시 시간 100밀리초와 실제 시간 200밀리초가 다르다.",
                                           "basis": "conflict", "related": [1], "evidence": [
                                               {"source": 1, "line": 1, "quote": "100"},
                                               {"source": 1, "line": 2, "quote": "200"}]}]
@@ -144,7 +144,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         first = self.query(terminal=Terminal(""), code=0)
         self.assertIn("상세 문서 2", first)
         self.assertIn("정정 1", first)
-        edited = self.query("--edit", terminal=Terminal("정정 1 표시 가격과 결제 가격은 모두 200원이다.\n저장\n"), code=0)
+        edited = self.query("--edit", terminal=Terminal("정정 1 표시 시간과 실제 시간은 모두 200밀리초다.\n저장\n"), code=0)
         self.assertIn("상세 문서 2 · 문장 1 · 충돌", edited)
         self.assertIn("정정 1 <현재 기준>", edited)
         self.args = self.args[:3] + ["--draft", self.number]
@@ -152,7 +152,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(len(next_plan["requirements"]["additions"]), 1)
         self.assertTrue(next_plan["documents"][0]["held"])
         self.apply(next_plan)
-        self.assertIn("표시 가격과 결제 가격은 모두 200원이다.", self.document.read_text(encoding="utf8"))
+        self.assertIn("표시 시간과 실제 시간은 모두 200밀리초다.", self.document.read_text(encoding="utf8"))
         self.assertEqual(text, self.design.read_text(encoding="utf8"))
         self.args = self.args[:3] + ["--review", self.number]
         self.assertNotIn("정정 1 <현재 기준>", self.query(terminal=Terminal(""), code=0))
@@ -161,23 +161,23 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
     def test_single_approval_registers_and_reopens_all_selected_documents(self):
         before = self.mapping.read_bytes(), self.document.read_bytes(), self.code.read_bytes()
         plan = self.prepare()
-        self.assertEqual([d["path"] for d in plan["documents"]], ["features/payment.md", "contracts/payment.md"])
+        self.assertEqual([d["path"] for d in plan["documents"]], ["features/primary.md", "contracts/primary.md"])
         self.assertEqual(len(plan["registration"]["entries"]), 2)
         self.assertTrue(plan["completion"]["insufficient_targets"])
         self.assertEqual(plan["completion"]["analyzed_documents"], 2)
         self.assertNotEqual(plan["completion"]["status"], "complete")
         shown = self.query("--apply", terminal=Terminal("\n"), code=4)
-        self.assertIn("contracts/payment.md", shown)
+        self.assertIn("contracts/primary.md", shown)
         self.assertEqual(before, (self.mapping.read_bytes(), self.document.read_bytes(), self.code.read_bytes()))
         self.assertFalse(self.design.exists())
         self.assertEqual(self.apply(plan)["status"], "applied")
         self.assertIn("100으로", self.document.read_text(encoding="utf8"))
-        self.assertTrue(self.document.read_bytes().endswith(b"# Return\nEXCLUDED_REFUND\n"))
+        self.assertTrue(self.document.read_bytes().endswith(b"# Extra\nEXCLUDED_SECOND\n"))
         for path, value in zip((self.design, self.contract), self.changes):
             text = path.read_text(encoding="utf8")
             self.assertEqual(text.count(value), 1)
-            self.assertIn("code/payment/order.py:1", text)
-        found = locate_documents(self.root, self.wiki, roles=["contract"], scopes=["payment"])
+            self.assertIn("code/primary/rules.py:1", text)
+        found = locate_documents(self.root, self.wiki, roles=["contract"], scopes=["primary"])
         self.assertEqual(found["issues"], [])
         self.assertEqual(found["entries"][0]["path"], str(self.contract))
         self.assertEqual(self.query(code=0)["status"], "unchanged")
@@ -202,7 +202,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         notice = self.query()
         self.assertEqual(str(notice["continuation"]["record"]), self.number)
         self.assertEqual(self.query("--approve-analysis", stale)["reason"], "analysis_changed")
-        self.assertNotIn("features/payment.md", [s["path"] for s in notice["sources"]])
+        self.assertNotIn("features/primary.md", [s["path"] for s in notice["sources"]])
         result = self.query("--approve-analysis", notice["analysis_ref"], code=0)
         self.assertEqual(self.send.call_count, 4)
         self.assertEqual(str(result["record"]["id"]), self.number)
@@ -210,7 +210,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertFalse(result["details"]["remaining"])
         self.args = self.args[:3] + ["--draft", self.number]
         second = self.query(code=0)
-        self.assertEqual([e["path"] for e in second["registration"]["entries"]], ["contracts/payment.md"])
+        self.assertEqual([e["path"] for e in second["registration"]["entries"]], ["contracts/primary.md"])
         self.apply(second)
         self.assertEqual(self.design.read_bytes(), before)
         self.assertIn(self.changes[1], self.contract.read_text(encoding="utf8"))
@@ -231,13 +231,13 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.policy.return_value = previous
         mapping = self.mapping.read_bytes()
         updated = json.loads(mapping)
-        next(e for e in updated["entries"] if e["path"] == "features/payment.md")["role"] = "development"
+        next(e for e in updated["entries"] if e["path"] == "features/primary.md")["role"] = "development"
         self.write_json(self.mapping, updated)
         self.assertEqual(self.query()["stage"], "analysis_consent")
         self.mapping.write_bytes(mapping)
         self.design.write_bytes(snapshot + b"edited by the team\n")
         notice = self.query()
-        self.assertIn("features/payment.md", [s["path"] for s in notice["sources"]])
+        self.assertIn("features/primary.md", [s["path"] for s in notice["sources"]])
         self.assertEqual(self.design.read_bytes(), snapshot + b"edited by the team\n")
         self.assertEqual(self.send.call_count, 4)
 
@@ -246,10 +246,10 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.args += ["--max-documents", "1"]
         self.prepare(confirm=False)
         self.args = original[:3]
-        self.query("--review", self.number, "--edit", terminal=Terminal("정정 1 단가 기준은 150원입니다.\n저장\n"), code=0)
+        self.query("--review", self.number, "--edit", terminal=Terminal("정정 1 시간 기준은 150밀리초입니다.\n저장\n"), code=0)
         self.args += ["--draft", self.number]
         self.apply(self.query(code=0))
-        self.assertIn("150원", self.document.read_text(encoding="utf8"))
+        self.assertIn("150밀리초", self.document.read_text(encoding="utf8"))
         self.args = original
         notice = self.query()
         self.assertEqual(notice["stage"], "analysis_consent")
@@ -260,35 +260,35 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
 
     def test_without_user_confirmation_only_observations_not_policies_can_be_approved(self):
         before = self.document.read_bytes()
-        self.extra.append({**self.candidate["items"][0], "statement": "할인 여부가 불명확하다.",
+        self.extra.append({**self.candidate["items"][0], "statement": "보정 여부가 불명확하다.",
                            "basis": "unknown", "related": []})
         plan = self.prepare(confirm=False)
         self.assertEqual(plan["remaining"], [1])
         self.assertTrue(plan["documents"][0]["held"])
         self.apply(plan)
         self.assertEqual(self.document.read_bytes(), before)
-        self.assertNotIn("할인", self.design.read_text(encoding="utf8"))
+        self.assertNotIn("보정", self.design.read_text(encoding="utf8"))
         self.assertIn("구현 관찰", self.contract.read_text(encoding="utf8"))
 
     def test_existing_sections_preserve_other_owners_and_do_not_create_replacements(self):
         self.contract = self.wiki / "contract.md"
-        self.contract.write_bytes(b"# Sale\r\nValue\r\n# Return\r\nEXCLUDED_RETURN\r\n")
+        self.contract.write_bytes(b"# Base\r\nValue\r\n# Extra\r\nEXCLUDED_EXTRA\r\n")
         data = json.loads(self.mapping.read_bytes())
         data["entries"].extend(dict(root="wiki", scope=scope, path="contract.md", role="contract", section=title)
-                               for scope, title in (("payment", "Sale"), ("refund", "Return")))
+                               for scope, title in (("primary", "Base"), ("second", "Extra")))
         self.write_json(self.mapping, data)
         plan = self.prepare()
         self.assertEqual(len(plan["registration"]["entries"]), 1)
         self.apply(plan)
         original = self.contract.read_bytes()
         self.assertEqual(original.count(self.changes[1].encode()), 1)
-        self.assertTrue(original.endswith(b"# Return\r\nEXCLUDED_RETURN\r\n"))
+        self.assertTrue(original.endswith(b"# Extra\r\nEXCLUDED_EXTRA\r\n"))
         self.assertEqual(self.query(code=0)["status"], "unchanged")
 
     def test_first_requirements_and_details_share_the_new_map(self):
         self.document.unlink()
         self.mapping.unlink()
-        self.args = [value for value in self.args if value not in ("--feature", "payment")]
+        self.args = [value for value in self.args if value not in ("--feature", "primary")]
         original = self.args.copy()
         plan = self.prepare()
         self.assertEqual(len(plan["registration"]["entries"]), 3)

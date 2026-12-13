@@ -18,26 +18,26 @@ class RequirementsFixture(ConnectionFixture):
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
         (self.root / ".gitignore").write_text("/.oneploom/\n")
-        src = self.root / "payment"
+        src = self.root / "primary"
         src.mkdir()
-        self.code = src / "order.py"
-        self.code.write_bytes(b"price = 100\n")
+        self.code = src / "rules.py"
+        self.code.write_bytes(b"limit = 100\n")
         (src / "AGENTS.md").write_text("EXCLUDED_TEAM_FORMAT")
         (src / "skip.py").write_text("EXCLUDED_OTHER")
         self.document = self.wiki / "rules.md"
-        self.document.write_bytes(b"# Pay\n100\n# Return\nEXCLUDED_REFUND\n")
+        self.document.write_bytes(b"# Api\n100\n# Extra\nEXCLUDED_SECOND\n")
         self.write_json(self.mapping, {"entries": [
             dict(root="wiki", role="requirements", scope=scope, path="rules.md", section=title)
-            for scope, title in (("payment", "Pay"), ("refund", "Return"))]})
-        self.args = ["reconstruct", "--project", str(self.root), "--requirements", "--feature", "payment",
+            for scope, title in (("primary", "Api"), ("second", "Extra"))]})
+        self.args = ["reconstruct", "--project", str(self.root), "--requirements", "--feature", "primary",
                      "--scope", str(src), "--exclude", str(src / "skip.py"), "--model-id", "simple"]
         for name in ("reconstruct", "requirements"):
             self.enterContext(patch("oneploom.commands." + name + ".read_model_catalog", return_value=CATALOG))
             self.enterContext(patch("oneploom.commands." + name + ".discover_codex", return_value="test"))
         self.policy = self.enterContext(patch("oneploom.codex.analysis.inspect_policy",
                                               return_value=Policy("policy", ("Codex 공통 AGENTS.md",))))
-        self.candidate = {"source_checks": [], "items": [{"basis": "observed", "statement": "가격을 100으로 설정합니다.",
-                                     "evidence": [{"source": 1, "line": 1, "quote": "price = 100"}]}]}
+        self.candidate = {"source_checks": [], "items": [{"basis": "observed", "statement": "시간을 100으로 설정합니다.",
+                                     "evidence": [{"source": 1, "line": 1, "quote": "limit = 100"}]}]}
         self.send = self.enterContext(patch("oneploom.codex.analysis.analyze",
                                             return_value=(self.candidate, {"input_tokens": 135})))
 
@@ -48,7 +48,7 @@ class RequirementsFixture(ConnectionFixture):
             status = main(args)
         text = output.getvalue()
         self.assertEqual(status, code, text)
-        for hidden in ("EXCLUDED_", "price = 100", str(self.base)):
+        for hidden in ("EXCLUDED_", "limit = 100", str(self.base)):
             self.assertNotIn(hidden, text)
         return text if terminal is not None else json.loads(text)
 
@@ -62,9 +62,9 @@ class RequirementsFixture(ConnectionFixture):
         code = self.candidate["items"][0]["evidence"][0]
         wiki = {"source": 2, "line": 2, "quote": "100"}
         self.candidate["items"].extend([
-            {"basis": "documented", "statement": "기본 가격은 100원입니다.", "evidence": [wiki]},
-            {"basis": "unknown", "statement": "배송비는 미확인입니다.", "evidence": [code]},
-            {"basis": "inferred", "statement": "쿠폰 차감 전 금액으로 보입니다.", "evidence": [code]},
+            {"basis": "documented", "statement": "기본 시간은 100밀리초입니다.", "evidence": [wiki]},
+            {"basis": "unknown", "statement": "지연 시간은 미확인입니다.", "evidence": [code]},
+            {"basis": "inferred", "statement": "보정 적용 전 시간으로 보입니다.", "evidence": [code]},
         ])
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
         self.use_local_review()
