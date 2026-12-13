@@ -14,6 +14,7 @@ class BundleTests(unittest.TestCase):
                             "--input -", "review_ref", "confirm_remaining", "보류",
                             "--resume --json", "--resume N --json --input -", "번호 없이", "단위와 적용 시점",
                             "--draft N --json", "--draft N --apply --json --input -", "plan_ref", "실제 승인",
+                            '"action":"schedule"', '"action":"replace"', "replacements", "승인해 저장한 WIKI",
                             "$OutputEncoding", "UTF8Encoding", "feedback.answers",
                             "feedback.draft", "from_candidate", "from_user", "`compare`", "verification_gap",
                             "review.source_checks", "review.unresolved_items", "review.uncited_sources",

@@ -151,6 +151,25 @@ def _open_end(text):
     return len(text) if (number, 1, "end") in _headings(probe) else None
 
 
+def plain_sentences(text, numbers):
+    """원문 대조에 쓸 일반 문장과 위치만 반환한다. 서식과 예제 안은 자동 교체하지 않는다."""
+    if not numbers:
+        return
+    headings = {n for n, _, _ in _headings(text)}
+    offset = 0
+    for number, (line, raw) in enumerate(zip(_markdown_lines(text), io.StringIO(text, newline="")), 1):
+        start = offset
+        offset += len(raw)
+        if (number not in numbers or number in headings or not line or not line[0].isalnum()
+                or any(ch in line for ch in "`<>[]|*_\\~")):
+            continue
+        for sentence in re.split(r"(?<=[.!?。！？])\s+", line):
+            if value := sentence.strip():
+                position = text.index(value, start, offset)
+                yield number, position, value
+                start = position + len(value)
+
+
 def check_sections(document, body):
     """같은 절의 여러 역할은 한 번만 센다. 미해결 제목이 있으면 부분 범위를 반환하지 않는다."""
     by_title = {}

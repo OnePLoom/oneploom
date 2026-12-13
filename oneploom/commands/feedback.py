@@ -23,6 +23,14 @@ def _original(item):
     return f"{_BASIS[item['basis']]} · {item['statement']} ({_evidence(item)})"
 
 
+def _show_policy(answer, *, held=False):
+    if rule := answer.get("scheduled"):
+        label = "보류한 시행 조건" if held else "사용자 지정"
+        print(f"     {label} · {rule['start']}부터 {rule['text']}")
+    if answer.get("replaces") and not held:
+        print("     지정한 원문과 변경 내용은 --draft에서 대조하세요.")
+
+
 def print_draft(items, summary):
     """보기와 재조회에서 같은 번호로 기대 동작과 원래 근거를 대조한다."""
     draft = summary["draft"]
@@ -41,12 +49,14 @@ def print_draft(items, summary):
                 print(f"  {number}. [{label}] {answer['text']}")
                 if action == Decision.CORRECTED:
                     print(f"     원래 {_original(items[number - 1])}")
+            _show_policy(answer)
     if draft["compare"]:
         print("충돌과 근거가 겹치는 확인 항목 · 별도 정책으로 확정하지 않고 조건별로 대조")
         for link in draft["compare"]:
             number = link["item"]
             conflicts = ", ".join(map(str, link["conflicts"]))
             print(f"  {number}. [충돌 {conflicts}와 대조] {_original(items[number - 1])}")
+            _show_policy(answers[number], held=True)
     if draft["pending"]:
         print(f"미검토 {len(draft['pending'])}건")
         for number in draft["pending"]:
@@ -61,6 +71,7 @@ def print_draft(items, summary):
                 print(f"  {number}. {_original(items[number - 1])}")
                 if previous:
                     print(f"     이전 의견 · {previous}")
+            _show_policy(answers[number], held=True)
 
 
 def read_response(stream, before, items, *, resuming=False):
@@ -90,10 +101,14 @@ def _parse_line(line):
     arguments = arguments.strip()
     if command == "추가":
         return [{"action": "add", "text": arguments}]
-    if command == "정정":
+    if command in ("정정", "시행", "원문"):
         number, _, text = arguments.partition(" ")
         if number.isascii() and number.isdigit():
-            return [{"action": "correct", "item": int(number), "text": text.strip()}]
+            if command == "시행":
+                start, _, text = text.strip().partition(" ")
+                return [{"action": "schedule", "item": int(number), "start": start, "text": text.strip()}]
+            action = "correct" if command == "정정" else "replace"
+            return [{"action": action, "item": int(number), "text": text.strip()}]
     if command in ("확인", "보류"):
         numbers = arguments.split()
         if numbers and all(number.isascii() and number.isdigit() for number in numbers):
@@ -108,6 +123,8 @@ def edit(stream, before, items, *, resuming=False):
                       "--review --json --input -를 사용하세요.", 3)
     print("\n원래 분석과 근거는 보존합니다. 검토 의견만 이 프로젝트의 로컬 DB에 저장합니다.")
     print("  확인 1 2  /  보류 3  /  정정 4 15,000원부터 무료 배송")
+    print("  현재 답에 시행 조건이 있으면  시행 4 2027-01 20,000원부터 무료 배송")
+    print("  기존 기준을 고치려면 정정 후  원문 4 교체할 문장 그대로  ·  문서 반영 전 변경안을 확인합니다.")
     if resuming:
         print("  미검토·보류 항목의 번호만 입력하세요. 여러 답변을 작성한 뒤 한 번에 저장할 수 있습니다.")
     else:
@@ -132,6 +149,9 @@ def edit(stream, before, items, *, resuming=False):
             updated = draft.apply(items, [] if remaining else _parse_line(line), remaining)
             if resuming:
                 check_answers(before, updated)
+            if any((old.scheduled and not new.scheduled) or (old.replaces and not new.replaces)
+                   for old, new in zip(draft.answers, updated.answers)):
+                print("현재 답을 다시 작성했습니다. 기존 시행 조건이나 교체할 원문을 유지하려면 다시 지정하세요.")
             draft = updated
         except (Problem, ValueError) as error:
             print(str(error) if isinstance(error, Problem) else str(invalid_feedback()))
