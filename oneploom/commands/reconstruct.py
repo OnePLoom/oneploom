@@ -17,7 +17,7 @@ from ..wiki.analysis_store import AnalysisStore
 from ..wiki.changes import collect_changes
 from ..wiki.inspection import inspect_inputs
 from ..wiki.mapping import Role
-from ..wiki.requirements import Materials
+from ..wiki.requirements import Materials, SourceRole
 from ..wiki.resumption import ReviewScope, workspace_key
 from ..wiki.screening import Finding, suspect_text
 from ..wiki.selection import checked_roles, document_choices, select_documents
@@ -390,7 +390,12 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
                 response["message"] = message
             if args.draft and code == 0:
                 handler = document_drafts if "details" in response else drafts
-                return handler.run(connection, args, store, inputs, pending, response, originals, interrupted)
+                draft, code = handler.run(connection, args, store, inputs, pending, response, originals, interrupted)
+                # 범위 밖의 연결은 로컬 검토 기록에서만 보여 주고 저장할 본문과 분리한다.
+                outside = sum(check["role"] == SourceRole.OUTSIDE_SCOPE for check in response["review"]["source_checks"])
+                if outside:
+                    draft["outside_scope"] = {"count": outside, "review": f"oneploom reconstruct --review {pending.record.id}"}
+                return draft, code
         else:
             response, code = requirements.run(connection, args, result, inputs, session)
         if response["stage"] == "requirements":
@@ -424,11 +429,11 @@ def _print_targets(result):
 
 
 def print_result(result):
-    if result["stage"] == "document_draft":
-        document_drafts.display(result)
-        return
-    if result["stage"] == "requirement_draft":
-        drafts.display(result)
+    if result["stage"] in ("document_draft", "requirement_draft"):
+        handler = document_drafts if result["stage"] == "document_draft" else drafts
+        handler.display(result)
+        if outside := result.get("outside_scope"):
+            print(f"이번 복원 범위 밖의 연결 {outside['count']}건 · 확인하려면 {outside['review']}")
         return
     if result["stage"] == "resume":
         for record in result["records"]:

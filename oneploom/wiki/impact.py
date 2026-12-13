@@ -35,6 +35,8 @@ def followup(result, saved, sources, target, reference):
                 if ref["root"] == "wiki":
                     citations[ref["path"], ref["line"]].add(number)
     for check in result["review"]["source_checks"]:
+        if check["role"] == SourceRole.OUTSIDE_SCOPE:
+            continue
         numbers = saved.intersection(check["related"])
         if not numbers:
             continue

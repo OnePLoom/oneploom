@@ -83,6 +83,19 @@ class RequirementsTests(unittest.TestCase):
         with self.assertRaises(Problem):
             review({"items": [item]}, self.materials.sources)
 
+    def test_outside_reference_cannot_answer_a_missing_condition_or_invent_a_source(self):
+        item = {"basis": "observed", "statement": "금액을 설정합니다.", "evidence": [self.code]}
+        note = {"role": "outside_scope", "related": [1], "reason": "정산 방식은 범위 밖입니다.",
+                "evidence": self.code}
+        missing = dict(note, role="unresolved", reason="단위를 확인해야 합니다.")
+        proposal = {"items": [item], "source_checks": [note, missing]}
+        _, checks = review(proposal, self.materials.sources)
+        self.assertEqual(self.materials.review_summary(proposal, checks)["unresolved_items"], [1])
+        for invalid in (note, dict(note, related=[2]), dict(note, reason=" "),
+                        dict(note, evidence=dict(self.code, source=3)), dict(note, evidence=dict(self.code, quote="wrong"))):
+            with self.subTest(invalid=invalid), self.assertRaises(Problem):
+                review(dict(proposal, source_checks=[note, invalid]), self.materials.sources)
+
     def test_unresolved_check_can_identify_a_missing_condition_in_a_cited_source(self):
         item = {"basis": "documented", "statement": "판매가는 90원입니다.", "evidence": [self.document]}
         note = {"role": "unresolved", "related": [1], "reason": "적용 시점이 불명확합니다.",

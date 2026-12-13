@@ -104,9 +104,12 @@ def display_consent(result):
     print(result["notice"])
 
 
+# 터미널 요약에서 보여 주는 보조 항목 수다. 전체 기록은 --review에서 유지한다.
+PREVIEW_LIMIT = 3
+
 _SOURCE_LABELS = {SourceRole.VERIFICATION: "검사 근거", SourceRole.CONTEXT: "참고 자료",
                   SourceRole.VERIFICATION_GAP: "검증 미확인",
-                  SourceRole.UNRESOLVED: "미해결 조건"}
+                  SourceRole.UNRESOLVED: "미해결 조건", SourceRole.OUTSIDE_SCOPE: "범위 밖"}
 
 
 def print_source_checks(checks):
@@ -135,7 +138,8 @@ def print_review(result):
     print(f"원래 분석 · 충돌 {summary['conflicts']}건 · 미확인 {summary['unknowns']}건 · "
           f"인용되지 않은 구간 {len(uncited)}/{summary['source_count']}개")
     feedback.print_draft(result["items"], result["feedback"])
-    print_source_checks(check for check in summary["source_checks"] if check["role"] != SourceRole.UNRESOLVED)
+    print_source_checks(check for check in summary["source_checks"]
+                        if check["role"] not in (SourceRole.UNRESOLVED, SourceRole.OUTSIDE_SCOPE))
     feedback.print_questions(summary.get("questions", ()), summary["source_checks"])
     draft = result["feedback"]["draft"]
     waiting = set(draft["pending"] + draft["deferred"])
@@ -178,6 +182,15 @@ def print_review(result):
                 print(f"변경 이유 보강은 선택 사항입니다. 로컬 터미널에서 oneploom reconstruct --resume {entry['id']} --commit-notes")
     else:
         print("상세 복원과 WIKI 저장은 진행하지 않았습니다.")
+
+    outside = [check for check in summary["source_checks"] if check["role"] == SourceRole.OUTSIDE_SCOPE]
+    if outside:
+        print(f"\n관련 기능 중 이번에 복원하지 않은 부분 {len(outside)}건 · 답변은 필요하지 않습니다.")
+        shown = outside if result["reused"] or not result["saved_scope"] else outside[:PREVIEW_LIMIT]
+        print_source_checks(shown)
+        if len(shown) < len(outside):
+            print(f"전체 연결 확인 · oneploom reconstruct --review {entry['id']}")
+        print("해당 기능까지 복원하려면 필요한 경로를 --scope로 직접 지정하세요.")
 
 
 def _review_status(summary, opinions):

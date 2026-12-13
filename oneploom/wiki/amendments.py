@@ -64,7 +64,7 @@ class Amendment:
         pending = {q["source_check"] for q in summary.get("questions", ())
                    if q["item"] in affected and q["answer"] is None}
         checks = [check for pos, check in enumerate(summary["source_checks"], 1)
-                  if not affected.isdisjoint(check["related"])
+                  if check["role"] != SourceRole.OUTSIDE_SCOPE and not affected.isdisjoint(check["related"])
                   and (check["role"] != SourceRole.UNRESOLVED or pos in pending)]
         # 여러 항목이 공유하는 근거는 한 번만 보여 준다. 연결 자체가 저장 대상임을 뜻하지 않는다.
         return {"source_checks": checks, "conflict_links": opinions["compare"],

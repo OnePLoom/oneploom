@@ -58,6 +58,34 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
             decision["evidence"] = {"channel": "agent", "response": "y"}
         return self.query("--apply", "--input", "-", body=json.dumps(decision), code=code)
 
+    def test_external_call_is_reported_without_adding_a_document_or_an_extra_analysis(self):
+        self.code.write_bytes(b"price = 100\nsettle(price)\n")
+        other = self.root / "settlement.py"
+        other.write_text("EXCLUDED_SETTLEMENT")
+        reason = "정산 요청 이후의 내부 반올림 규칙은 확인하지 않았습니다."
+        self.candidate["source_checks"] = [{"role": "outside_scope", "related": [1], "reason": reason,
+                                            "evidence": {"source": 1, "line": 2, "quote": "settle(price)"}}]
+        plan = self.prepare()
+        self.assertEqual(plan["outside_scope"], {"count": 1, "review": "oneploom reconstruct --review 1"})
+        self.assertEqual(len(plan["documents"]), 2)
+        self.assertNotIn(reason, str(plan))
+        self.assertEqual(self.apply(plan)["outside_scope"], plan["outside_scope"])
+        self.args = self.args[:3] + ["--review", self.number]
+        review = self.query(code=0)
+        self.assertFalse(review["review"]["unresolved_items"])
+        self.assertFalse(review["can_resume"])
+        screen = self.query(terminal=Terminal(""), code=0)
+        self.assertEqual(screen.count(reason), 1)
+        self.assertIn("code/payment/order.py:2", screen)
+        self.assertIn("답변은 필요하지 않습니다", screen)
+        self.assertIn("--scope", screen)
+        for path in self.wiki.rglob("*.md"):
+            self.assertNotIn(reason, path.read_text(encoding="utf8"))
+        self.assertEqual(other.read_text(), "EXCLUDED_SETTLEMENT")
+        self.assertEqual(self.send.call_count, 4)
+        for request in self.send.call_args_list:
+            self.assertNotIn(b"EXCLUDED_SETTLEMENT", request.args[-1])
+
     def test_single_approval_registers_and_reopens_all_selected_documents(self):
         before = self.mapping.read_bytes(), self.document.read_bytes(), self.code.read_bytes()
         plan = self.prepare()
