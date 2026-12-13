@@ -52,7 +52,7 @@ def _display_review(review, record):
     if max(len(checks), len(uncited)) > _PREVIEW_LIMIT:
         print(f"근거와 미인용 구간은 각각 {_PREVIEW_LIMIT}개까지 표시했습니다. "
               f"전체 목록은 같은 범위의 --review {record}에서 확인하세요.")
-    if review["conflict_links"] or review["unresolved_items"] or uncited:
+    if review["conflict_links"] or uncited:
         print(f"근거 확인과 의견 보완은 같은 범위의 --review {record} --edit로 진행하세요.")
 
 
@@ -309,4 +309,4 @@ def display(plan):
     if plan["status"] not in ("applied", "restored"):
         _display(plan)
     if plan["remaining"]:
-        print(f"보류한 질문은 oneploom reconstruct --resume {plan['record']} 명령으로 확인하세요.")
+        print(f"남은 항목과 세부 질문에 답하려면 oneploom reconstruct --resume {plan['record']} 명령을 사용하세요.")

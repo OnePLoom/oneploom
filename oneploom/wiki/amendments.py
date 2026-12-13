@@ -9,7 +9,7 @@ import re
 from ..errors import Problem
 from .feedback import Decision
 from .mapping import Role
-from .requirements import Basis, valid_statement
+from .requirements import Basis, SourceRole, valid_statement
 from .screening import check_content
 from .sections import check_sections, insertion_point, plain_sentences, selected_excerpts
 from .selection import select_documents
@@ -61,7 +61,11 @@ class Amendment:
         affected.update(self.compared)
         affected.update(self.held)
         affected.difference_update(opinions["pending"], opinions["deferred"])
-        checks = [check for check in summary["source_checks"] if not affected.isdisjoint(check["related"])]
+        pending = {q["source_check"] for q in summary.get("questions", ())
+                   if q["item"] in affected and q["answer"] is None}
+        checks = [check for pos, check in enumerate(summary["source_checks"], 1)
+                  if not affected.isdisjoint(check["related"])
+                  and (check["role"] != SourceRole.UNRESOLVED or pos in pending)]
         # 여러 항목이 공유하는 근거는 한 번만 보여 준다. 연결 자체가 저장 대상임을 뜻하지 않는다.
         return {"source_checks": checks, "conflict_links": opinions["compare"],
                 "unresolved_items": sorted(affected.intersection(summary["unresolved_items"])),
@@ -84,7 +88,7 @@ def _proposals(result):
         decision = answer["decision"]
         original = items[number - 1] if number <= len(items) else None
         if decision == Decision.CONFIRMED:
-            if original["basis"] == Basis.DOCUMENTED and not answer.get("scheduled"):
+            if original["basis"] == Basis.DOCUMENTED and not (answer.get("scheduled") or answer.get("conditions")):
                 reused.add(number)
                 continue
             text = original["statement"]
@@ -92,24 +96,28 @@ def _proposals(result):
             text = answer["text"]
         else:
             continue
-        if not valid_statement(text):
+        if not valid_statement(text) or not all(map(valid_statement, answer.get("conditions", ()))):
             raise Problem("invalid_amendment", "문서에 추가할 문장과 민감 정보 여부를 확인하세요.", 3)
         identity = text
-        if "scheduled" in answer or "replaces" in answer:
-            identity = json.dumps([text, answer.get("scheduled"), answer.get("replaces")], sort_keys=True)
+        if any(key in answer for key in ("scheduled", "replaces", "conditions")):
+            parts = [text, answer.get("scheduled"), answer.get("replaces")]
+            if "conditions" in answer:
+                parts.append(answer["conditions"])
+            identity = json.dumps(parts, sort_keys=True)
         additions[number] = {**answer, "text": text, "original": original,
                              "fingerprint": sha256(identity.encode()).hexdigest()}
     return additions, held, reused
 
 
 def _policy(item):
-    text = _literal(item["text"])
+    documented = item["decision"] == Decision.CONFIRMED and item["original"]["basis"] == Basis.DOCUMENTED
+    text = "" if documented else _literal(item["text"])
     if rule := item.get("scheduled"):
         future = f"{rule['start']}부터 {_literal(rule['text'])}"
-        if item["decision"] == Decision.CONFIRMED and item["original"]["basis"] == Basis.DOCUMENTED:
-            return future
-        return f"{rule['start']} 시행 전 기준 · {text} / {future}"
-    return text
+        text = future if documented else f"{rule['start']} 시행 전 기준 · {text} / {future}"
+    # 부가 조건을 특정 시행 기간에 임의로 귀속시키지 않는다.
+    conditions = [_literal(value) for value in dict.fromkeys(item.get("conditions", ())) if value != item["text"]]
+    return " · ".join(filter(None, (text, *conditions)))
 
 
 def _targets(text, selected, path, proposals, sources):
@@ -191,7 +199,7 @@ def propose(result, doc, reference, current, applied, *, sources=()):
             compared.add(number)
             continue
         line = "- **기대 동작** " + policy
-        if line in existing or policy in existing:
+        if not policy or line in existing or policy in existing:
             reused.add(number)
             continue
         existing.add(line)
