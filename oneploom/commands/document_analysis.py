@@ -5,9 +5,7 @@ from hashlib import sha256
 import json
 
 from ..errors import Problem
-from ..wiki import commit_notes, details
-from ..wiki.feedback import conflict_references
-from ..wiki.requirements import Basis
+from ..wiki import commit_notes, detail_review, details
 
 
 def authorization(ref, goals, steps, limit):
@@ -111,33 +109,16 @@ class Work:
         self.steps[step.unit] = store.complete_document(self.entry, step, candidate, usage, document_count=count)
 
     def summary(self, result):
-        review = result["review"]
-        draft = result["feedback"]["draft"]
-        held = set(draft["deferred"] + draft["from_user"] + review["unresolved_items"])
-        held.update(i for i, item in enumerate(result["items"], 1)
-                    if item["basis"] in (Basis.CONFLICT, Basis.UNKNOWN, Basis.INFERRED))
-        held.update(q["item"] for q in review.get("questions", []))
-        conflicts = conflict_references(result["items"])
         documents = []
-        cited = set()
         for number, job in self.requests.items():
             step = self.steps.get(number)
             if job is None or not step or not step.result:
                 continue
             items = details.check_document(step.result["candidate"], job, stored=True)
-            for item in items:
-                dependencies = held.intersection(item["related"])
-                for ref in item["evidence"]:
-                    dependencies.update(conflicts.get((ref["root"], ref["path"], ref["line"]), ()))
-                item["held_for"] = sorted(dependencies)
-                item["held"] = bool(item["held_for"]) or item["basis"] in (Basis.CONFLICT, Basis.UNKNOWN, Basis.INFERRED)
-                cited.update(item["related"])
             documents.append({"unit": number, "path": job.path, "targets": job.targets, "items": items,
                               "reused": number not in self.started, "usage": step.result["usage"]})
         pending = self.remaining()
-        missing = set(range(1, len(result["items"]) + 1)) - cited
-        if not pending:
-            details.recover_observations(documents, self.coverage, result["items"], missing, held)
+        comparison, missing, held = detail_review.compare(documents, self.coverage, result, pending=pending)
         uncertain = [n for n in pending if n in self.steps]
         if uncertain:
             action = ("응답 미확인입니다. 실행 종료와 사용량을 확인하세요. 재전송을 원할 때만 "
@@ -153,7 +134,7 @@ class Work:
                    "run_usage": _usage(calls),
                    "unconfirmed": uncertain, "started": self.started,
                    "routing_usage": self.steps[0].result["usage"] if self.coverage and self.steps[0].result else None,
-                   "unlinked_requirements": sorted(missing),
+                   "unlinked_requirements": missing, "comparison": comparison,
                    "action": action}
         notes = [step for number, step in self.steps.items() if number > len(self.goals)]
         if notes:
@@ -161,22 +142,46 @@ class Work:
         return summary
 
 
-def display(summary):
+def display_comparison(comparison, *, limit=None):
+    gaps, conflicts = comparison["missing_links"], comparison["conflicts"]
+    for gap in gaps[:limit]:
+        print(f"상세 문서 {gap['unit']} · 연결 미확인 · 요구", *gap["requirements"])
+    for conflict in conflicts[:limit]:
+        label = f"상세 문서 {conflict['unit']} · 문장 {conflict['item']} · 충돌"
+        if conflict["related"]:
+            label += " · 영향받는 요구 " + ", ".join(map(str, conflict["related"]))
+        print(label)
+
+
+def display(result):
+    summary = result["details"]
     print("\n상세 문서 검토")
     labels = {"needed": "보강 대상", "covered": "기존 내용", "insufficient": "자료 부족", "blocked": "판단 보류"}
     for row in summary["coverage"]:
         print(f"  {row['scope']} / {row['role']} · {labels[row['status']]} · {row['reason']}")
     for document in summary["documents"]:
         roles = ", ".join(goal["role"] for goal in document["targets"])
-        print(f"\n{document['path'] or roles} · " + ("기존 후보" if document["reused"] else "새 후보"))
-        for item in document["items"]:
+        print(f"\n상세 문서 {document['unit']} · {document['path'] or roles} · " + ("기존 후보" if document["reused"] else "새 후보"))
+        for number, item in enumerate(document["items"], 1):
             label = "보류" if item["held"] else "검토"
             if item.get("origin") == "requirement_observation":
                 label = "첫 분석의 관찰로 보완"
             links = ", ".join(str(n) for n in item["related"])
-            print(f"  [{label} · {item['basis']}] {item['statement']}" + (f" (요구 {links})" if links else ""))
+            print(f"  [{number} · {label} · {item['basis']}] {item['statement']}" + (f" (요구 {links})" if links else ""))
             for ref in item["evidence"]:
                 print(f"    {ref['root']}/{ref['path']}:{ref['line']}")
+    comparison = summary["comparison"]
+    display_comparison(comparison)
+    if comparison["missing_links"]:
+        print("선별한 요구와 위 문서의 근거를 대조하세요. 다른 문서의 문장을 자동 복사하지 않습니다.")
+    affected = {n for conflict in comparison["conflicts"] for n in conflict["related"]}
+    draft = result["feedback"]["draft"]
+    affected.difference_update(draft["from_user"], draft["deferred"])
+    if affected:
+        edit = f"oneploom reconstruct --review {result['record']['id']} --edit" if result["saved_scope"] else "원래 범위의 --review --edit"
+        print(f"현재 기준을 확정하려면 {edit}에서 정정 {min(affected)} <현재 기준>처럼 입력하세요.")
+    if comparison["conflicts"] and result.get("applied_documents"):
+        print("앞서 저장한 문서도 해당 조건을 확인하세요. 이미 반영한 부분은 자동 변경하지 않습니다.")
     if summary["unlinked_requirements"]:
         print("상세 후보와 직접 연결되지 않은 요구 번호:", *summary["unlinked_requirements"])
     if summary["remaining"]:

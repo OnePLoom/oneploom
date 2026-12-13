@@ -86,6 +86,78 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         for request in self.send.call_args_list:
             self.assertNotIn(b"EXCLUDED_SETTLEMENT", request.args[-1])
 
+    def test_one_document_cannot_cover_a_missing_link_in_another(self):
+        def missing(*args):
+            response, usage = self.respond(*args)
+            if args[-2] == details.DOCUMENT and b'"role":"contract"' in args[-1]:
+                response["items"][0]["related"] = []
+            return response, usage
+
+        self.send.side_effect = missing
+        plan = self.prepare()
+        self.assertFalse(plan["unlinked"])
+        comparison = {"missing_links": [{"unit": 2, "requirements": [1]}], "conflicts": []}
+        self.assertEqual(plan["comparison"], comparison)
+        first = self.query(terminal=Terminal(""), code=0)
+        self.assertIn("상세 문서 2", first)
+        self.assertIn("연결 미확인", first)
+        self.assertIn("--review 1", first)
+        self.assertEqual(self.apply(plan)["comparison"], comparison)
+        self.args = self.args[:3] + ["--review", self.number]
+        summary = self.query(code=0)["details"]
+        self.assertEqual(summary["comparison"], comparison)
+        self.assertEqual(summary["run_usage"]["requests"], 0)
+        self.assertEqual(self.send.call_count, 4)
+        self.assertNotIn("연결 미확인", self.contract.read_text(encoding="utf8"))
+
+    def test_new_detail_conflict_holds_only_the_linked_claim_across_documents(self):
+        self.code.write_bytes(b"display_price = 100\ncharge_price = 200\nretries = 2\n")
+        before = self.document.read_bytes(), self.code.read_bytes()
+
+        def conflicting(*args):
+            response, usage = self.respond(*args)
+            if args[-2] == details.DOCUMENT:
+                if b'"role":"contract"' in args[-1]:
+                    response["items"] = [{"statement": "표시 가격 100원과 결제 가격 200원이 다르다.",
+                                          "basis": "conflict", "related": [1], "evidence": [
+                                              {"source": 1, "line": 1, "quote": "100"},
+                                              {"source": 1, "line": 2, "quote": "200"}]}]
+                else:
+                    response["items"].append({"statement": "재시도는 두 번이다.", "basis": "observed",
+                                              "evidence": [{"source": 1, "line": 3, "quote": "2"}],
+                                              "related": []})
+            return response, usage
+
+        self.send.side_effect = conflicting
+        plan = self.prepare()
+        self.assertEqual(plan["documents"][0]["held"], [{"item": 1, "related": [1]}])
+        self.assertEqual(plan["requirements"]["held"], [1])
+        self.assertEqual(plan["comparison"]["conflicts"], [{"unit": 2, "item": 1, "related": [1]}])
+        saved = self.apply(plan)
+        self.assertEqual(saved["comparison"], plan["comparison"])
+        self.assertEqual(before, (self.document.read_bytes(), self.code.read_bytes()))
+        self.assertFalse(self.contract.exists())
+        text = self.design.read_text(encoding="utf8")
+        self.assertIn("재시도는 두 번", text)
+        self.assertNotIn(self.changes[0], text)
+        self.args = self.args[:3] + ["--review", self.number]
+        first = self.query(terminal=Terminal(""), code=0)
+        self.assertIn("상세 문서 2", first)
+        self.assertIn("정정 1", first)
+        edited = self.query("--edit", terminal=Terminal("정정 1 표시 가격과 결제 가격은 모두 200원이다.\n저장\n"), code=0)
+        self.assertIn("상세 문서 2 · 문장 1 · 충돌", edited)
+        self.assertIn("정정 1 <현재 기준>", edited)
+        self.args = self.args[:3] + ["--draft", self.number]
+        next_plan = self.query(code=0)
+        self.assertEqual(len(next_plan["requirements"]["additions"]), 1)
+        self.assertTrue(next_plan["documents"][0]["held"])
+        self.apply(next_plan)
+        self.assertIn("표시 가격과 결제 가격은 모두 200원이다.", self.document.read_text(encoding="utf8"))
+        self.assertEqual(text, self.design.read_text(encoding="utf8"))
+        self.args = self.args[:3] + ["--review", self.number]
+        self.assertNotIn("정정 1 <현재 기준>", self.query(terminal=Terminal(""), code=0))
+        self.assertEqual(self.send.call_count, 4)
+
     def test_single_approval_registers_and_reopens_all_selected_documents(self):
         before = self.mapping.read_bytes(), self.document.read_bytes(), self.code.read_bytes()
         plan = self.prepare()

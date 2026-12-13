@@ -168,7 +168,7 @@ def print_review(result):
         print(f"누락이나 오판을 다시 분석하려면 같은 범위에 --requirements --recheck {entry['id']} 옵션을 쓰세요. "
               "새 후보 분석에는 토큰이 듭니다.")
     if "details" in result:
-        document_analysis.display(result["details"])
+        document_analysis.display(result)
         changes = result.get("changes")
         if changes:
             print(f"상세 자료에 포함한 코드 변경분 · 커밋 {len(changes['commits'])}개 · 설명 원문 제외")
@@ -286,6 +286,12 @@ def _select_records(records, number):
     return matches
 
 
+def _review_documents(result, inputs, goals, saved, entry, steps):
+    if steps:
+        work = document_analysis.Work(goals, inputs.detail_sources, saved, entry, steps)
+        result["details"] = work.summary(result)
+
+
 def reopen(connection, args, plan, inputs, store, *, pending=None):
     """현재 연결과 원문에 일치하는 기록만 로컬에서 검토한다. 실행기나 계정 조회는 하지 않는다."""
     source_ref = inputs.source_reference(store, plan)
@@ -317,6 +323,7 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         result["citation_basis"] = "before_application"
     result["message"] = ("같은 원문의 기존 후보입니다. 모델은 분석 당시 기록입니다. "
                          "현재 모델 목록을 조회하거나 원문을 다시 보내지 않았습니다.")
+    goals = details.targets(inputs.materials.sources, plan["targets"]["features"], bool(args.document))
     if not args.draft and (args.edit or args.input):
         before = saved["feedback"]
         if args.edit:
@@ -325,6 +332,8 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
                 if inputs.applied_documents:
                     print("인용은 첫 저장 전 원문 기준입니다.")
             else:
+                # 입력 전에 상세 문서에서 드러난 모순도 보인다. 저장 뒤에는 새 의견으로 다시 대조한다.
+                _review_documents(result, inputs, goals, saved, entry, store.documents(entry))
                 print_review(result)
             after = feedback.edit(sys.stdin, before, result["items"], checks=result["review"]["source_checks"],
                                   resuming=bool(args.resume))
@@ -344,12 +353,10 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
                       message=("검토 의견을 로컬에 저장했습니다. 원래 후보와 WIKI는 그대로입니다."
                                if after != before else "검토 의견에 변경이 없습니다."))
     steps = store.documents(entry)
-    if steps:
-        goals = details.targets(inputs.materials.sources, plan["targets"]["features"], bool(args.document))
-        result["details"] = document_analysis.Work(goals, inputs.detail_sources, saved, entry, steps).summary(result)
-        if args.draft:
-            result["document_batch"] = document_revision(
-                (step.unit, step.input_ref, step.attempts, step.result_digest) for step in steps.values())
+    _review_documents(result, inputs, goals, saved, entry, steps)
+    if steps and args.draft:
+        result["document_batch"] = document_revision(
+            (step.unit, step.input_ref, step.attempts, step.result_digest) for step in steps.values())
     return result, code
 
 

@@ -4,7 +4,7 @@ import copy
 import unittest
 
 from oneploom.errors import Problem
-from oneploom.wiki import detail_changes, details
+from oneploom.wiki import detail_changes, detail_review, details
 
 
 class DetailsTests(unittest.TestCase):
@@ -68,11 +68,11 @@ class DetailsTests(unittest.TestCase):
                            ([dict(job, targets=[{"target": 1, "role": "decision"}])], set()),
                            ([dict(job, items=rows)], set())):
             missing = {1}
-            details.recover_observations(docs, routing, rows, missing, held)
+            detail_review.recover_observations(docs, routing, rows, missing, held)
             self.assertEqual(missing, {1})
             self.assertEqual(job["items"], [])
         missing = {1}
-        details.recover_observations([job], routing, rows, missing, set())
+        detail_review.recover_observations([job], routing, rows, missing, set())
         self.assertFalse(missing)
         self.assertEqual(job["items"][0]["origin"], "requirement_observation")
         self.assertEqual(job["items"][0]["statement"], rows[0]["statement"])
