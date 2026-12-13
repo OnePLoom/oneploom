@@ -155,7 +155,7 @@ def parse_args(argv):
                 if len(args.review) != 1 or args.summary or args.history is not None or args.max_documents:
                     raise Problem("invalid_review", "기존 복원 범위와 제외를 유지하고 --review 또는 --review 번호를 한 번만 지정하세요.", 2)
                 args.review_id = args.review[0]
-                if args.review_id is not None and args.review_id < 1:
+                if args.review_id is not None and not 1 <= args.review_id <= 2**63 - 1:
                     raise Problem("invalid_review", "--review에 표시된 양의 기록 번호를 사용하세요.", 2)
             if args.retry and (not args.requirements or args.continue_analysis):
                 raise Problem("invalid_retry", "재전송은 --requirements --retry에서 비용을 다시 확인한 뒤에만 진행합니다.", 2)

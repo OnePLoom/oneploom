@@ -192,25 +192,29 @@ class FileEditJournal:
         if self.state_root != root / ".oneploom" / "state":
             raise Problem("edit_state_mismatch", "이 프로젝트의 현용 상태 위치가 아닙니다.", 3)
         with self.transaction() as db:
-            row = db.execute("SELECT a.task_id,a.plan_id,a.input_json,t.current_change_plan_id,t.request_json "
-                             "FROM attempts a JOIN tasks t ON t.id=a.task_id WHERE a.id=?", (self.attempt_id,)).fetchone()
-            if row is None or row[1] != row[3]:
-                raise Problem("plan_changed", "파일 저장의 현용 변경 계획을 확인하지 못했습니다.", 3)
-            operation = json.loads(row[4]).get("operation")
-            if operation not in ("project.install", "wiki.reconstruct"):
-                raise Problem("plan_changed", "파일 저장의 작업 종류를 확인하지 못했습니다.", 3)
-            current = read_review(db, [row[0]], operation=operation)
-            incoming = json.loads(row[2])
-            decision = read_current_decision(db, row[1])
-            if (decision is None or decision[0] != incoming.get("decision_id")
-                    or decision[3] != PlanDecision.APPROVED
-                    or decision[4] != incoming.get("scope_hash") or current.sha256 != decision[4]):
-                raise Problem("edit_not_approved", "기존 저장 계획의 확인이 취소되거나 달라졌습니다. 현재 범위를 확인해 주세요.", 3)
-            scope = json.loads(current.scope_json)["plans"][0]
-            _, approved = _file_intent(db, root, scope, operation, self.change_id)
-            if intent != approved:
-                raise Problem("edit_record_conflict", "승인한 경로, 역할 또는 수정 전후 정보가 중단 기록과 다릅니다. "
-                              "기존 파일을 보존하고 변경 계획을 다시 확인하세요.", 3)
+            self.check_approval(db, root, intent)
+
+    def check_approval(self, db, root, intent):
+        """실제 쓰기와 과거 승인분 조회 모두 같은 DB 시점에서 허가와 내용을 확인한다."""
+        row = db.execute("SELECT a.task_id,a.plan_id,a.input_json,t.current_change_plan_id,t.request_json "
+                         "FROM attempts a JOIN tasks t ON t.id=a.task_id WHERE a.id=?", (self.attempt_id,)).fetchone()
+        if row is None or row[1] != row[3]:
+            raise Problem("plan_changed", "파일 저장의 현용 변경 계획을 확인하지 못했습니다.", 3)
+        operation = json.loads(row[4]).get("operation")
+        if operation not in ("project.install", "wiki.reconstruct"):
+            raise Problem("plan_changed", "파일 저장의 작업 종류를 확인하지 못했습니다.", 3)
+        current = read_review(db, [row[0]], operation=operation)
+        incoming = json.loads(row[2])
+        decision = read_current_decision(db, row[1])
+        if (decision is None or decision[0] != incoming.get("decision_id")
+                or decision[3] != PlanDecision.APPROVED
+                or decision[4] != incoming.get("scope_hash") or current.sha256 != decision[4]):
+            raise Problem("edit_not_approved", "기존 저장 계획의 확인이 취소되거나 달라졌습니다. 현재 범위를 확인해 주세요.", 3)
+        scope = json.loads(current.scope_json)["plans"][0]
+        _, approved = _file_intent(db, root, scope, operation, self.change_id)
+        if intent != approved:
+            raise Problem("edit_record_conflict", "승인한 경로, 역할 또는 수정 전후 정보가 중단 기록과 다릅니다. "
+                          "기존 파일을 보존하고 변경 계획을 다시 확인하세요.", 3)
 
     def save(self, progress, *, result=None, backup=None):
         """파일 입출력 사이의 짧은 COMMIT. 완료 관측은 실제 재읽기 뒤에만 전달한다."""

@@ -1,16 +1,23 @@
 import contextlib
-from dataclasses import replace
+from dataclasses import asdict, replace
+from hashlib import sha256
 import io
 import json
 import os
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from oneploom.cli import main
 from oneploom.codex.analysis import Policy
 from oneploom.codex.model_context import ModelContext
 from oneploom.commands.arguments import parse_args
 from oneploom.errors import Problem
+from oneploom.installation.edit_records import FileEditJournal
+from oneploom.installation.editing import apply_file_edit
+from oneploom.plans.models import DecisionRequest, PlanChange, PlanUnit, TaskPlan, VerificationPlan
+from oneploom.plans.review import read_review, save_review
+from oneploom.plans.store import prepare_plan
 from oneploom.platforms.windows import files
 from oneploom.projects.loading import load_connection
 from oneploom.wiki.analysis_store import AnalysisStore
@@ -39,7 +46,7 @@ class RequirementsArgumentsTests(unittest.TestCase):
         review = ["reconstruct", "--scope", ".", "--review"]
         for invalid in (["--retry"], ["--requirements"], ["--chat", "--json"], ["--review"],
                         ["--model-id", "simple"], ["--summary"], ["--history", "1"], ["--max-documents", "1"],
-                        ["--", "--profile=example"], ["-1"], ["0"], ["abc"], ["list"]):
+                        ["--", "--profile=example"], ["-1"], ["0"], [str(2**63)], ["abc"], ["list"]):
             with self.subTest(invalid=invalid), self.assertRaises(Problem):
                 parse_args([*review, *invalid])
         for invalid in (["--plan", "--retry"], ["--requirements", "--chat", "--json", "--retry",
@@ -281,6 +288,93 @@ class RequirementsCommandTests(ConnectionFixture, unittest.TestCase):
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
         self.use_local_review()
         return first
+
+    def approved_edit(self, first, path, body, *, apply=True):
+        identifier = str(uuid4())
+        target = {"project_id": "project-a", "project_root": str(self.root),
+                  "wiki_root": str(self.wiki), "wiki_identity": files.directory_identity(self.wiki)}
+        request = {"operation": "wiki.reconstruct", "analysis_id": first["record"]["id"],
+                   "analysis_ref": first["analysis_ref"]}
+        task = TaskPlan(identifier, identifier + "-plan", target, request, "문서 반영", {}, {})
+        before = asdict(files.observe_file(path)) if path.exists() else None
+        change = PlanChange("document", 0, "modify" if before else "create",
+                            {"role": "requirements", "path": path.name, "before": before,
+                             "after_sha256": sha256(body).hexdigest(), "after_size": len(body)})
+        unit = PlanUnit("payment", "required", "not_required", "not_required", {}, (change,))
+        decision = identifier + "-decision"
+        with self.tx(write=True) as db:
+            prepare_plan(db, task, revision=0, units=(unit,),
+                         verification=VerificationPlan(identifier + "-checks", "파일 검사", {}, {}, ()))
+            review = read_review(db, [identifier], operation="wiki.reconstruct")
+            save_review(db, review, [DecisionRequest(decision, identifier, task.plan_id)],
+                        decision="approved", evidence={"channel": "terminal", "response": "y"})
+        journal = FileEditJournal.start(self.path.parent, self.root, review, decision_id=decision, change_id="document")
+        if apply:
+            apply_file_edit(journal, body)
+        return journal
+
+    def test_resume_after_two_approved_edits_keeps_citations_and_accepts_the_remaining_answer(self):
+        first = self.reviewed_fixture()
+        number = str(first["record"]["id"])
+        args = self.args
+        self.args = self.args[:3] + ["--resume"]
+        self.query(number, terminal=Terminal("확인 1 2\n보류 3 4\n저장\n"), code=0)
+        body = self.document.read_bytes().replace(b"100", b"Price: 100")
+        self.approved_edit(first, self.document, body)
+        latest = body.replace(b"Price:", b"Price in KRW:")
+        self.approved_edit(first, self.document, latest)
+        resumed = self.query(number, code=0)
+        self.assertEqual(resumed["items"], first["items"])
+        self.assertEqual(resumed["applied_documents"], 1)
+        self.assertEqual(resumed["citation_basis"], "before_application")
+        reply = {"review_ref": resumed["review_ref"],
+                 "changes": [{"action": "correct", "item": 3, "text": "배송비는 2,500원입니다."}]}
+        after = self.query(number, "--input", "-", body=json.dumps(reply), code=0)
+        self.assertEqual(after["feedback"]["draft"]["from_user"], [3])
+        self.assertEqual(self.query(code=0)["records"][0]["remaining"], [4])
+        self.args = args
+        self.assertEqual(self.query(number, code=0)["review_ref"], after["review_ref"])
+        self.assertEqual(self.query()["reason"], "review_not_found")
+        self.assertEqual(self.document.read_bytes(), latest)
+        self.send.assert_called_once()
+
+    def test_resume_requires_the_actual_result_and_verified_original_even_when_text_lengths_match(self):
+        first = self.reviewed_fixture()
+        number = str(first["record"]["id"])
+        self.args = self.args[:3] + ["--resume"]
+        body = self.document.read_bytes().replace(b"100", b"100 KRW")
+        journal = self.approved_edit(first, self.document, body, apply=False)
+        self.assertEqual(self.query(number)["reason"], "document_write_pending")
+        apply_file_edit(journal, body)
+        self.document.write_bytes(body.replace(b"100", b"101"))
+        self.assertEqual(self.query(number)["reason"], "resume_source_changed")
+        self.document.write_bytes(body)
+        _, progress, _ = journal.record()
+        backup = journal.state_root / progress["directory"] / "before"
+        backup.write_bytes(backup.read_bytes().replace(b"100", b"101"))
+        self.assertEqual(self.query(number)["reason"], "edit_backup_changed")
+        self.assertEqual(self.document.read_bytes(), body)
+        self.send.assert_called_once()
+
+    def test_resume_does_not_adopt_an_edit_from_a_different_analysis(self):
+        first = self.reviewed_fixture()
+        self.approved_edit({**first, "analysis_ref": "a" * 64}, self.document,
+                           self.document.read_bytes().replace(b"100", b"100 KRW"))
+        self.args = self.args[:3] + ["--resume"]
+        self.assertEqual(self.query(str(first["record"]["id"]))["reason"], "resume_source_changed")
+        self.send.assert_called_once()
+
+    def test_resume_excludes_own_new_document_only_from_original_evidence(self):
+        self.args = [v for v in self.args if v not in ("--feature", "payment")]
+        first = self.reviewed_fixture()
+        number = str(first["record"]["id"])
+        self.args = self.args[:3] + ["--resume"]
+        created = self.wiki / "new.md"
+        self.approved_edit(first, created, b"# Newly documented\n")
+        self.assertEqual(self.query(number, code=0)["items"], first["items"])
+        created.write_bytes(b"# Edited by the team\n")
+        self.assertEqual(self.query(number)["reason"], "resume_source_changed")
+        self.send.assert_called_once()
 
     def test_resume_discovers_open_questions_and_keeps_original_scope_from_another_folder(self):
         self.args.extend(["--document", "rules.md", "--max-documents", "2"])
