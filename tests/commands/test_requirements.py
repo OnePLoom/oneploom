@@ -25,6 +25,13 @@ from tests.test_cli import Terminal
 
 
 class RequirementsArgumentsTests(unittest.TestCase):
+    def test_number_only_review_cannot_override_parts_of_a_saved_selection(self):
+        for options in ([], ["7", "--feature", "payment"], ["7", "--document", "rules.md"],
+                        ["7", "--exclude", "private"]):
+            with self.subTest(options=options), self.assertRaises(Problem) as failure:
+                parse_args(["reconstruct", "--review", *options])
+            self.assertEqual(failure.exception.reason, "scope_required")
+
     def test_resume_cannot_change_selection_or_start_an_analysis(self):
         for options in (["--scope", "."], ["--feature", "shop"], ["--exclude", "tmp"],
                         ["--review"], ["--retry"], ["--requirements"], ["--json", "--chat"],
@@ -276,6 +283,10 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.args = args
         self.assertEqual(self.query(number, code=0)["review_ref"], after["review_ref"])
         self.assertEqual(self.query()["reason"], "review_not_found")
+        self.args = args[:3] + ["--review", number]
+        by_number = self.query(code=0)
+        self.assertEqual(by_number["review_ref"], after["review_ref"])
+        self.assertEqual(by_number["citation_basis"], "before_application")
         self.assertEqual(self.document.read_bytes(), latest)
         self.send.assert_called_once()
 
@@ -286,6 +297,9 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         body = self.document.read_bytes().replace(b"100", b"100 KRW")
         journal = self.approved_edit(first, self.document, body, apply=False)
         self.assertEqual(self.query(number)["reason"], "document_write_pending")
+        self.args[-1] = "--review"
+        self.assertEqual(self.query(number)["reason"], "document_write_pending")
+        self.args[-1] = "--resume"
         apply_file_edit(journal, body)
         self.document.write_bytes(body.replace(b"100", b"101"))
         self.assertEqual(self.query(number)["reason"], "resume_source_changed")
@@ -343,6 +357,33 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
             self.assertEqual(original, (self.code.read_bytes(), self.document.read_bytes(), self.mapping.read_bytes()))
         self.send.assert_called_once()
 
+    def test_number_reopens_a_completed_review_without_repeating_selection_or_expanding_it(self):
+        self.args.extend(["--document", "rules.md", "--max-documents", "2"])
+        self.args.extend(["--exclude", str(self.wiki / "private.md")])
+        candidate = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        number = str(candidate["record"]["id"])
+        self.use_local_review()
+        self.args = self.args[:3] + ["--review", number]
+        with contextlib.chdir(self.code.parent):
+            self.assertEqual(self.query(code=0)["review_ref"], candidate["review_ref"])
+            screen = self.query(terminal=Terminal("정정 1 가격은 200원\n저장\n"), code=0)
+            self.assertNotIn("검토 명령", screen)
+            self.assertEqual(self.query(code=0)["review_ref"], candidate["review_ref"])
+            self.query("--edit", terminal=Terminal("확인 1\n저장\n"), code=0)
+            reviewed = self.query(code=0)
+            self.assertFalse(reviewed["can_resume"])
+            self.assertEqual(reviewed["targets"]["max_documents"], 2)
+            self.assertEqual(reviewed["targets"]["features"], ["payment"])
+            self.assertEqual(reviewed["targets"]["documents"][0]["path"], "rules.md")
+            reply = json.dumps({"review_ref": reviewed["review_ref"],
+                                "changes": [{"action": "correct", "item": 1, "text": "금액은 120원"}]})
+            saved = self.query("--input", "-", body=reply, code=0)
+            self.assertEqual(saved["feedback"]["answers"][0]["text"], "금액은 120원")
+            self.assertEqual(self.query("--input", "-", body=reply)["reason"], "review_changed")
+            self.code.write_bytes(b"price = 101\n")
+            self.assertEqual(self.query()["reason"], "resume_source_changed")
+        self.send.assert_called_once()
+
     def test_resume_blocks_overwriting_accepted_decisions_and_skips_resolved_records(self):
         first = self.reviewed_fixture()
         number = str(first["record"]["id"])
@@ -354,7 +395,15 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
                        {"action": "add", "text": "새 정책"}):
             body = json.dumps({"review_ref": review["review_ref"], "changes": [change]})
             self.assertEqual(self.query(number, "--input", "-", body=body)["reason"], "resume_answer_mismatch")
-        self.query(number, terminal=Terminal("정정 3 배송비는 2,500원\nn\n"), code=4)
+        screen = self.query(number, terminal=Terminal("정정 3 배송비는 2,500원\n남은 항목\nn\n"), code=4)
+        self.assertNotIn("기본 가격은 100원", screen)
+        self.assertIn("보류 1건", screen)
+        self.assertIn("기본 요구 · 정정 4", screen)
+        self.assertNotIn("확인 4", screen)
+        remaining = screen.split("남은 항목 ·")[-1]
+        self.assertIn("쿠폰 차감", remaining)
+        self.assertNotIn("배송비", remaining)
+        self.assertIn("보류 0건", remaining)
         self.assertEqual(self.query(number, code=0)["review_ref"], review["review_ref"])
         self.query(number, terminal=Terminal("정정 3 배송비는 2,500원\n정정 4 쿠폰 적용 이후\n저장\n"), code=0)
         self.assertEqual(self.query(code=0)["records"], [])
@@ -377,6 +426,8 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
             db.execute("UPDATE current_connection SET revision=revision+1")
         self.assertEqual(self.query(code=0)["records"], [])
         self.assertEqual(self.query(number)["reason"], "resume_not_found")
+        self.args[-1] = "--review"
+        self.assertEqual(self.query(number)["reason"], "review_not_found")
         self.send.assert_called_once()
 
     def test_resume_keeps_same_topic_candidates_separate_and_rejects_crossed_answers(self):
@@ -413,8 +464,16 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         with self.tx(write=True) as db:
             db.execute("UPDATE requirement_analyses SET candidate=?,result_sha256=?", (text, entry.digest(text)))
         self.assertEqual(self.query(code=0)["records"], [])
+        self.args[-1] = "--review"
+        self.assertEqual(self.query(str(entry.id))["reason"], "review_not_found")
         self.args = review_args
-        self.assertEqual(self.query(code=0)["items"], first["items"])
+        review = self.query(code=0)
+        self.assertEqual(review["items"], first["items"])
+        self.assertFalse(review["saved_scope"])
+        screen = self.query(terminal=Terminal(""), code=0)
+        self.assertIn("처음 지정한 --scope", screen)
+        self.assertNotIn("--resume", screen)
+        self.assertNotIn("--draft", screen)
         self.send.assert_called_once()
 
     def test_local_review_needs_no_handles_above_project_or_wiki(self):
@@ -631,6 +690,13 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertIn("25,000원", compared)
         self.assertIn("2,500원", compared)
         self.assertIn("음수는 거절", accepted)
+        self.query("--edit", terminal=Terminal("보류 4\n저장\n"), code=0)
+        self.args = self.args[:3] + ["--resume", str(first["record"]["id"])]
+        screen = self.query(terminal=Terminal("취소\n"), code=4)
+        self.assertIn("문서는 15,000원", screen)
+        self.assertIn("코드는 25,000원", screen)
+        self.assertIn("기본 요구 · 정정 4", screen)
+        self.assertNotIn("음수는 거절", screen)
         self.send.assert_called_once()
 
     def test_missing_boundary_test_is_not_a_missing_policy(self):

@@ -4,7 +4,7 @@ from dataclasses import replace
 
 from ..errors import Problem
 from ..projects.config import parse_json
-from ..wiki.feedback import Decision, invalid_feedback, review_changed
+from ..wiki.feedback import CONFIRMABLE, Decision, invalid_feedback, review_changed
 from ..wiki.requirements import Basis
 from ..wiki.resumption import check_answers
 from ..wiki.screening import MAX_INPUT_BYTES
@@ -31,11 +31,16 @@ def _show_policy(answer, *, held=False):
         print("     지정한 원문과 변경 내용은 --draft에서 대조하세요.")
 
 
-def print_draft(items, summary):
+def print_draft(items, summary, *, remaining=None):
     """보기와 재조회에서 같은 번호로 기대 동작과 원래 근거를 대조한다."""
     draft = summary["draft"]
     answers = {answer["item"]: answer for answer in summary["answers"]}
     accepted = sorted(draft["from_candidate"] + draft["from_user"])
+    comparisons = draft["compare"]
+    if remaining is not None:
+        accepted = [number for number in accepted if number in remaining]
+        comparisons = [link for link in comparisons
+                       if link["item"] in remaining or not remaining.isdisjoint(link["conflicts"])]
     if accepted:
         print(f"채택한 기대 동작 {len(accepted)}건")
         for number in accepted:
@@ -50,9 +55,9 @@ def print_draft(items, summary):
                 if action == Decision.CORRECTED:
                     print(f"     원래 {_original(items[number - 1])}")
             _show_policy(answer)
-    if draft["compare"]:
+    if comparisons:
         print("충돌과 근거가 겹치는 확인 항목 · 별도 정책으로 확정하지 않고 조건별로 대조")
-        for link in draft["compare"]:
+        for link in comparisons:
             number = link["item"]
             conflicts = ", ".join(map(str, link["conflicts"]))
             print(f"  {number}. [충돌 {conflicts}와 대조] {_original(items[number - 1])}")
@@ -91,6 +96,25 @@ def print_questions(questions, checks):
     if pending:
         print(f"남은 세부 질문 {len(pending)}건 · 답변 {pending[0]} <조건과 단위를 포함한 한 문장>")
         print("지금 답할 질문만 작성하고 저장하세요. 답하지 않은 질문은 다음에 이어갈 수 있습니다.")
+
+
+def print_remaining(draft, items, checks):
+    """원래 번호와 필요한 상위 조건만 유지한 채 현재 열려 있는 질문을 보여 준다."""
+    questions = [q for q in draft.questions(checks) if q["answer"] is None]
+    summary = draft.summary(items)
+    pending = summary["draft"]["pending"]
+    deferred = summary["draft"]["deferred"]
+    print(f"남은 항목 · 미검토 {len(pending)}건 · 보류 {len(deferred)}건 · 세부 질문 {len(questions)}건")
+    remaining = set(pending + deferred).union(q["item"] for q in questions)
+    print_draft(items, summary, remaining=remaining)
+    print_questions(questions, checks)
+    if pending or deferred:
+        number = (pending or deferred)[0]
+        confirm = number <= len(items) and items[number - 1]["basis"] in CONFIRMABLE
+        options = f"확인 {number}  /  " if confirm else ""
+        print(f"기본 요구 · {options}정정 {number} <현재 기준>  /  보류 {number}")
+    elif not questions:
+        print("답할 질문이 없습니다. 입력한 의견을 반영하려면 저장하세요.")
 
 
 def read_response(stream, before, items, *, resuming=False):
@@ -147,13 +171,14 @@ def edit(stream, before, items, *, checks=(), resuming=False):
         raise Problem("feedback_input_required", "직접 입력할 수 있는 터미널에서 실행하거나 "
                       "--review --json --input -를 사용하세요.", 3)
     print("\n원래 분석과 근거는 보존합니다. 검토 의견만 이 프로젝트의 로컬 DB에 저장합니다.")
-    print("  확인 1 2  /  보류 3  /  정정 4 15,000원부터 무료 배송")
-    print("  현재 답에 시행 조건이 있으면  시행 4 2027-01 20,000원부터 무료 배송")
-    print("  기존 기준을 고치려면 정정 후  원문 4 교체할 문장 그대로  ·  문서 반영 전 변경안을 확인합니다.")
     if resuming:
+        print_remaining(before, items, checks)
         print("  미검토·보류 항목과 답이 남은 세부 질문만 입력하세요. 여러 답을 한 번에 저장할 수 있습니다.")
     else:
+        print("  확인 1 2  /  보류 3  /  정정 4 15,000원부터 무료 배송")
         print("  추가 도서산간은 별도 요금  /  나머지 확인  ·  미검토인 기존 문서와 관찰만 확인합니다. 추정·미확인·충돌은 남겨 둡니다.")
+    print("  시행 조건은 시행 <항목 번호> <시작일 또는 연월> <기준>, 기존 문장 교체는 정정 후 원문 <항목 번호> <교체할 문장 전체>")
+    print("  남은 항목  ·  미답변과 보류만 확인합니다.  보기  ·  전체 의견을 확인합니다.")
     print("  저장  ·  의견을 한 번에 저장합니다.  취소 또는 n  ·  이번 입력을 버립니다.")
     draft = before
     while True:
@@ -162,6 +187,9 @@ def edit(stream, before, items, *, checks=(), resuming=False):
         if not raw or raw.strip().casefold() in ("취소", "n", "no", "q"):
             raise Problem("user_cancelled", "검토를 취소했습니다. 이번 입력은 저장하지 않았습니다.", 4)
         line = raw.strip()
+        if line == "남은 항목":
+            print_remaining(draft, items, checks)
+            continue
         if line == "보기":
             print_draft(items, draft.summary(items))
             print_questions(draft.questions(checks), checks)

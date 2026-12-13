@@ -81,7 +81,12 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query("--input", "-", body=stale)["reason"], "review_changed")
         overwrite = json.dumps({"review_ref": partial["review_ref"], "changes": [dict(reply, question=1)]})
         self.assertEqual(self.query("--input", "-", body=overwrite)["reason"], "resume_answer_mismatch")
-        self.query(terminal=Terminal("답변 1.2 도서산간은 3,000원 추가\n취소\n"), code=4)
+        screen = self.query(terminal=Terminal("답변 1.2 도서산간은 3,000원 추가\n남은 항목\n취소\n"), code=4)
+        self.assertIn("기본 배송비 2,500원", screen)
+        self.assertIn("1.2 [답변 대기]", screen)
+        self.assertNotIn("1.1 [답변 완료]", screen)
+        self.assertNotIn("가격을 100으로", screen)
+        self.assertIn("답할 질문이 없습니다", screen)
         self.assertEqual(self.query(code=0)["review_ref"], partial["review_ref"])
         self.args = root + ["--draft", number]
         held = self.query(code=0)

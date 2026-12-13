@@ -55,9 +55,9 @@ def _display_review(review, record):
         print_uncited(uncited[:_PREVIEW_LIMIT])
     if max(len(checks), len(uncited)) > _PREVIEW_LIMIT:
         print(f"근거와 미인용 구간은 각각 {_PREVIEW_LIMIT}개까지 표시했습니다. "
-              f"전체 목록은 같은 범위의 --review {record}에서 확인하세요.")
+              f"전체 목록 확인 · oneploom reconstruct --review {record}")
     if review["conflict_links"] or uncited:
-        print(f"근거 확인과 의견 보완은 같은 범위의 --review {record} --edit로 진행하세요.")
+        print(f"근거 확인과 의견 보완 · oneploom reconstruct --review {record} --edit")
 
 
 def _display(plan):
@@ -90,7 +90,7 @@ def _display(plan):
     _display_review(plan["review"], plan["record"])
     if plan["compare"]:
         print("기존 저장 내용과 다시 비교해야 하는 항목:", *plan["compare"])
-        print(f"기존 기준을 정정하려면 같은 범위의 --review {plan['record']} --edit에서 원문 번호 뒤에 교체할 문장 전체를 적으세요. "
+        print(f"기존 기준을 정정하려면 oneploom reconstruct --review {plan['record']} --edit에서 원문 번호 뒤에 교체할 문장 전체를 적으세요. "
               "지정한 문장을 확인할 수 없거나 이미 반영한 답이 바뀌었으면 현재 문서와 대조하세요.")
     if plan["held"]:
         print("미검토·보류 또는 근거 대조가 남은 항목:", *plan["held"])

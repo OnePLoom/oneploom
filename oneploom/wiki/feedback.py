@@ -12,6 +12,9 @@ from .requirements import Basis, SourceRole, valid_statement
 from .screening import MAX_INPUT_BYTES
 
 
+CONFIRMABLE = (Basis.DOCUMENTED, Basis.OBSERVED)
+
+
 class Decision(StrEnum):
     PENDING = "pending"
     CONFIRMED = "confirmed"
@@ -202,7 +205,7 @@ class Feedback:
                 raise ValueError
             if number < len(items):
                 if (action == Decision.ADDED or action == Decision.CONFIRMED
-                        and items[number]["basis"] not in (Basis.DOCUMENTED, Basis.OBSERVED)):
+                        and items[number]["basis"] not in CONFIRMABLE):
                     raise ValueError
             elif action not in (Decision.ADDED, Decision.DEFERRED) or not text:
                 raise ValueError
@@ -258,7 +261,7 @@ class Feedback:
             elif action == "defer" and change.keys() == {"action", "item"}:
                 answers[position] = replace(answers[position], decision=Decision.DEFERRED)
             elif action == "confirm" and change.keys() == {"action", "item"} and index <= len(items):
-                if items[position]["basis"] not in (Basis.DOCUMENTED, Basis.OBSERVED):
+                if items[position]["basis"] not in CONFIRMABLE:
                     raise Problem("expectation_required", "추정·미확인·충돌은 그대로 확정하지 않습니다. "
                                   "기대 동작을 정정하거나 해당 번호를 보류하세요.", 3)
                 answers[position] = Answer(Decision.CONFIRMED, conditions=answers[position].conditions)
@@ -267,7 +270,7 @@ class Feedback:
         if confirm_remaining:
             for index, item in enumerate(items):
                 if (answers[index].decision == Decision.PENDING
-                        and item["basis"] in (Basis.DOCUMENTED, Basis.OBSERVED)):
+                        and item["basis"] in CONFIRMABLE):
                     answers[index] = Answer(Decision.CONFIRMED, conditions=answers[index].conditions)
         if not changes and not confirm_remaining:
             raise invalid_feedback()

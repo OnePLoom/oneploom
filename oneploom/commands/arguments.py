@@ -61,7 +61,7 @@ def parse_args(argv):
     preview.add_argument("--plan", action="store_true", help="현재 Codex 목록에서 모델을 고르고 범위·착수량과 본문 점검 결과 확인. 분석과 저장 없음")
     preview.add_argument("--requirements", action="store_true", help="현재 원문과 공통 지침 확인 후 동의한 경우만 요구사항 후보 분석. WIKI 저장 없음")
     preview.add_argument("--review", metavar="N", nargs="?", type=int, action="append",
-                         help="같은 범위와 원문의 요구사항 후보를 로컬에서 검토. 여러 건이면 표시된 기록 번호로 선택")
+                         help="로컬 후보 검토. 기록 번호만 주면 저장한 범위를 그대로 사용하며, 번호를 모르면 --scope로 조회")
     preview.add_argument("--resume", metavar="N", nargs="?", type=int, action="append",
                          help="미검토·보류, 남은 세부 질문과 저장 중단 조회. 기록 번호로 재개하고 답변 1.1처럼 질문별로 입력")
     preview.add_argument("--draft", metavar="N", type=int, action="append",
@@ -194,7 +194,11 @@ def parse_args(argv):
             if not (args.preview or args.choices or check_contents) and (args.scope or args.exclude or args.feature):
                 parser.error("source selection requires preview, inspection or choices")
             if check_contents and not args.scope:
-                raise Problem("scope_required", "본문을 확인할 코드 경로를 --scope로 지정하세요. 현재 폴더는 --scope . 입니다.", 2)
+                if not args.review or args.review_id is None:
+                    raise Problem("scope_required", "본문을 확인할 코드 경로를 --scope로 지정하세요. 현재 폴더는 --scope . 입니다.", 2)
+                if args.exclude or args.feature or args.document:
+                    raise Problem("scope_required", "기록 번호만 쓰면 저장한 범위를 그대로 엽니다. "
+                                  "선택 조건을 직접 지정하려면 원래 --scope와 제외·기능·문서를 함께 입력하세요.", 2)
             if args.effort and not args.model_id:
                 raise Problem("model_required", "추론 강도와 함께 현재 목록의 --model-id를 지정하세요.", 2)
             for option in ("model_id", "effort"):
