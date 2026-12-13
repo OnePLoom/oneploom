@@ -615,12 +615,12 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.send.assert_called_once()
 
     def test_many_optional_references_use_local_review_without_more_requests(self):
-        self.code.write_bytes(b"limit = 100\nquote()\nsettle()\nsecond()\nnotify()\n")
-        names = ["견적", "저장", "보존", "알림"]
+        self.code.write_bytes(b"limit = 100\nvalidate()\nsave()\narchive()\nnotify()\n")
+        names = ["검사", "저장", "보존", "알림"]
         self.candidate["source_checks"] = [
             {"role": "outside_scope", "reason": f"{name} 내부 처리는 확인하지 않았습니다.", "related": [1],
              "evidence": {"source": 1, "line": index, "quote": call}}
-            for index, (name, call) in enumerate(zip(names, ("quote()", "settle()", "second()", "notify()")), 2)]
+            for index, (name, call) in enumerate(zip(names, ("validate()", "save()", "archive()", "notify()")), 2)]
         output = self.query(terminal=Terminal("y\n"), code=0)
         self.assertIn("전체 연결 확인 · oneploom reconstruct --review 1", output)
         self.assertIn("저장 내부 처리", output)
@@ -987,7 +987,7 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.document.read_bytes(), b"# Api\n100\n# Extra\nEXCLUDED_SECOND\n")
 
     def test_review_distinguishes_sections_of_the_same_file_and_unresolved_claims(self):
-        self.document.write_bytes(b"# Common\r\nwon\r\n# Api\r\n90\r\n# Extra\r\nEXCLUDED_SECOND\r\n")
+        self.document.write_bytes(b"# Common\r\nms\r\n# Api\r\n90\r\n# Extra\r\nEXCLUDED_SECOND\r\n")
         self.write_json(self.mapping, {"entries": [
             dict(root="wiki", role=role, scope=scope, path="rules.md", section=title)
             for role, scope, title in (("contract", "common", "Common"), ("requirements", "primary", "Api"),

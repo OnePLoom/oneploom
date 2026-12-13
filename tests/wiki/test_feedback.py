@@ -21,13 +21,13 @@ class FeedbackTests(unittest.TestCase):
         self.assertEqual(blank.reference, self.blank.reference)
         pending = blank.apply(self.items, [self.current, self.next_rule], True)
         self.assertEqual(open_items(pending), [1, 2])
-        first = {"action": "answer", "item": 1, "question": 1, "text": "영업일 기준"}
+        first = {"action": "answer", "item": 1, "question": 1, "text": "달력 일수 기준"}
         partial = pending.apply(self.items, [first], False)
         check_answers(pending, partial)
         self.assertEqual(open_items(partial), [1, 2])
         self.assertEqual(partial, Feedback.restore("digest", self.items, 2, partial.values(), checks=checks))
         self.assertEqual(partial.questions(checks), [
-            {"item": 1, "question": 1, "source_check": 2, "answer": "영업일 기준"},
+            {"item": 1, "question": 1, "source_check": 2, "answer": "달력 일수 기준"},
             {"item": 2, "question": 1, "source_check": 2, "answer": None},
             {"item": 1, "question": 2, "source_check": 4, "answer": None}])
         final = partial.apply(self.items, [dict(first, question=2, text="마감일 자정까지")], False)

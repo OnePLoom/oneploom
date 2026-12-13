@@ -30,7 +30,7 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.staff.mkdir()
         self.hidden = self.staff / "notes.txt"
         self.hidden.write_text("EXCLUDED_STAFF")
-        self.code.write_bytes(b"# billing\nlimit = 50\n")
+        self.code.write_bytes(b"# timing\nlimit = 50\n")
         self.commit("EXCLUDED_OLD_TITLE")
         self.code.write_bytes(b"limit = 100\n")
         self.hidden.write_text("EXCLUDED_ARCHIVE")
