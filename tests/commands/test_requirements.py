@@ -1120,6 +1120,17 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.send.side_effect = Problem("analysis_unconfirmed", "상태 확인", 3)
         self.assert_pending("analysis_unconfirmed")
 
+    def test_unconfirmed_requirements_scope_is_bound_to_its_attempt(self):
+        self.send.side_effect = KeyboardInterrupt
+        self.assert_pending("user_cancelled", code=4)
+        self.args = self.args[:3] + ["--resume"]
+        row, = self.query(code=0)["records"]
+        self.assertIn("요구사항 분석", self.query(str(row["id"]))["message"])
+        with self.tx(write=True) as db:
+            db.execute("UPDATE requirement_analyses SET pending_scope='{}'")
+        self.assertEqual(self.query()["reason"], "invalid_analysis_record")
+        self.send.assert_called_once()
+
     def test_cancelled_process_never_silently_restarts(self):
         self.send.side_effect = KeyboardInterrupt
         self.assert_pending("user_cancelled", code=4)

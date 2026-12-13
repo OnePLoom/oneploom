@@ -27,7 +27,7 @@ def _changed():
 def _pending():
     return Problem("analysis_pending", "이전 요청의 응답을 확인하지 못했습니다. 토큰이 이미 사용됐을 수 있습니다. "
                    "같은 범위에서 --review로 기록을 확인하세요. 이전 작업이 끝났고 재전송을 원할 때만 "
-                   "원래 --requirements 명령에 --retry를 추가하세요.", 3)
+                   "원래 복원 명령에 --retry를 추가하세요.", 3)
 
 
 def _invalid():
@@ -109,6 +109,7 @@ class PendingReview:
     reference: str
     write_pending: bool
     analysis_pending: bool
+    full: bool = False
 
 
 def _unfinished_documents(db, number):
@@ -298,18 +299,43 @@ class AnalysisStore:
 
     def reviews(self, workspace, number, *, pending_only):
         """한 조회 시점의 검토 범위를 찾는다. 번호 조회에는 다른 후보를 읽지 않는다."""
-        query = (f"SELECT {_RECORD_FIELDS},{_RESULT_FIELDS} FROM requirement_analyses "
-                 "WHERE candidate IS NOT NULL")
+        query = (f"SELECT {_RECORD_FIELDS},{_RESULT_FIELDS},pending_scope,scope_sha256 "
+                 "FROM requirement_analyses WHERE workspace=?")
+        params = [workspace]
         if number is not None:
             query += " AND analysis_id=?"
+            params.append(number)
         tasks = []
         record_size = len(fields(AnalysisRecord))
         with self._read() as db:
             unfinished = _unfinished_writes(db)
             pending = _unfinished_documents(db, number) if pending_only else set()
-            for row in db.execute(query + " ORDER BY analysis_id", () if number is None else (number,)):
+            if pending_only and number is None:
+                # 완료된 후보 본문과 답변을 매번 역직렬화하지 않는다.
+                active = sorted(pending | {n for n, _ in unfinished})
+                query += " AND (review_open=1 OR candidate IS NULL"
+                if active:
+                    query += " OR analysis_id IN (SELECT value FROM json_each(?))"
+                    params.append(json.dumps(active))
+                query += ")"
+            for row in db.execute(query + " ORDER BY analysis_id", params):
                 entry = AnalysisRecord(*row[:record_size])
-                saved = self._decode(entry, row[record_size:])
+                if not entry.received:
+                    raw, digest = row[-2:]
+                    if raw is None:
+                        continue
+                    if entry.digest(raw) != digest:
+                        raise _invalid()
+                    try:
+                        request = parse_json(raw)
+                        scope = ReviewScope.restore(request["scope"])
+                        if scope.workspace != workspace or type(request["full"]) is not bool:
+                            raise ValueError
+                    except (ValueError, KeyError, TypeError, RecursionError) as error:
+                        raise _invalid() from error
+                    tasks.append(PendingReview(entry, scope, [], digest, False, True, request["full"]))
+                    continue
+                saved = self._decode(entry, row[record_size:-2])
                 scope = saved["scope"]
                 if scope is None or scope.workspace != workspace:
                     continue
@@ -324,9 +350,9 @@ class AnalysisStore:
         with analysis_ownership(entry.source_ref), self._write() as db:
             _check_unfinished(db, entry.id, entry.input_ref)
             cursor = db.execute(
-                "UPDATE requirement_analyses SET review_revision=?,feedback=?,review_ref=? "
+                "UPDATE requirement_analyses SET review_revision=?,feedback=?,review_ref=?,review_open=? "
                 "WHERE analysis_id=? AND input_ref=? AND result_sha256=? AND review_revision=? AND review_ref IS ?",
-                (after.revision, json.dumps(after.values(), ensure_ascii=False), after.reference,
+                (after.revision, json.dumps(after.values(), ensure_ascii=False), after.reference, bool(open_items(after)),
                  entry.id, entry.input_ref, before.candidate_hash, before.revision,
                  before.reference if before.revision else None))
             if cursor.rowcount != 1:
@@ -413,7 +439,8 @@ class AnalysisStore:
                     raise review_changed()
             yield db
 
-    def reserve(self, ref, source_ref, choice, previous, *, parent=None, chat=None, settings=None):
+    def reserve(self, ref, source_ref, choice, previous, *, scope=None, full=False,
+                parent=None, chat=None, settings=None):
         with self._write() as db:
             if parent is not None:
                 row = db.execute(_RECORD + "WHERE analysis_id=? AND source_ref=?",
@@ -436,14 +463,21 @@ class AnalysisStore:
                                     (*labels, ref, source_ref, previous.id, previous.attempts, recheck_of))
             if cursor.rowcount != 1:
                 raise _pending()
-            return AnalysisRecord(*db.execute(_RECORD + "WHERE input_ref=?", (ref,)).fetchone())
+            entry = AnalysisRecord(*db.execute(_RECORD + "WHERE input_ref=?", (ref,)).fetchone())
+            if scope is not None:
+                raw = json.dumps({"scope": scope, "full": full}, ensure_ascii=False, separators=(",", ":"))
+                db.execute("UPDATE requirement_analyses SET workspace=?,pending_scope=?,scope_sha256=? "
+                           "WHERE analysis_id=?", (scope["workspace"], raw, entry.digest(raw), entry.id))
+            return entry
 
     def complete(self, entry, result):
         text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
         with self._write() as db:
-            cursor = db.execute("UPDATE requirement_analyses SET candidate=?, result_sha256=?, received_at=CURRENT_TIMESTAMP "
+            cursor = db.execute("UPDATE requirement_analyses SET candidate=?, result_sha256=?, received_at=CURRENT_TIMESTAMP, "
+                                "pending_scope=NULL, scope_sha256=NULL, review_open=? "
                                 "WHERE input_ref=? AND source_ref=? AND attempts=? AND recheck_of IS ? AND candidate IS NULL",
-                                (text, entry.digest(text), entry.input_ref, entry.source_ref, entry.attempts, entry.recheck_of))
+                                (text, entry.digest(text), bool(result["items"]), entry.input_ref, entry.source_ref,
+                                 entry.attempts, entry.recheck_of))
             if cursor.rowcount != 1:
                 raise _pending()
             return AnalysisRecord(*db.execute(_RECORD + "WHERE analysis_id=?", (entry.id,)).fetchone())

@@ -43,6 +43,25 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         ref = self.query(*flags)["analysis_ref"]
         return self.query(*flags, "--approve-analysis", ref, code=code)
 
+    def test_first_interrupted_full_request_reopens_without_transmission(self):
+        self.send.side_effect = KeyboardInterrupt
+        self.approve("--no-history", "--max-documents", "1", code=4)
+        self.args = self.args[:3] + ["--resume"]
+        row, = self.query(code=0)["records"]
+        self.assertTrue(row["first_pending"])
+        self.assertEqual(row["features"], ["payment"])
+        result = self.query(str(row["id"]))
+        self.assertEqual(result["required"], "check_previous_attempt")
+        self.assertIn("상세 복원", result["message"])
+        self.assertEqual(result["max_documents"], 1)
+        self.assertIsNone(result["history"])
+        self.assertNotIn("--requirements", result["message"])
+        self.assertEqual(result["excludes"], ["payment/skip.py"])
+        self.send.assert_called_once()
+        self.code.write_text("price = 250")
+        self.assertEqual(self.query(str(row["id"]))["reason"], "resume_source_changed")
+        self.send.assert_called_once()
+
     def test_full_scope_preserves_one_call_consent_and_reuses_original_candidate(self):
         single = self.query("--requirements")
         full = self.query()
