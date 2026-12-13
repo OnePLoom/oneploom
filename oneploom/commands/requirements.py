@@ -134,8 +134,11 @@ def print_review(result):
         print_uncited(uncited)
     usage = result["usage"] or {}
     print(f"후보 생성 시 입력 {usage.get('input_tokens', '미확인')} · 출력 {usage.get('output_tokens', '미확인')} 토큰")
-    print(f"의견을 바꾸거나 빠진 요구를 추가하려면 같은 범위로 --review {entry['id']} --edit를 사용하세요.")
-    if set(draft["from_candidate"] + draft["from_user"]).difference(summary["unresolved_items"]):
+    if result["saved_scope"]:
+        print(f"기존 답 수정과 빠진 요구 추가  oneploom reconstruct --review {entry['id']} --edit")
+    else:
+        print(f"저장한 범위가 없습니다. 처음 지정한 --scope와 제외·기능·문서 조건으로 --review {entry['id']} --edit를 사용하세요.")
+    if result["saved_scope"] and set(draft["from_candidate"] + draft["from_user"]).difference(summary["unresolved_items"]):
         print(f"요구사항 생성·보강안 확인  oneploom reconstruct --draft {entry['id']}")
     if result["can_resume"]:
         print(f"터미널에서 남은 질문에 답하는 명령  oneploom reconstruct --resume {entry['id']}")
@@ -161,7 +164,7 @@ def _review_progress(summary, feedback, opinions, scope):
         summary = {**summary, "questions": questions, "unresolved_items": sorted(remaining)}
     return {"review": summary, "feedback": opinions, "review_ref": feedback.reference,
             "status": _review_status(summary, opinions),
-            "can_resume": scope is not None and bool(open_items(feedback))}
+            "saved_scope": scope is not None, "can_resume": scope is not None and bool(open_items(feedback))}
 
 
 def _rejected_candidate(error, usage):
@@ -269,12 +272,17 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
     if not args.draft and (args.edit or args.input):
         before = saved["feedback"]
         if args.edit:
-            print_review(result)
+            if args.resume:
+                print(f"요구사항 기록 {entry.id} · 전체 검토는 oneploom reconstruct --review {entry.id}")
+                if inputs.applied_documents:
+                    print("인용은 첫 저장 전 원문 기준입니다.")
+            else:
+                print_review(result)
             after = feedback.edit(sys.stdin, before, result["items"], checks=result["review"]["source_checks"],
-                                  resuming=bool(pending))
+                                  resuming=bool(args.resume))
         else:
-            after = feedback.read_response(sys.stdin, before, result["items"], resuming=bool(pending))
-        if pending:
+            after = feedback.read_response(sys.stdin, before, result["items"], resuming=bool(args.resume))
+        if args.resume:
             check_answers(before, after)
         inputs.check_current(store.root, connection, args.feature)
         if after != before:

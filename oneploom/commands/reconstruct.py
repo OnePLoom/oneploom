@@ -169,12 +169,12 @@ def _inspection(args, inventory, checks, unavailable, analysis):
     return result, 3 if pending else 0
 
 
-def _resume(root, connection, args):
+def _from_record(root, connection, args):
     store = AnalysisStore.open(root, connection)
     wiki = connection.wiki_root
     with protected_root(root), protected_root(wiki):
         key = workspace_key(store, directory_identity(root), directory_identity(wiki))
-        tasks = store.reviews(key, args.review_id, pending_only=not args.draft)
+        tasks = store.reviews(key, args.review_id, pending_only=bool(args.resume))
     if args.review_id is None:
         # 1건이어도 조회를 저장 동의나 사용자의 답변으로 취급하지 않는다.
         records = [{"id": task.record.id, "recheck_of": task.record.recheck_of,
@@ -189,6 +189,10 @@ def _resume(root, connection, args):
                     "현재 연결에 재개할 검토 항목이 없습니다. 범위를 저장하지 않은 기록은 원래 조건으로 "
                     "--review를 사용하세요. 상세 문서 완료 여부는 별도입니다.")}, 0
     if not tasks:
+        if args.review:
+            raise Problem("review_not_found", "현재 연결에서 번호로 열 수 있는 후보가 없습니다. "
+                          "기록 번호를 확인하거나 원래 --scope와 제외·기능·문서 조건으로 --review를 실행하세요. "
+                          "새 분석은 시작하지 않았습니다.", 3)
         if args.draft:
             raise Problem("draft_not_found", "현재 연결에서 이 검토 기록을 찾지 못했습니다. 원래 범위와 "
                           "--review로 분석 번호를 확인하세요.", 3)
@@ -201,13 +205,14 @@ def _resume(root, connection, args):
     selected.scope = scope.includes
     selected.exclude = scope.excludes + tuple(str(wiki / name) for name in scope.wiki_excludes)
     selected.max_documents = scope.max_documents
-    selected.edit = not args.draft and (args.edit or (not args.json and sys.stdin.isatty()))
+    if args.resume and not args.json and sys.stdin.isatty():
+        selected.edit = True
     return _collect(root, connection, selected, store=store, pending=task)
 
 
 def run(root, args):
-    if args.resume or args.draft:
-        return _resume(root, load_connection(root), args)
+    if args.resume or args.draft or (args.review and not args.scope):
+        return _from_record(root, load_connection(root), args)
     selecting = args.plan or args.requirements
     collecting = args.requirements or args.review is not None
     if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting or collecting):
