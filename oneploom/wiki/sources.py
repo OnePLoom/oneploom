@@ -175,12 +175,10 @@ def _local_entries(root, excludes):
                 yield _entry(root, "wiki", relative)
 
 
-def _unversioned_wiki(query, root, excludes):
+def _ignored_local(query, root, names):
     """WIKI에 .git을 만들거나 다른 저장소의 로컬 규칙을 빌리지 않고 Git으로 판정한다."""
-    entries = list(_local_entries(root, excludes))
-    names = [entry.path for entry in entries if entry.status == SourceStatus.AVAILABLE]
     if not names:
-        return entries
+        return set()
     try:
         with TemporaryDirectory() as metadata:
             query.run("init", "--quiet", "--bare", "--template=", metadata)
@@ -192,8 +190,33 @@ def _unversioned_wiki(query, root, excludes):
     ignored = _names(result.stdout)
     if result.stderr or not ignored.issubset(names) or bool(ignored) != (result.returncode == 0):
         raise Problem("wiki_ignore_unavailable", "WIKI 제외 규칙을 확인하지 못했습니다. Git 설정과 파일 접근 상태를 확인하세요.", 3)
+    return ignored
+
+
+def _unversioned_wiki(query, root, excludes):
+    entries = list(_local_entries(root, excludes))
+    names = [entry.path for entry in entries if entry.status == SourceStatus.AVAILABLE]
+    ignored = _ignored_local(query, root, names)
     return [replace(entry, status=SourceStatus.EXCLUDED, size=None, reason="git_ignored")
             if entry.path in ignored else entry for entry in entries]
+
+
+def check_wiki_destinations(root, wiki, inventory, names):
+    """목록에 아직 없는 파일에도 사용자 제외와 Git 제외를 적용한다."""
+    omitted = [root / name for name in inventory.excludes] + [wiki / name for name in inventory.wiki_excludes]
+    if any((wiki / name).is_relative_to(base) for base in omitted for name in names):
+        raise Problem("wiki_target_excluded", "복원 대상이 제외 범위에 있습니다. 경로와 --exclude를 확인하세요.", 3)
+    query = GitQuery(wiki)
+    status = query.run("rev-parse", "--is-inside-work-tree", allowed=(0, 128))
+    if status.returncode == 0 and status.stdout.strip() == b"true":
+        result = query.run("check-ignore", "--no-index", "--", *names, allowed=(0, 1))
+        ignored = result.returncode == 0 or result.stderr
+    elif status.returncode == 128 and not any((p / ".git").exists() for p in (wiki, *wiki.parents)):
+        ignored = _ignored_local(query, wiki, names)
+    else:
+        raise Problem("wiki_git_unavailable", "WIKI 저장소와 제외 설정을 확인하세요.", 3)
+    if ignored:
+        raise Problem("wiki_target_excluded", "새 문서나 위치표가 Git 제외 대상입니다. WIKI의 제외 규칙을 확인하세요.", 3)
 
 
 def collect_sources(root, wiki, *, cwd, includes=(), excludes=()):

@@ -1,6 +1,6 @@
 """현재 문서의 변경안을 보여 주고 실제 사용자 확인이 있는 범위만 저장한다."""
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 import json
 import os
@@ -10,14 +10,18 @@ import sys
 from ..errors import Problem
 from ..installation.edit_records import EditPhase
 from ..installation.editing import apply_file_edit, finish_interrupted_edit
-from ..installation.wiki_edits import approve_amendment, document_history
+from ..installation.wiki_edits import InterruptedRegistration, approve_amendment, document_history
 from ..platforms.windows.files import observe_stream, protected_file, protected_root
 from ..platforms.windows.ownership import analysis_ownership, directory_ownership
 from ..projects.config import parse_json
 from ..wiki.amendments import propose, requirement_target
 from ..wiki.documents import check_document_target
+from ..wiki.mapping import Role, registered_entries
+from ..wiki.registration import (FIRST_DOCUMENT, HEADING, MAP_PATH, REFERENCE, REQUIREMENTS_PATH,
+                                 binding, check_first_document, registered_content)
 from ..wiki.screening import MAX_INPUT_BYTES
 from ..wiki.selection import document_choices
+from ..wiki.sources import SourceStatus
 from .prompts import confirm
 
 
@@ -28,6 +32,12 @@ def _changed():
 
 def _display(plan):
     print(f"대상 WIKI 문서: {plan['path']} · {plan['section'] or '문서 본문'}")
+    if registration := plan.get("registration"):
+        action = "생성" if registration["action"] == "create" else "기존 항목 유지 후 연결 추가"
+        print(f"새 문서 제목 · {plan['heading']}")
+        print(f"{MAP_PATH} · {action} · common / requirements → wiki/{REQUIREMENTS_PATH}")
+        if plan.get("continue_registration"):
+            print("이미 승인한 범위에서 저장을 확인하지 못한 파일만 이어갑니다.")
     if plan.get("record_only"):
         print("확인한 파일은 승인한 완성본입니다." if plan["record_only"] == EditPhase.APPLIED else
               "확인한 파일은 복원된 원문입니다.")
@@ -57,11 +67,15 @@ def _display(plan):
 
 def _approval(plan, args):
     if not args.json:
+        if plan.get("continue_registration"):
+            return None
         if not sys.stdin.isatty():
             raise Problem("confirmation_required", "터미널에서 변경안을 확인하거나 --json --input -로 "
                           "명시적으로 승인한 변경안을 전달하세요.", 3)
         _display(plan)
         question = "확인 결과를 기록할까요?" if plan.get("record_only") else "표시된 요구사항 변경만 반영할까요?"
+        if plan.get("registration"):
+            question = "표시된 새 문서와 위치표 연결을 함께 반영할까요?"
         response, yes = confirm(sys.stdin, sys.stdout, question, default=False)
         if not yes:
             raise Problem("user_cancelled", "문서 반영을 취소했습니다. 기존 문서와 검토 의견은 그대로입니다.", 4)
@@ -74,6 +88,8 @@ def _approval(plan, args):
         if len(text.encode()) > MAX_INPUT_BYTES:
             raise ValueError
         request = parse_json(text)
+        if plan.get("continue_registration") and request == {"decision": "continue", "plan_ref": plan["plan_ref"]}:
+            return None
         if (not isinstance(request, dict) or set(request) != {"plan_ref", "decision", "evidence"}
                 or request["decision"] != "approved" or not isinstance(request["evidence"], dict)
                 or set(request["evidence"]) != {"channel", "response"}
@@ -88,13 +104,21 @@ def _approval(plan, args):
     return {**request["evidence"], "input_ref": plan["plan_ref"]}
 
 
-def _prepare(connection, store, inputs, task, result, histories):
-    wiki = connection.wiki_root
-    choices = inputs.choices or document_choices(wiki, inputs.inventory, ())
-    doc, ref = requirement_target(choices, task.scope)
-    path = wiki / doc.path
-    check_document_target(store.root, wiki, doc.path, ref.role)
-    checked = next((f for f in inputs.checks.files if f.entry.root == "wiki" and f.entry.path == doc.path), None)
+@dataclass(frozen=True)
+class DraftFile:
+    detail: dict
+    content: bytes = field(repr=False)
+
+    @classmethod
+    def prepare(cls, role, path, before, content):
+        return cls({"role": role.value, "path": path, "before": asdict(before) if before else None,
+                    "after_sha256": sha256(content).hexdigest(), "after_size": len(content)}, content)
+
+
+def _read_current(wiki, name, inputs):
+    path = wiki / name
+    checked = next((f for f in inputs.checks.files if f.entry.root == "wiki"
+                    and PureWindowsPath(f.entry.path) == PureWindowsPath(name)), None)
     if not checked or not checked.observation:
         raise _changed()
     with protected_file(path, read_shared=True) as stream:
@@ -103,17 +127,47 @@ def _prepare(connection, store, inputs, task, result, histories):
         before, current = observe_stream(stream, path, read_content=True)
     if before != checked.observation:
         raise _changed()
-    previous = histories.get(PureWindowsPath(doc.path))
+    return before, current
+
+
+def _target(store, wiki, inputs, task, histories, registration):
+    has_map = any(e.root == "wiki" and e.path.casefold() == MAP_PATH for e in inputs.inventory.entries)
+    choices = inputs.choices
+    if has_map and not registration:
+        choices = choices or document_choices(wiki, inputs.inventory, ())
+    if choices and any(r.role == Role.REQUIREMENTS for doc in choices.documents for r in doc.references):
+        doc, ref = requirement_target(choices, task.scope)
+        check_document_target(store.root, wiki, doc.path, ref.role)
+        before, current = _read_current(wiki, doc.path, inputs)
+        return doc, ref, before, current, None
+    if histories and not registration:
+        raise _changed()
+    check_document_target(store.root, wiki, REQUIREMENTS_PATH, REFERENCE.role)
+    check_first_document(store.root, wiki, inputs.inventory, task.scope, resuming=bool(registration))
+    before, body = _read_current(wiki, MAP_PATH, inputs) if has_map else (None, None)
+    if registration:
+        before, body = registration.index_before(before, body)
+    index = DraftFile.prepare(Role.INDEX, MAP_PATH, before, registered_content(body))
+    return FIRST_DOCUMENT, REFERENCE, None, HEADING.encode(), index
+
+
+def _prepare(connection, store, inputs, task, result, histories, registration):
+    wiki = connection.wiki_root
+    doc, ref, before, current, index = _target(store, wiki, inputs, task, histories, registration)
+    previous = histories.get(PureWindowsPath(doc.path)) if not index else None
     draft = propose(result, doc, ref, current, previous.answers if previous else {}, sources=inputs.materials.sources)
     target = {"project_id": store.project_id, "project_root": str(store.root), "wiki_root": str(wiki),
               "wiki_identity": inputs.inventory.wiki_identity}
     request = {"operation": "wiki.reconstruct", "analysis_id": task.record.id, "analysis_ref": task.record.input_ref,
                "review_ref": task.reference, "section": ref.section, "scope": ref.scope,
                "answers": {str(item["item"]): item["fingerprint"] for item in draft.changes}}
-    detail = {"role": ref.role.value, "path": doc.path, "before": asdict(before),
-              "after_sha256": sha256(draft.content).hexdigest(), "after_size": len(draft.content)}
+    document = DraftFile.prepare(ref.role, doc.path, before, draft.content)
     change = {"target": target, "request": request}
-    plan_ref = sha256(json.dumps([change, detail], sort_keys=True).encode()).hexdigest()
+    fingerprint = [change, document.detail]
+    if index:
+        request["registration"] = binding()
+        fingerprint.append(index.detail)
+    plan_ref = sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
     changes = [{k: v for k, v in item.items() if k not in ("fingerprint", "replaces")} for item in draft.changes]
     plan = {"operation": "wiki.reconstruct", "stage": "requirement_draft", "status": "needs_input",
             "record": task.record.id, "path": doc.path, "section": ref.section, "scope": ref.scope,
@@ -121,11 +175,15 @@ def _prepare(connection, store, inputs, task, result, histories):
             "replacements": [item for item in changes if "before" in item],
             "held": draft.held, "compare": draft.compared, "reused": draft.reused, "remaining": task.remaining,
             "message": "변경안을 확인한 후 같은 --draft 번호에 --apply를 붙이세요. 아직 저장하지 않았습니다."}
-    if histories:
+    if histories and not registration:
         plan["citation_basis"] = "before_application"
     if draft.changes:
         plan["plan_ref"] = plan_ref
-    return plan, draft.content, change, detail, choices
+        if index:
+            plan["heading"] = HEADING.strip()
+            plan["registration"] = {"path": MAP_PATH, "entry": binding(),
+                                    "action": "modify" if index.detail["before"] else "create"}
+    return plan, document, change, index
 
 
 def _completed(plan, outcome, message):
@@ -164,14 +222,31 @@ def check_interruption(args, store, task, interrupted, choices):
     return _completed(plan, result, message)
 
 
+def _check_registration(wiki, inputs):
+    allowed = {PureWindowsPath(e.path) for e in inputs.inventory.entries
+               if e.root == "wiki" and e.status == SourceStatus.AVAILABLE}
+    entries, _ = registered_entries(wiki, allowed_maps=allowed | {PureWindowsPath(MAP_PATH)})
+    if not any(e.root == "wiki" and e.role == REFERENCE.role and e.scope == REFERENCE.scope
+               and e.path == REQUIREMENTS_PATH and not e.section and e.source == MAP_PATH for e in entries):
+        raise _changed()
+
+
 def run(connection, args, store, inputs, task, result, histories, interrupted):
     root, wiki = store.root, connection.wiki_root
+    registration = interrupted if isinstance(interrupted, InterruptedRegistration) else None
     with protected_root(root), protected_root(wiki):
-        plan, content, change, detail, choices = _prepare(connection, store, inputs, task, result, histories)
+        plan, document, change, index = _prepare(connection, store, inputs, task, result, histories, registration)
     if interrupted:
-        if "plan_ref" not in plan or not interrupted.matches(change["request"], detail):
+        edit = registration.document if registration else interrupted
+        if "plan_ref" not in plan or not edit.matches(change["request"], document.detail):
             raise _changed()
-        plan["retry_write"] = True
+        if registration:
+            if not index or not registration.index.matches(change["request"], index.detail):
+                raise _changed()
+            plan["continue_registration"] = True
+            plan["message"] = f"이미 승인한 저장을 --draft {task.record.id} --apply로 이어가세요."
+        else:
+            plan["retry_write"] = True
     if "plan_ref" not in plan:
         if args.apply and args.input:
             raise _changed()
@@ -182,16 +257,23 @@ def run(connection, args, store, inputs, task, result, histories, interrupted):
     evidence = _approval(plan, args)
     with analysis_ownership(task.record.source_ref), directory_ownership(root), directory_ownership(wiki):
         inputs.check_current(root, connection, task.scope.features)
-        if not inputs.choices and document_choices(wiki, inputs.inventory, ()) != choices:
-            raise _changed()
+        if index:
+            check_first_document(root, wiki, inputs.inventory, task.scope, resuming=bool(registration))
         if interrupted:
             if (document_history(store, task.record, draft=True)[1] != interrupted
                     or store.load(task.record)["feedback"].reference != task.reference):
                 raise _changed()
-            journal = interrupted.journal
+            journals = ((registration.document.journal, registration.index.journal)
+                        if registration else (interrupted.journal,))
         else:
-            journal = approve_amendment(store, change, detail, evidence)
-        outcome = apply_file_edit(journal, content)
+            journals = approve_amendment(store, change, document.detail, evidence,
+                                         index=index.detail if index else None)
+        if not registration or not registration.saved:
+            outcome = apply_file_edit(journals[0], document.content)
+        if index:
+            outcome = apply_file_edit(journals[1], index.content)
+            _check_registration(wiki, inputs)
+            return _completed(plan, outcome, "새 요구사항과 위치표 연결을 저장하고 다시 확인했습니다. 전체 복원 완료는 별도입니다.")
     return _completed(plan, outcome, "승인한 요구사항을 문서에 반영하고 다시 읽어 확인했습니다. 전체 복원 완료는 별도입니다.")
 
 

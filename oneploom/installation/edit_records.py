@@ -18,6 +18,7 @@ from ..projects.connection import resolve_connection
 from ..projects.exclusion import protected_state_exclusion
 from ..state.database import SCHEMA_VERSION, transaction
 from ..wiki.documents import check_document_target
+from ..wiki.registration import MAP_CHANGE, MAP_PATH, REQUIREMENTS_PATH, binding
 
 
 @unique
@@ -88,7 +89,17 @@ def _file_intent(db, root, scope, operation, change_id):
     if set(details) != expected:
         raise Problem("invalid_edit_request", "파일 경로, 수정 전후의 관측과 WIKI 문서의 역할을 확인하세요.", 2)
     relative = _relative(details["path"])
-    if kind == "wiki":
+    if kind == "wiki" and change_id == MAP_CHANGE:
+        document = scope["changes"][0]
+        if (len(scope["changes"]) != 2 or document["id"] != "requirements" or document["action"] != "create"
+                or document["unit_id"] != change["unit_id"] or document["target"] != "file"
+                or document["details"].get("path") != REQUIREMENTS_PATH
+                or document["details"].get("role") != "requirements"
+                or details["role"] != "index" or details["path"] != MAP_PATH
+                or scope["request"].get("registration") != binding()):
+            raise Problem("invalid_wiki_registration", "첫 요구사항과 함께 승인한 위치표 연결만 저장할 수 있습니다.", 3)
+        check_document_target(root, folder, REQUIREMENTS_PATH, "requirements")
+    elif kind == "wiki":
         check_document_target(root, folder, relative, details["role"])
     creating = change["action"] == "create"
     if creating and details["before"] is not None:
@@ -126,57 +137,63 @@ class FileEditJournal:
         if (state_root != root / ".oneploom" / "state" or not isinstance(review, PlanReview)
                 or review.operation not in ("project.install", "wiki.reconstruct") or len(review.plans) != 1):
             raise Problem("invalid_edit_request", "프로젝트 현용 상태와 단일 파일 변경 계획이 필요합니다.", 2)
-        ref, = review.plans
         with directory_ownership(root), protected_state_exclusion(root), transaction(
                 state_root / "state.db", db_id=review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
-            current = read_review(db, [ref.task_id], operation=review.operation)
-            if current.scope_json != review.scope_json or current.db_id != review.db_id:
-                raise Problem("plan_changed", "확인한 파일 변경 계획이 달라졌습니다. 현재 계획을 다시 확인해 주세요.", 3)
-            decision = read_current_decision(db, ref.plan_id)
-            if decision is None or (decision[0], decision[3], decision[4]) != (decision_id, PlanDecision.APPROVED, review.sha256):
-                raise Problem("edit_not_approved", "현재 파일 변경 계획의 확인이 없습니다. 파일을 수정하지 않습니다.", 3)
-            scope = json.loads(current.scope_json)["plans"][0]
-            if scope["request"].get("operation") != review.operation:
-                raise Problem("invalid_edit_request", "변경 계획과 요청의 작업 종류가 다릅니다.", 2)
-            unit_id, intent = _file_intent(db, root, scope, review.operation, change_id)
-            creating = intent["before"] is None
-            rows = db.execute("SELECT f.attempt_id,f.intent_json,f.result_json FROM file_edits f JOIN attempts a ON a.id=f.attempt_id "
-                              "WHERE a.plan_id=? AND f.change_id=? ORDER BY a.sequence DESC", (ref.plan_id, change_id)).fetchall()
-            retry = False
-            if rows:
-                if any(json.loads(row[1]) != intent for row in rows):
-                    raise Problem("edit_record_conflict", "같은 파일 변경의 기존 기록이 다릅니다. 새 사본을 늘리지 않습니다.", 3)
-                result = json.loads(rows[0][2]) if rows[0][2] else None
-                retry = result is not None and result["status"] == EditPhase.RESTORED
-                if not retry:
-                    return cls(state_root, review.db_id, rows[0][0], change_id)
-                db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE id=? AND state='prepared'",
-                           (datetime.now(timezone.utc).isoformat(), rows[0][0]))
-            existing = db.execute("SELECT id,state FROM attempts WHERE plan_id=? AND unit_id=? AND kind='apply' AND state='prepared'",
-                                  (ref.plan_id, unit_id)).fetchall()
-            if existing:
-                if len(existing) != 1 or existing[0][1] != "prepared":
-                    raise Problem("edit_attempt_conflict", "같은 단위의 적용 상태를 먼저 확인해 주세요.", 3)
-                attempt_id = existing[0][0]
-            else:
-                attempt_id = str(uuid4())
-                sequence = db.execute("SELECT coalesce(max(sequence),0)+1 FROM attempts WHERE task_id=?", (ref.task_id,)).fetchone()[0]
-                now = datetime.now(timezone.utc).isoformat()
-                db.execute("INSERT INTO attempts(id,task_id,plan_id,unit_id,kind,sequence,input_json,state,reason,created_at) "
-                           "VALUES(?,?,?,?,'apply',?,?,'prepared','프로젝트 자산 저장',?)",
-                           (attempt_id, ref.task_id, ref.plan_id, unit_id, sequence,
-                            json_object({"scope_hash": review.sha256, "decision_id": decision_id}), now))
-            db.execute("INSERT INTO attempt_changes VALUES(?,?,?,?)", (attempt_id, ref.plan_id, unit_id, change_id))
-            progress = {"phase": EditPhase.PREPARING.value}
-            if not creating:
-                progress["directory"] = "edit-" + str(uuid4())
-            db.execute("INSERT INTO file_edits VALUES(?,?,?,?,NULL)",
-                       (attempt_id, change_id, json_object(intent), json_object(progress)))
-            if creating:
-                order = db.execute("SELECT coalesce(max(write_order),0)+1 FROM attempt_files WHERE task_id=?", (ref.task_id,)).fetchone()[0]
-                db.execute("INSERT INTO attempt_files(attempt_id,change_id,slot,task_id,write_order,root,path,before_presence,"
-                           "after_presence,after_sha256,observation) VALUES(?,?,'target',?,?,?,?,'missing','file',?,'pending')",
-                           (attempt_id, change_id, ref.task_id, order, intent["target"], intent["path"], intent["after_sha256"]))
+            return cls.start_in_transaction(db, root, review, decision_id=decision_id, change_id=change_id)
+
+    @classmethod
+    def start_in_transaction(cls, db, root, review, *, decision_id, change_id):
+        """실행 소유와 제외를 확인한 같은 트랜잭션에서 승인한 파일마다 중단 기록을 준비한다."""
+        state_root = root / ".oneploom" / "state"
+        ref, = review.plans
+        current = read_review(db, [ref.task_id], operation=review.operation)
+        if current.scope_json != review.scope_json or current.db_id != review.db_id:
+            raise Problem("plan_changed", "확인한 파일 변경 계획이 달라졌습니다. 현재 계획을 다시 확인해 주세요.", 3)
+        decision = read_current_decision(db, ref.plan_id)
+        if decision is None or (decision[0], decision[3], decision[4]) != (decision_id, PlanDecision.APPROVED, review.sha256):
+            raise Problem("edit_not_approved", "현재 파일 변경 계획의 확인이 없습니다. 파일을 수정하지 않습니다.", 3)
+        scope = json.loads(current.scope_json)["plans"][0]
+        if scope["request"].get("operation") != review.operation:
+            raise Problem("invalid_edit_request", "변경 계획과 요청의 작업 종류가 다릅니다.", 2)
+        unit_id, intent = _file_intent(db, root, scope, review.operation, change_id)
+        creating = intent["before"] is None
+        rows = db.execute("SELECT f.attempt_id,f.intent_json,f.result_json FROM file_edits f JOIN attempts a ON a.id=f.attempt_id "
+                          "WHERE a.plan_id=? AND f.change_id=? ORDER BY a.sequence DESC", (ref.plan_id, change_id)).fetchall()
+        retry = False
+        if rows:
+            if any(json.loads(row[1]) != intent for row in rows):
+                raise Problem("edit_record_conflict", "같은 파일 변경의 기존 기록이 다릅니다. 새 사본을 늘리지 않습니다.", 3)
+            result = json.loads(rows[0][2]) if rows[0][2] else None
+            retry = result is not None and result["status"] == EditPhase.RESTORED
+            if not retry:
+                return cls(state_root, review.db_id, rows[0][0], change_id)
+            db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE id=? AND state='prepared'",
+                       (datetime.now(timezone.utc).isoformat(), rows[0][0]))
+        existing = db.execute("SELECT id,state FROM attempts WHERE plan_id=? AND unit_id=? AND kind='apply' AND state='prepared'",
+                              (ref.plan_id, unit_id)).fetchall()
+        if existing:
+            if len(existing) != 1 or existing[0][1] != "prepared":
+                raise Problem("edit_attempt_conflict", "같은 단위의 적용 상태를 먼저 확인해 주세요.", 3)
+            attempt_id = existing[0][0]
+        else:
+            attempt_id = str(uuid4())
+            sequence = db.execute("SELECT coalesce(max(sequence),0)+1 FROM attempts WHERE task_id=?", (ref.task_id,)).fetchone()[0]
+            now = datetime.now(timezone.utc).isoformat()
+            db.execute("INSERT INTO attempts(id,task_id,plan_id,unit_id,kind,sequence,input_json,state,reason,created_at) "
+                       "VALUES(?,?,?,?,'apply',?,?,'prepared','프로젝트 자산 저장',?)",
+                       (attempt_id, ref.task_id, ref.plan_id, unit_id, sequence,
+                        json_object({"scope_hash": review.sha256, "decision_id": decision_id}), now))
+        db.execute("INSERT INTO attempt_changes VALUES(?,?,?,?)", (attempt_id, ref.plan_id, unit_id, change_id))
+        progress = {"phase": EditPhase.PREPARING.value}
+        if not creating:
+            progress["directory"] = "edit-" + str(uuid4())
+        db.execute("INSERT INTO file_edits VALUES(?,?,?,?,NULL)",
+                   (attempt_id, change_id, json_object(intent), json_object(progress)))
+        if creating:
+            order = db.execute("SELECT coalesce(max(write_order),0)+1 FROM attempt_files WHERE task_id=?", (ref.task_id,)).fetchone()[0]
+            db.execute("INSERT INTO attempt_files(attempt_id,change_id,slot,task_id,write_order,root,path,before_presence,"
+                       "after_presence,after_sha256,observation) VALUES(?,?,'target',?,?,?,?,'missing','file',?,'pending')",
+                       (attempt_id, change_id, ref.task_id, order, intent["target"], intent["path"], intent["after_sha256"]))
         return cls(state_root, review.db_id, attempt_id, change_id)
 
     def record(self):

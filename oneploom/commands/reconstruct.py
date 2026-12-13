@@ -10,7 +10,7 @@ from ..codex.discovery import discover_codex
 from ..codex.models import read_model_catalog
 from ..codex.options import parse_options
 from ..errors import Problem
-from ..installation.wiki_edits import document_history
+from ..installation.wiki_edits import InterruptedAmendment, document_history
 from ..platforms.windows.files import directory_identity, protected_root
 from ..projects.loading import load_connection
 from ..wiki.analysis_store import AnalysisStore
@@ -299,7 +299,7 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
             if pending or args.review is not None and args.review_id is not None:
                 store = store or AnalysisStore.open(root, connection)
                 originals, interrupted = _previous_documents(store, inventory, args, pending)
-                if interrupted:
+                if isinstance(interrupted, InterruptedAmendment):
                     completion = drafts.check_interruption(args, store, pending, interrupted,
                                                           choices or document_choices(wiki, inventory, ()))
                     if completion:
