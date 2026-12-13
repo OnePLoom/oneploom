@@ -53,7 +53,7 @@ class ModelTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="oneploom-models-")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve(strict=True)
         self.script = self.root / "server.py"
         self.script.write_text(SERVER, encoding="utf-8")
         self.scenario, self.log = self.root / "scenario.json", self.root / "requests.jsonl"
