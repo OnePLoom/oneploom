@@ -19,6 +19,7 @@ from ..projects.exclusion import protected_state_exclusion
 from ..state.database import SCHEMA_VERSION, transaction
 from ..wiki.documents import check_document_target
 from ..wiki.registration import MAP_CHANGE, MAP_PATH, REQUIREMENTS_PATH, binding
+from ..wiki.mapping import Role
 
 
 @unique
@@ -76,6 +77,46 @@ def _edit_target(db, root, target, operation):
     return kind, folder, identity, connection[2]
 
 
+def _check_map(root, wiki, scope, change):
+    """위치표 변경은 같은 승인에서 실제로 만드는 WIKI 본문에만 연결한다."""
+    def invalid():
+        return Problem("invalid_wiki_registration", "같이 승인한 새 문서의 위치 연결만 저장할 수 있습니다.", 3)
+
+    details = change["details"]
+    if details["role"] != Role.INDEX or details["path"] != MAP_PATH or scope["changes"][-1] != change:
+        raise invalid()
+    documents = scope["changes"][:-1]
+    request = scope["request"]
+    entries = request.get("registrations")
+    if entries is None:
+        if (len(documents) != 1 or documents[0]["id"] != "requirements"
+                or request.get("registration") != binding()):
+            raise invalid()
+        entries = [binding()]
+    if not isinstance(entries, list) or not entries:
+        raise invalid()
+    pending = {}
+    for doc in documents:
+        if doc["target"] != "file" or doc["unit_id"] != change["unit_id"]:
+            raise invalid()
+        name, role = doc["details"].get("path"), doc["details"].get("role")
+        check_document_target(root, wiki, name, role)
+        if doc["action"] == "create":
+            pending[name] = role
+    connected = set()
+    for entry in entries:
+        if (not isinstance(entry, dict) or set(entry) != {"scope", "role", "root", "path"}
+                or entry["root"] != "wiki" or not isinstance(entry["path"], str) or entry["path"] not in pending
+                or not isinstance(entry["scope"], str) or not entry["scope"].strip()
+                or not entry["scope"].isprintable() or entry["role"] not in list(Role) or entry["role"] == Role.INDEX
+                or (entry["role"] == Role.REQUIREMENTS or entry["path"] == REQUIREMENTS_PATH) and entry != binding()):
+            raise invalid()
+        if entry["role"] == pending[entry["path"]]:
+            connected.add(entry["path"])
+    if connected != set(pending):
+        raise invalid()
+
+
 def _file_intent(db, root, scope, operation, change_id):
     """생성·수정과 중단 재개에서 같은 승인 항목을 해석한다."""
     kind, folder, identity, project_identity = _edit_target(db, root, scope["target"], operation)
@@ -90,15 +131,7 @@ def _file_intent(db, root, scope, operation, change_id):
         raise Problem("invalid_edit_request", "파일 경로, 수정 전후의 관측과 WIKI 문서의 역할을 확인하세요.", 2)
     relative = _relative(details["path"])
     if kind == "wiki" and change_id == MAP_CHANGE:
-        document = scope["changes"][0]
-        if (len(scope["changes"]) != 2 or document["id"] != "requirements" or document["action"] != "create"
-                or document["unit_id"] != change["unit_id"] or document["target"] != "file"
-                or document["details"].get("path") != REQUIREMENTS_PATH
-                or document["details"].get("role") != "requirements"
-                or details["role"] != "index" or details["path"] != MAP_PATH
-                or scope["request"].get("registration") != binding()):
-            raise Problem("invalid_wiki_registration", "첫 요구사항과 함께 승인한 위치표 연결만 저장할 수 있습니다.", 3)
-        check_document_target(root, folder, REQUIREMENTS_PATH, "requirements")
+        _check_map(root, folder, scope, change)
     elif kind == "wiki":
         check_document_target(root, folder, relative, details["role"])
     creating = change["action"] == "create"
@@ -232,6 +265,7 @@ class FileEditJournal:
         if intent != approved:
             raise Problem("edit_record_conflict", "승인한 경로, 역할 또는 수정 전후 정보가 중단 기록과 다릅니다. "
                           "기존 파일을 보존하고 변경 계획을 다시 확인하세요.", 3)
+        return scope
 
     def save(self, progress, *, result=None, backup=None):
         """파일 입출력 사이의 짧은 COMMIT. 완료 관측은 실제 재읽기 뒤에만 전달한다."""

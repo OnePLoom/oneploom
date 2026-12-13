@@ -17,7 +17,7 @@ from ..platforms.windows.files import protected_root
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.loading import load_connection
 from ..wiki import details
-from ..wiki.analysis_store import AnalysisRecord, AnalysisStore, Chat, ChatSettings, DocumentAnalysis
+from ..wiki.analysis_store import AnalysisRecord, AnalysisStore, Chat, ChatSettings, DocumentAnalysis, document_revision
 from ..wiki.feedback import Decision, review_changed
 from ..wiki.inspection import Inspection, recheck_inputs
 from ..wiki.requirements import Materials, SCHEMA, SourceRole, record, review
@@ -309,11 +309,13 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         result.update(_review_progress(result["review"], current, opinions, saved["scope"]),
                       message=("검토 의견을 로컬에 저장했습니다. 원래 후보와 WIKI는 그대로입니다."
                                if after != before else "검토 의견에 변경이 없습니다."))
-    if not args.draft:
-        steps = store.documents(entry)
-        if steps:
-            goals = details.targets(inputs.materials.sources, plan["targets"]["features"], bool(args.document))
-            result["details"] = document_analysis.Work(goals, inputs.materials.sources, saved, entry, steps).summary(result)
+    steps = store.documents(entry)
+    if steps:
+        goals = details.targets(inputs.materials.sources, plan["targets"]["features"], bool(args.document))
+        result["details"] = document_analysis.Work(goals, inputs.materials.sources, saved, entry, steps).summary(result)
+        if args.draft:
+            result["document_batch"] = document_revision(
+                (step.unit, step.input_ref, step.attempts, step.result_digest) for step in steps.values())
     return result, code
 
 

@@ -131,6 +131,9 @@ class Work:
             documents.append({"unit": number, "path": job.path, "targets": job.targets, "items": items,
                               "reused": number not in self.started, "usage": step.result["usage"]})
         pending = self.remaining()
+        missing = set(range(1, len(result["items"]) + 1)) - cited
+        if not pending:
+            details.recover_observations(documents, self.coverage, result["items"], missing, held)
         uncertain = [n for n in pending if n in self.steps]
         if uncertain:
             action = ("응답 미확인입니다. 실행 종료와 사용량을 확인하세요. 재전송을 원할 때만 "
@@ -146,7 +149,7 @@ class Work:
                 "run_usage": _usage(calls),
                 "unconfirmed": uncertain, "started": self.started,
                 "routing_usage": self.steps[0].result["usage"] if self.coverage and self.steps[0].result else None,
-                "unlinked_requirements": sorted(set(range(1, len(result["items"]) + 1)) - cited),
+                "unlinked_requirements": sorted(missing),
                 "action": action}
 
 
@@ -160,6 +163,8 @@ def display(summary):
         print(f"\n{document['path'] or roles} · " + ("기존 후보" if document["reused"] else "새 후보"))
         for item in document["items"]:
             label = "보류" if item["held"] else "검토"
+            if item.get("origin") == "requirement_observation":
+                label = "첫 분석의 관찰로 보완"
             links = ", ".join(str(n) for n in item["related"])
             print(f"  [{label} · {item['basis']}] {item['statement']}" + (f" (요구 {links})" if links else ""))
             for ref in item["evidence"]:

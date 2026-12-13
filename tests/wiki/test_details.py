@@ -4,7 +4,7 @@ import copy
 import unittest
 
 from oneploom.errors import Problem
-from oneploom.wiki import details
+from oneploom.wiki import detail_changes, details
 
 
 class DetailsTests(unittest.TestCase):
@@ -57,6 +57,35 @@ class DetailsTests(unittest.TestCase):
             coverage, jobs = details.plan(self.candidate, self.goals, self.sources, self.saved)
             self.assertEqual([entry["status"] for entry in coverage], [a, b])
             self.assertEqual(jobs, [])
+
+    def test_missing_observation_needs_an_unambiguous_new_owner_and_independent_code(self):
+        rows = [{"basis": "observed", "statement": "음수 주문액은 거부한다.",
+                 "evidence": [{"root": "code", "path": "order.py", "line": 2}]}]
+        routing = [{"related": [1]}]
+        job = {"unit": 1, "path": None, "targets": [{"target": 1, "role": "contract"}], "items": []}
+        for docs, held in (([job], {1}), ([job, dict(job, unit=2)], set()),
+                           ([dict(job, path="policy.md")], set()),
+                           ([dict(job, targets=[{"target": 1, "role": "decision"}])], set()),
+                           ([dict(job, items=rows)], set())):
+            missing = {1}
+            details.recover_observations(docs, routing, rows, missing, held)
+            self.assertEqual(missing, {1})
+            self.assertEqual(job["items"], [])
+        missing = {1}
+        details.recover_observations([job], routing, rows, missing, set())
+        self.assertFalse(missing)
+        self.assertEqual(job["items"][0]["origin"], "requirement_observation")
+        self.assertEqual(job["items"][0]["statement"], rows[0]["statement"])
+
+    def test_only_roles_backed_by_the_saved_sentences_are_registered(self):
+        routing = {1: {"sources": [1], "related": [1]}, 4: {"sources": [2], "related": [2]}}
+        targets = [{"target": 1, "role": "contract"}, {"target": 4, "role": "evidence"}]
+        job = {"path": None, "targets": targets, "items": [
+            {"held": False, "related": [1], "evidence": [{"root": "code", "path": "src/item.py", "line": 1}]},
+            {"held": True, "related": [2], "evidence": [{"root": "code", "path": "src/retry.py", "line": 1}]}]}
+        self.assertEqual(detail_changes.supported_targets(job, routing, self.sources), targets[:1])
+        job["items"][1]["held"] = False
+        self.assertEqual(detail_changes.supported_targets(job, routing, self.sources), targets)
 
     def test_invalid_owner_source_or_missing_role_cannot_create_work(self):
         for invalid in ({"owner": 1}, {"owner": 0}, {"owner": True}, {"owner": 7},

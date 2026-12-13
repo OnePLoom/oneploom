@@ -7,7 +7,7 @@ import json
 
 from ..errors import Problem
 from .mapping import Role
-from .requirements import ITEM_SCHEMA, object_schema, record, review, valid_statement
+from .requirements import Basis, ITEM_SCHEMA, object_schema, record, review, valid_statement
 
 
 class Disposition(StrEnum):
@@ -172,6 +172,44 @@ def plan(candidate, goals, sources, saved):
         parts = [sources[n - 1] for n in sorted(indexes)]
         jobs.append(Job(first, coverage[first - 1]["path"], group, parts, sorted(links)))
     return coverage, jobs
+
+
+def recover_observations(documents, coverage, requirements, missing, held):
+    """선별했지만 상세 응답에서 빠진 직접 관찰만 원래 근거와 함께 복원한다."""
+    eligible = {}
+    owners = {}
+    occupied = set()
+
+    def locations(item):
+        return {(ref["root"], ref["path"], ref["line"]) for ref in item["evidence"]}
+
+    for number, item in enumerate(requirements, 1):
+        if number in held:
+            occupied.update(locations(item))
+    for doc in documents:
+        for item in doc["items"]:
+            occupied.update(locations(item))
+        for goal in doc["targets"]:
+            route = coverage[goal["target"] - 1]
+            for number in route["related"]:
+                owners.setdefault(number, set()).add(doc["unit"])
+                if not doc["path"] and goal["role"] in (Role.ARCHITECTURE, Role.CONTRACT):
+                    eligible[number] = doc
+
+    for number in sorted(missing - held):
+        doc = eligible.get(number)
+        if not doc or len(owners[number]) != 1:
+            continue
+        item = requirements[number - 1]
+        refs = locations(item)
+        if (item["basis"] != Basis.OBSERVED or not refs or not refs.isdisjoint(occupied)
+                or any(root != "code" for root, _, _ in refs)):
+            continue
+        # 원래 후보의 설명을 바꾸거나 코드 관찰을 채택한 정책으로 승격하지 않는다.
+        doc["items"].append({**item, "related": [number], "held_for": [], "held": False,
+                             "origin": "requirement_observation"})
+        occupied.update(refs)
+        missing.remove(number)
 
 
 def check_document(candidate, job, *, stored=False):

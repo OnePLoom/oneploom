@@ -64,7 +64,7 @@ def _check_file(root, entry, document, prepare, collect, history=None):
         return FileCheck(entry, None if finding else observation, finding, sections)
     # 현재 파일의 관측은 그대로 유지한다. 이전 검토의 줄 번호와 인용 대조에만 원문을 쓴다.
     if history is not None:
-        body = history.original(observation)
+        body = history.original(observation, body)
         if body is None:
             return FileCheck(entry, observation, None, sections)
         finding, sections = _screen(document, body)
@@ -94,7 +94,10 @@ def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None,
         if entry.root == "wiki" and allowed is not None:
             document = allowed.get(PureWindowsPath(entry.path))
             if document is None:
-                continue
+                # 중단 시 승인한 새 파일은 이미 생겼지만 아직 위치표에서 찾을 수 없다.
+                history = remaining.get(PureWindowsPath(entry.path))
+                if not history or not history.awaiting_registration:
+                    continue
         original = remaining.pop(PureWindowsPath(entry.path), None) if entry.root == "wiki" else None
         checks.append(_check_file(roots[entry.root], entry, document, prepare, collect, original))
     if remaining:
