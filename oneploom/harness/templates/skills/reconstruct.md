@@ -49,6 +49,7 @@ description: WIKI 복원과 --resume 재개, 보류한 질문에 대한 자연�
 - `registration`이 있으면 `heading`과 새로 만들 문장, `map.json` 생성 또는 기존 목록에 추가할 `entry` 한 건을 함께 보여 주고 한 번만 승인받는다. 위치표는 명령이 등록하고 대조한다.
 - 사용자가 제시한 변경안의 반영에 명시적으로 동의한 경우에만 `oneploom reconstruct --draft N --apply --json --input -`에 `{"plan_ref":"방금 확인한 값","decision":"approved","evidence":{"channel":"agent","response":"y"}}`를 UTF-8 표준 입력으로 전달한다. y는 실제 승인을 나타낸다. 검토 답변, 분석 동의나 무응답으로 대신하지 않는다. 이전 값이 거부되면 자동 재승인하지 않는다.
 - `applied`는 표시한 요구사항의 반영이다. 미처리와 관계 검토, 다른 문서의 복원 여부를 따로 구분한다. 문서 보강을 위해 코드, 설정과 위치표를 직접 편집하지 않는다.
+- `followup.documents`와 `followup.verification`은 같은 기록에서 실제 저장한 항목과 연결된 원래 문서와 검사 위치다. 재조회가 `unchanged`여도 이 연결과 `review.uncited_sources`를 확인한다. 검사 근거와 검증 미확인을 구분한다. 연결이 없다고 누락이 없다고 단정하지 않는다.
 - 관련 계약·예시·검증에서 같은 조건에 의존한 보류와 누락을 다시 대조한다. 후속 분석은 승인해 저장한 WIKI 중 허용된 원문만 사용한다. 대화·의견·보류를 입력하지 않는다. 이전 번호의 `--recheck`에 새 근거를 섞지 않는다.
 
 ## 이전 결과와 중단 확인
