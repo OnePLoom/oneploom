@@ -41,6 +41,23 @@ class DetailsTests(unittest.TestCase):
         expanded, = details.check_document(result, job, stored=True)
         self.assertEqual(expanded["evidence"], [{"root": "wiki", "path": "guide.md", "line": 4}])
 
+    def test_configuration_evidence_stays_with_its_consumer_across_profiles(self):
+        self.sources[0].update(path="Pay.java", text='@Value("${shop.pay.min:5000}") long min;')
+        for path, text in [
+            ("application.yml", "shop:\n  pay:\n    min: 10000\n  retry: 2"),
+            ("application-prod.yml", "shop.pay.min: ${MINIMUM:15000}"),
+            ("application-dev.properties", "shop.pay.min=1000"),
+            ("Settings.java", '@ConfigurationProperties(prefix="shop.pay")'),
+            ("unrelated.properties", "shop.retry=8"),
+        ]:
+            self.sources.append(dict(self.sources[0], source=len(self.sources) + 1, path=path, text=text))
+        _, (job,) = details.plan(self.candidate, self.goals, self.sources, self.saved)
+        self.assertEqual([s["source"] for s in job.sources], [1, 3, 4, 5, 6, 7])
+        self.assertIn("외부 주입", job.prompt(self.saved).decode())
+        # 한 단계 대조 후에도 다른 키로 번지거나 선택에서 빠진 자료를 다시 찾지 않는다.
+        _, (narrow,) = details.plan(self.candidate, self.goals, self.sources[:3], self.saved)
+        self.assertEqual([s["source"] for s in narrow.sources], [1, 3])
+
     def test_document_cannot_add_another_task_or_reference_an_omitted_source(self):
         _, (job,) = details.plan(self.candidate, self.goals, self.sources, self.saved)
         for modified in ({"target": "other.md"}, {"related": [9]}, {"related": [True]},

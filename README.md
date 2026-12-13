@@ -128,6 +128,8 @@ oneploom reconstruct --choices --feature payment
 oneploom reconstruct --preview --scope src/payment --feature payment --document "금액 계약.md" --max-documents 1
 ```
 
+설정에 따라 결과가 달라진다면 필요한 공개 설정도 함께 선택한다. 예를 들어 `--scope src/payment --scope config/public`으로 코드 기본값, 설정과 실제 사용처를 대조할 수 있다. 지정된 배포 대상이 있으면 이를 우선하고, 없으면 운영 설정을 먼저 살펴본다. 파일 이름만으로 운영 중인 값이 확정되지는 않는다. 실행 환경의 변수를 조회하거나 다른 경로를 자동으로 추가하지 않는다.
+
 경로 후보는 이름이 일치하는 위치다. 실제 분석할 코드 범위는 `--scope`로 지정한다. `--document`를 생략하면 요구사항 검토 뒤 범위에 필요한 핵심 문서 전체가 목표다. `--max-documents`는 이번에 시작할 문서 수만 제한한다. 위치표가 없는 프로젝트도 코드 경로만으로 규모를 확인할 수 있다.
 
 새 하네스를 적용한 Codex 대화에서는 `/skills`에서 `oneploom-reconstruct`를 선택하거나 `$oneploom-reconstruct src 폴더에서 private 폴더는 빼고 규모만 보여 줘`처럼 요청한다. 미리보기와 모델 조회는 별도 AI 분석을 시작하지 않는다. 대화 자체는 Codex 사용량에 포함될 수 있다.
