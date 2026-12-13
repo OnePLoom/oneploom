@@ -87,9 +87,9 @@ def partition(sources):
 
 
 def _visible(saved, sources):
-    numbers = {s["source"] for s in sources}
+    visible = {s["source"]: requirements.source_lines(s) for s in sources}
     return [n for n, item in enumerate(saved["items"], 1)
-            if any(ref["source"] in numbers for ref in item["evidence"])]
+            if any(ref["line"] in visible.get(ref["source"], ()) for ref in item["evidence"])]
 
 
 def local_goals(goals, sources):

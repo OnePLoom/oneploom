@@ -17,7 +17,7 @@ from ..installation.wiki_edits import document_history
 from ..platforms.windows.files import protected_root
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.loading import load_connection
-from ..wiki import commit_notes, details
+from ..wiki import batches, commit_notes, details
 from ..wiki.analysis_store import AnalysisRecord, AnalysisStore, Chat, ChatSettings, DocumentAnalysis, document_revision
 from ..wiki.changes import Changes
 from ..wiki.feedback import Decision, review_changed
@@ -227,10 +227,10 @@ def _rejected_candidate(error, usage):
             "reason": error.reason, "message": message, "usage": usage}, error.code
 
 
-def _result(saved, materials, choice, entry, *, reused):
+def _result(saved, materials, choice, entry, *, reused, groups):
     candidate = {"items": saved["items"], "source_checks": saved["source_checks"]}
     items, checks = review(candidate, materials.sources, stored=True)
-    summary = materials.review_summary(candidate, checks)
+    summary = materials.review_summary(candidate, checks, groups=groups)
     opinions = saved["feedback"].summary(items)
     return {"operation": "wiki.reconstruct", "stage": "requirements", "security_review": _SECURITY_REVIEW,
             "analysis": choice, **_review_progress(summary, saved["feedback"], opinions, saved["scope"]),
@@ -340,7 +340,8 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
     inputs.check_current(store.root, connection, args.feature)
     choice = {"model_id": entry.model_id, "name": entry.name, "effort": entry.effort,
               "source": "분석 당시 기록", "quality": "not_verified"}
-    result, code = _result(saved, inputs.materials, choice, entry, reused=True)
+    result, code = _result(saved, inputs.materials, choice, entry, reused=True,
+                           groups=batches.partition(inputs.materials.sources))
     if inputs.applied_documents:
         result["applied_documents"] = inputs.applied_documents
         result["citation_basis"] = "before_application"
@@ -578,9 +579,10 @@ def _after_application(inputs, plan, session, args, policy, wiki):
     original = replace(inputs, materials=materials, applied_documents=len(history))
     if original.source_reference(store, plan) != entry.source_ref:
         return None
-    if _input_reference(entry.source_ref, choice, policy, part_analysis.prepare(materials.sources)[0], session.context, None) != entry.input_ref:
+    prompt, groups = part_analysis.prepare(materials.sources)
+    if _input_reference(entry.source_ref, choice, policy, prompt, session.context, None) != entry.input_ref:
         return None
-    return original, entry
+    return original, entry, groups
 
 
 def run(connection, args, plan, inputs, session):
@@ -604,7 +606,7 @@ def run(connection, args, plan, inputs, session):
         if args.full and not previous:
             batch = _after_application(inputs, plan, session, args, policy, connection.wiki_root)
             if batch:
-                inputs, previous = batch
+                inputs, previous, groups = batch
                 materials, source_ref = inputs.materials, previous.source_ref
                 # 저장 전에 받은 다음 묶음 동의는 변경된 현재 범위에 사용할 수 없다.
                 ref = sha256(f"{previous.input_ref}/{ref}".encode()).hexdigest()
@@ -623,7 +625,7 @@ def run(connection, args, plan, inputs, session):
         if reuse:
             saved = store.load(previous)
             inputs.check_current(root, connection, args.feature)
-            result, code = _result(saved, materials, choice, previous, reused=True)
+            result, code = _result(saved, materials, choice, previous, reused=True, groups=groups)
             if inputs.applied_documents:
                 result.update(applied_documents=inputs.applied_documents, citation_basis="before_application")
             if args.full:
@@ -666,7 +668,7 @@ def run(connection, args, plan, inputs, session):
                 entry = store.complete(entry, saved)
                 inputs.check_current(root, connection, args.feature)
                 saved = store.load(entry)
-                result, code = _result(saved, materials, choice, entry, reused=False)
+                result, code = _result(saved, materials, choice, entry, reused=False, groups=groups)
                 if not args.full:
                     return result, code
                 work = document_analysis.Work(goals, inputs.detail_sources, saved, entry, steps)

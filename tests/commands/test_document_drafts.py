@@ -163,6 +163,9 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         plan = self.prepare()
         self.assertEqual([d["path"] for d in plan["documents"]], ["features/payment.md", "contracts/payment.md"])
         self.assertEqual(len(plan["registration"]["entries"]), 2)
+        self.assertTrue(plan["completion"]["insufficient_targets"])
+        self.assertEqual(plan["completion"]["analyzed_documents"], 2)
+        self.assertNotEqual(plan["completion"]["status"], "complete")
         shown = self.query("--apply", terminal=Terminal("\n"), code=4)
         self.assertIn("contracts/payment.md", shown)
         self.assertEqual(before, (self.mapping.read_bytes(), self.document.read_bytes(), self.code.read_bytes()))
@@ -186,6 +189,8 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.args += ["--max-documents", "1"]
         plan = self.prepare(confirm=False)
         self.assertEqual(len(plan["analysis_remaining"]), 1)
+        self.assertEqual(plan["completion"]["status"], "incomplete")
+        self.assertEqual(plan["completion"]["remaining"], plan["analysis_remaining"])
         self.args = original
         stale = self.query()["analysis_ref"]
         self.args = self.args[:3] + ["--draft", self.number]
