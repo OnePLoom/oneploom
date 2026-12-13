@@ -53,6 +53,20 @@ class Amendment:
     reused: tuple
     compared: tuple
 
+    def review(self, result):
+        """저장 대상과 답변 후에도 막힌 항목의 연결만 원래 분석에서 꺼낸다."""
+        summary = result["review"]
+        opinions = result["feedback"]["draft"]
+        affected = {item["item"] for item in self.changes}
+        affected.update(self.compared)
+        affected.update(self.held)
+        affected.difference_update(opinions["pending"], opinions["deferred"])
+        checks = [check for check in summary["source_checks"] if not affected.isdisjoint(check["related"])]
+        # 여러 항목이 공유하는 근거는 한 번만 보여 준다. 연결 자체가 저장 대상임을 뜻하지 않는다.
+        return {"source_checks": checks, "conflict_links": opinions["compare"],
+                "unresolved_items": sorted(affected.intersection(summary["unresolved_items"])),
+                "uncited_sources": summary["uncited_sources"]}
+
 
 def _proposals(result):
     """기존 문서의 설명을 전사하지 않고, 기대 동작과 보류·미검토를 구분한다."""

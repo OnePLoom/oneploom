@@ -18,7 +18,7 @@ class BundleTests(unittest.TestCase):
                             '"action":"schedule"', '"action":"replace"', "replacements", "승인해 저장한 WIKI",
                             "$OutputEncoding", "UTF8Encoding", "feedback.answers",
                             "feedback.draft", "from_candidate", "from_user", "`compare`", "verification_gap",
-                            "review.source_checks", "review.unresolved_items", "review.uncited_sources",
+                            "review.source_checks", "review.unresolved_items", "review.conflict_links", "review.uncited_sources",
                             "context_action", "set_chat_model", "reset_chat_model", "별도 실행 승인"):
             self.assertIn(instruction, body)
 

@@ -40,6 +40,97 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         return json.dumps({"plan_ref": plan["plan_ref"], "decision": "approved",
                            "evidence": {"channel": "agent", "response": "y"}})
 
+    def test_draft_links_shared_evidence_once_and_holds_only_the_unresolved_rule(self):
+        self.code.write_bytes(b"price = 100\nfee = 2500\nassert price == 100\n")
+        fee = {"source": 1, "line": 2, "quote": "fee"}
+        self.candidate["items"].extend([
+            {"basis": "observed", "statement": "배송비는 2,500원입니다.", "evidence": [fee]},
+            {"basis": "unknown", "statement": "쿠폰 적용 시점", "evidence": [fee]}])
+        self.candidate["source_checks"] = [
+            {"role": "verification", "related": [1], "reason": "기본 가격 검사",
+             "evidence": {"source": 1, "line": 3, "quote": "assert"}},
+            {"role": "verification_gap", "related": [1, 2], "reason": "합계 검사는 확인하지 못했습니다.",
+             "evidence": fee},
+            {"role": "unresolved", "related": [2], "reason": "무료 배송 경계가 빠졌습니다.", "evidence": fee},
+            {"role": "unresolved", "related": [3], "reason": "별도 쿠폰 규칙", "evidence": fee}]
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        number = str(first["record"]["id"])
+        self.use_local_review()
+        self.args = self.args[:3] + ["--resume", number]
+        self.query(terminal=Terminal("확인 1\n확인 2\n보류 3\n저장\n"), code=0)
+        self.args = self.args[:3] + ["--draft", number]
+        plan = self.query(code=0)
+        self.assertEqual([item["item"] for item in plan["additions"]], [1])
+        self.assertEqual(plan["held"], [2, 3])
+        self.assertEqual(plan["review"]["unresolved_items"], [2])
+        self.assertEqual(plan["review"]["source_checks"], first["review"]["source_checks"][:3])
+        self.assertEqual(plan["review"]["uncited_sources"], first["review"]["uncited_sources"])
+        screen = self.query("--apply", terminal=Terminal("y\n"), code=0)
+        self.assertIn("검사 근거", screen)
+        self.assertEqual(screen.count("합계 검사는"), 1)
+        self.assertIn("무료 배송 경계", screen)
+        self.assertNotIn("별도 쿠폰 규칙", screen)
+        self.assertIn("wiki/rules.md:1~2", screen)
+        self.assertIn("--resume " + number, screen)
+        body = self.document.read_text(encoding="utf8")
+        self.assertIn("가격을 100으로", body)
+        for excluded in ("배송비", "합계 검사", "무료 배송", "쿠폰", "order.py"):
+            self.assertNotIn(excluded, body)
+        again = self.query(code=0)
+        self.assertEqual(again["status"], "unchanged")
+        self.assertEqual(again["review"]["unresolved_items"], [2])
+        self.assertEqual(again["review"]["source_checks"], first["review"]["source_checks"][1:3])
+        self.send.assert_called_once()
+
+    def test_reviewed_but_blocked_item_explains_the_conflict_without_requesting_another_answer(self):
+        self.candidate["items"].append({"basis": "conflict", "statement": "원화와 포인트 단위가 다릅니다.",
+                                        "evidence": [self.candidate["items"][0]["evidence"][0],
+                                                     {"source": 2, "line": 2, "quote": "100"}]})
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        number = str(first["record"]["id"])
+        self.use_local_review()
+        self.args = self.args[:3] + ["--resume", number]
+        self.query(terminal=Terminal("확인 1\n정정 2 가격은 원화로 표시합니다.\n저장\n"), code=0)
+        self.args = self.args[:3] + ["--draft", number]
+        plan = self.query(code=0)
+        self.assertEqual(plan["status"], "unchanged")
+        self.assertEqual(plan["remaining"], [])
+        self.assertEqual(plan["review"]["conflict_links"], [{"item": 1, "conflicts": [2]}])
+        screen = self.query(terminal=Terminal(""), code=0)
+        self.assertIn("1번과 인용 위치가 겹치는 충돌 항목: 2", screen)
+        self.assertIn("--review " + number + " --edit", screen)
+        self.assertNotIn("--resume", screen)
+        self.assertNotIn("원화", self.document.read_text(encoding="utf8"))
+        self.send.assert_called_once()
+
+    def test_long_review_prioritizes_unresolved_conditions_and_keeps_all_links_in_json(self):
+        for name in ("tax", "total", "voucher"):
+            (self.code.parent / (name + ".py")).write_text("value = 0\n", encoding="utf-8")
+        self.candidate["source_checks"] = [
+            {"role": "verification_gap", "related": [1], "reason": f"검사 범위 {n}",
+             "evidence": self.candidate["items"][0]["evidence"][0]} for n in range(3)]
+        self.candidate["source_checks"].append({"role": "unresolved", "related": [1],
+                                                  "reason": "세금 포함 여부를 확인하세요.",
+                                                  "evidence": self.candidate["items"][0]["evidence"][0]})
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        number = str(first["record"]["id"])
+        self.use_local_review()
+        self.args = self.args[:3] + ["--resume", number]
+        self.query(terminal=Terminal("확인 1\n저장\n"), code=0)
+        self.args = self.args[:3] + ["--draft", number]
+        plan = self.query(code=0)
+        self.assertEqual(plan["status"], "unchanged")
+        self.assertEqual(plan["remaining"], [])
+        self.assertEqual(len(plan["review"]["source_checks"]), 4)
+        self.assertEqual(len(plan["review"]["uncited_sources"]), 4)
+        screen = self.query(terminal=Terminal(""), code=0)
+        self.assertIn("세금 포함 여부", screen)
+        self.assertEqual(screen.count("검사 범위"), 2)
+        self.assertIn("전체 목록", screen)
+        self.assertIn("--review " + number, screen)
+        self.assertNotIn("--resume", screen)
+        self.send.assert_called_once()
+
     def test_resume_resolves_one_rule_with_a_new_effective_month_and_preserves_its_neighbor(self):
         original = "반품 기간은 7일이다."
         text = f"# Pay\r\n{original} 배송비는 구매자가 부담한다.\r\n# Return\r\nEXCLUDED_REFUND\r\n"

@@ -44,6 +44,7 @@ description: WIKI 복원과 --resume 재개, 보류한 질문에 대한 자연�
 - `write_pending` 또는 `document_write_pending`이면 같은 번호의 `--draft N --json`으로 저장 상태부터 확인한다. `retry_write`는 원문이 그대로라 같은 변경을 이어갈 수 있다. `record_only`는 이미 저장 또는 원상 복원된 파일의 결과만 기록한다. 차이를 알리고 아래 승인 절차를 지킨다. 일부 저장과 후속 편집을 구별할 수 없으면 안내된 비교 경로를 알려 주고 파일을 직접 되돌리지 않는다.
 - `continue_registration`이 있으면 이미 승인한 첫 문서와 위치표의 미완료 저장이다. 사용자가 재개를 요청하면 같은 `--draft N --apply --json --input -`에 `{"plan_ref":"방금 확인한 값","decision":"continue"}`를 전달한다. 이미 승인한 내용을 다시 묻거나 새 동의를 만들어 보내지 않는다.
 - 문서 반영을 요청한 경우 `oneploom reconstruct --draft N --json`으로 적합한 요구사항 원본 하나를 확인한다. 문서와 절, `replacements`의 변경 전후와 `additions`의 추가 문장, 함께 보류한 조건을 보여 준다. `compare`는 기존 결정과 추가 대조가 필요하다. 충돌하는 값을 덧붙이거나 임의로 다른 문서에 쓰지 않는다.
+- `review.source_checks`는 변경하거나 답변 후에도 보류한 항목과 연결된 원래 근거다. `review.unresolved_items`의 미해결 사유와 `review.conflict_links`의 충돌 번호를 알린다. `review.uncited_sources`는 누락 여부를 살필 구간이다. 연결된 항목 전체를 저장하거나 근거를 WIKI에 옮기지 않는다.
 - `registration`이 있으면 `heading`과 새로 만들 문장, `map.json` 생성 또는 기존 목록에 추가할 `entry` 한 건을 함께 보여 주고 한 번만 승인받는다. 위치표는 명령이 등록하고 대조한다.
 - 사용자가 제시한 변경안의 반영에 명시적으로 동의한 경우에만 `oneploom reconstruct --draft N --apply --json --input -`에 `{"plan_ref":"방금 확인한 값","decision":"approved","evidence":{"channel":"agent","response":"y"}}`를 UTF-8 표준 입력으로 전달한다. y는 실제 승인을 나타낸다. 검토 답변, 분석 동의나 무응답으로 대신하지 않는다. 이전 값이 거부되면 자동 재승인하지 않는다.
 - `applied`는 표시한 요구사항의 반영이다. 미처리와 관계 검토, 다른 문서의 복원 여부를 따로 구분한다. 문서 보강을 위해 코드, 설정과 위치표를 직접 편집하지 않는다.
