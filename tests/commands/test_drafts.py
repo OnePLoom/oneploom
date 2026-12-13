@@ -138,7 +138,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         number = str(first["record"]["id"])
         self.use_local_review()
         self.args = self.args[:3] + ["--resume", number]
-        self.query(terminal=Terminal("정정 1 기본 시간은 100\n보류 2\n답변 1.1 센트 단위\n저장\n"), code=0)
+        self.query(terminal=Terminal("정정 1 기본 시간은 100\n보류 2\n답변 1.1 밀리초 단위\n저장\n"), code=0)
         self.args = self.args[:3] + ["--draft", number]
         plan = self.query(code=0)
         self.assertNotIn("followup", plan)
@@ -228,7 +228,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.send.assert_called_once()
 
     def test_reviewed_but_blocked_item_explains_the_conflict_without_requesting_another_answer(self):
-        self.candidate["items"].append({"basis": "conflict", "statement": "분 단위와 포인트 단위가 다릅니다.",
+        self.candidate["items"].append({"basis": "conflict", "statement": "분 단위와 밀리초 단위가 다릅니다.",
                                         "evidence": [self.candidate["items"][0]["evidence"][0],
                                                      {"source": 2, "line": 2, "quote": "100"}]})
         first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
@@ -249,15 +249,20 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.send.assert_called_once()
 
     def test_long_review_prioritizes_unresolved_conditions_and_keeps_all_links_in_json(self):
-        for name in ("tax", "total", "voucher"):
+        for name in ("reader", "timer", "writer"):
             (self.code.parent / (name + ".py")).write_text("value = 0\n", encoding="utf-8")
+        preview = self.query()
+        source, = (number for number, entry in enumerate(preview["sources"], 1)
+                   if entry["root"] == "code" and entry["path"] == "primary/rules.py")
+        evidence = self.candidate["items"][0]["evidence"][0]
+        evidence["source"] = source
         self.candidate["source_checks"] = [
             {"role": "verification_gap", "related": [1], "reason": f"검사 범위 {n}",
-             "evidence": self.candidate["items"][0]["evidence"][0]} for n in range(3)]
+             "evidence": evidence} for n in range(3)]
         self.candidate["source_checks"].append({"role": "unresolved", "related": [1],
-                                                  "reason": "세금 포함 여부를 확인하세요.",
-                                                  "evidence": self.candidate["items"][0]["evidence"][0]})
-        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+                                                "reason": "대기 시간 포함 여부를 확인하세요.",
+                                                "evidence": evidence})
+        first = self.query("--approve-analysis", preview["analysis_ref"], code=0)
         number = str(first["record"]["id"])
         self.use_local_review()
         self.args = self.args[:3] + ["--resume", number]
@@ -269,7 +274,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(len(plan["review"]["source_checks"]), 4)
         self.assertEqual(len(plan["review"]["uncited_sources"]), 4)
         screen = self.query(terminal=Terminal(""), code=0)
-        self.assertIn("세금 포함 여부", screen)
+        self.assertIn("대기 시간 포함 여부", screen)
         self.assertEqual(screen.count("검사 범위"), 2)
         self.assertIn("전체 목록", screen)
         self.assertIn("--review " + number, screen)
@@ -471,7 +476,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.interrupt("_result", plan)
         pending = self.edits()
         index = self.mapping.read_bytes()
-        self.mapping.write_bytes(index.replace(b'Api"', b'Billing"'))
+        self.mapping.write_bytes(index.replace(b'Api"', b'Other"'))
         with patch("oneploom.installation.wiki_edits.InterruptedAmendment.inspect",
                    side_effect=AssertionError("target no longer selected")):
             self.assertEqual(self.query()["reason"], "draft_changed")

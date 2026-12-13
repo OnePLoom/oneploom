@@ -38,15 +38,15 @@ class MappingTests(unittest.TestCase):
         contract = self.code / "contract.json"
         contract.write_text("{}")
         self.save({"entries": [self.entry,
-                              self.entry | {"scope": "checkout", "section": "실제 요구"},
+                              self.entry | {"scope": "validation", "section": "실제 요구"},
                               self.entry | {"scope": "check"},
-                              {"role": "contract", "scope": "checkout", "root": "code", "path": contract.name}]})
+                              {"role": "contract", "scope": "validation", "root": "code", "path": contract.name}]})
         before = self.mapping.read_bytes(), self.document.read_bytes(), contract.read_bytes()
-        result = self.locate(roles=["requirements", "contract"], scopes=["checkout"])
+        result = self.locate(roles=["requirements", "contract"], scopes=["validation"])
         self.assertEqual(result["issues"], [])
         self.assertEqual(len(result["entries"]), 2)
         document = result["entries"][0]
-        self.assertEqual([r["scope"] for r in document["references"]], ["common", "checkout"])
+        self.assertEqual([r["scope"] for r in document["references"]], ["common", "validation"])
         self.assertEqual(document["references"][1]["section_status"], "not_checked")
         self.assertFalse(document["content_read"])
         self.assertNotIn("내용은 조회", json.dumps(result, ensure_ascii=False))
@@ -55,12 +55,12 @@ class MappingTests(unittest.TestCase):
     def test_split_and_single_maps_have_same_document_relationships(self):
         (self.wiki / "maps").mkdir()
         child = self.wiki / "maps/feature.json"
-        extra = self.entry | {"scope": "checkout"}
+        extra = self.entry | {"scope": "validation"}
         self.save({"entries": [self.entry, extra]})
-        single = self.locate(scopes=["checkout"])
+        single = self.locate(scopes=["validation"])
         self.save({"entries": [extra]}, child)
         self.save({"entries": [self.entry], "maps": ["maps/feature.json"]})
-        split = self.locate(scopes=["checkout"])
+        split = self.locate(scopes=["validation"])
         self.assertEqual(split["issues"], [])
         for result in (single, split):
             for entry in result["entries"]:
@@ -69,23 +69,23 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(single, split)
 
     def test_query_lists_only_registered_scopes_and_does_not_read_documents(self):
-        self.save({"entries": [self.entry | {"scope": "장바구니"}, self.entry | {"role": "contract"}]})
+        self.save({"entries": [self.entry | {"scope": "입력 검증"}, self.entry | {"role": "contract"}]})
         with patch.object(Path, "read_text", side_effect=AssertionError("unexpected document read")):
             result = locate_documents(self.code, self.wiki, listing=True)
         self.assertEqual(result["roles"], [role.value for role in Role])
         self.assertEqual(result["registered_roles"], ["contract", "requirements"])
-        self.assertEqual(result["scopes"], ["common", "장바구니"])
+        self.assertEqual(result["scopes"], ["common", "입력 검증"])
 
     def test_unknown_scope_does_not_select_similarly_named_or_all_scopes(self):
-        self.save({"entries": [self.entry | {"scope": "checkout"}]})
-        result = self.locate(scopes=["check"])
+        self.save({"entries": [self.entry | {"scope": "validation"}]})
+        result = self.locate(scopes=["valid"])
         self.assertEqual(result["entries"], [])
         self.assertEqual(self.reasons(result), {"scope_not_registered", "role_not_registered"})
 
     def test_invalid_queries_never_read_maps(self):
         for options in ({"roles": []}, {"roles": ["unknown"]}, {"roles": [{}]},
-                        {"roles": "requirements"}, {"scopes": [""]}, {"scopes": [" checkout"]},
-                        {"scopes": ["checkout\nother"]}, {"listing": True}):
+                        {"roles": "requirements"}, {"scopes": [""]}, {"scopes": [" validation"]},
+                        {"scopes": ["validation\nother"]}, {"listing": True}):
             with self.subTest(options=options), patch("oneploom.wiki.mapping._load") as read:
                 with self.assertRaises(Problem):
                     self.locate(**options)

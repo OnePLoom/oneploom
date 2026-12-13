@@ -59,12 +59,12 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         return self.query("--apply", "--input", "-", body=json.dumps(decision), code=code)
 
     def test_external_call_is_reported_without_adding_a_document_or_an_extra_analysis(self):
-        self.code.write_bytes(b"limit = 100\nsettle(limit)\n")
-        other = self.root / "settlement.py"
-        other.write_text("EXCLUDED_SETTLEMENT")
+        self.code.write_bytes(b"limit = 100\nsave(limit)\n")
+        other = self.root / "storage.py"
+        other.write_text("EXCLUDED_STORAGE")
         reason = "저장 요청 이후의 내부 정규화 규칙은 확인하지 않았습니다."
         self.candidate["source_checks"] = [{"role": "outside_scope", "related": [1], "reason": reason,
-                                            "evidence": {"source": 1, "line": 2, "quote": "settle(limit)"}}]
+                                            "evidence": {"source": 1, "line": 2, "quote": "save(limit)"}}]
         plan = self.prepare()
         self.assertEqual(plan["outside_scope"], {"count": 1, "review": "oneploom reconstruct --review 1"})
         self.assertEqual(len(plan["documents"]), 2)
@@ -81,10 +81,10 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertIn("--scope", screen)
         for path in self.wiki.rglob("*.md"):
             self.assertNotIn(reason, path.read_text(encoding="utf8"))
-        self.assertEqual(other.read_text(), "EXCLUDED_SETTLEMENT")
+        self.assertEqual(other.read_text(), "EXCLUDED_STORAGE")
         self.assertEqual(self.send.call_count, 4)
         for request in self.send.call_args_list:
-            self.assertNotIn(b"EXCLUDED_SETTLEMENT", request.args[-1])
+            self.assertNotIn(b"EXCLUDED_STORAGE", request.args[-1])
 
     def test_one_document_cannot_cover_a_missing_link_in_another(self):
         def missing(*args):

@@ -114,7 +114,7 @@ class AmendmentTests(unittest.TestCase):
     def test_common_or_ambiguous_target_cannot_silently_receive_a_feature_change(self):
         scope = SimpleNamespace(features=("primary",), documents=())
         common = DocumentChoice("README.md", (Reference("common", Role.REQUIREMENTS, ""),), frozenset())
-        other = DocumentChoice("billing.md", (self.ref,), frozenset())
+        other = DocumentChoice("additional.md", (self.ref,), frozenset())
         for documents in ((common,), (other, self.doc)):
             with self.assertRaises(Problem):
                 requirement_target(Choices((), documents, (), 0, ()), scope)
