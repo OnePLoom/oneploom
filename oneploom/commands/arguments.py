@@ -65,7 +65,7 @@ def parse_args(argv):
     preview.add_argument("--resume", metavar="N", nargs="?", type=int, action="append",
                          help="미검토·보류, 남은 세부 질문과 저장 중단 조회. 기록 번호로 재개하고 답변 1.1처럼 질문별로 입력")
     preview.add_argument("--draft", metavar="N", type=int, action="append",
-                         help="기록 N의 요구사항 생성·보강안과 필요한 위치표 연결 또는 중단된 저장 확인. 새 분석과 저장 없음")
+                         help="기록 N의 요구사항·상세 문서 변경과 필요한 위치표 연결 또는 중단된 저장 확인. 새 분석과 저장 없음")
     reconstruct.add_argument("--apply", action="store_true", help="--draft N에서 확인한 문서와 필요한 위치표 연결 반영 또는 중단된 저장 재개")
     reconstruct.add_argument("--retry", action="store_true", help="응답이 확인되지 않은 분석 한 건의 재전송 동의 요청")
     reconstruct.add_argument("--recheck", metavar="N", type=int, action="append",

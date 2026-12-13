@@ -60,7 +60,7 @@ def _display_review(review, record):
         print(f"근거 확인과 의견 보완 · oneploom reconstruct --review {record} --edit")
 
 
-def _display(plan):
+def display_changes(plan):
     print(f"대상 WIKI 문서: {plan['path']} · {plan['section'] or '문서 본문'}")
     if registration := plan.get("registration"):
         action = "생성" if registration["action"] == "create" else "기존 항목 유지 후 연결 추가"
@@ -96,17 +96,20 @@ def _display(plan):
         print("미검토·보류 또는 근거 대조가 남은 항목:", *plan["held"])
 
 
-def _approval(plan, args):
+def approval(plan, args, *, display=display_changes):
+    continuing = plan.get("continue_registration") or plan.get("continue_batch")
     if not args.json:
-        if plan.get("continue_registration"):
+        if continuing:
             return None
         if not sys.stdin.isatty():
             raise Problem("confirmation_required", "터미널에서 변경안을 확인하거나 --json --input -로 "
                           "명시적으로 승인한 변경안을 전달하세요.", 3)
-        _display(plan)
+        display(plan)
         question = "확인 결과를 기록할까요?" if plan.get("record_only") else "표시된 요구사항 변경만 반영할까요?"
         if plan.get("registration"):
             question = "표시된 새 문서와 위치표 연결을 함께 반영할까요?"
+        if plan["stage"] == "document_draft":
+            question = "표시한 문서 변경과 필요한 위치 연결을 함께 반영할까요?"
         response, yes = confirm(sys.stdin, sys.stdout, question, default=False)
         if not yes:
             raise Problem("user_cancelled", "문서 반영을 취소했습니다. 기존 문서와 검토 의견은 그대로입니다.", 4)
@@ -119,7 +122,7 @@ def _approval(plan, args):
         if len(text.encode()) > MAX_INPUT_BYTES:
             raise ValueError
         request = parse_json(text)
-        if plan.get("continue_registration") and request == {"decision": "continue", "plan_ref": plan["plan_ref"]}:
+        if continuing and request == {"decision": "continue", "plan_ref": plan["plan_ref"]}:
             return None
         if (not isinstance(request, dict) or set(request) != {"plan_ref", "decision", "evidence"}
                 or request["decision"] != "approved" or not isinstance(request["evidence"], dict)
@@ -146,7 +149,7 @@ class DraftFile:
                     "after_sha256": sha256(content).hexdigest(), "after_size": len(content)}, content)
 
 
-def _read_current(wiki, name, inputs):
+def read_current(wiki, name, inputs):
     path = wiki / name
     checked = next((f for f in inputs.checks.files if f.entry.root == "wiki"
                     and PureWindowsPath(f.entry.path) == PureWindowsPath(name)), None)
@@ -169,36 +172,31 @@ def _target(store, wiki, inputs, task, histories, registration):
     if choices and any(r.role == Role.REQUIREMENTS for doc in choices.documents for r in doc.references):
         doc, ref = requirement_target(choices, task.scope)
         check_document_target(store.root, wiki, doc.path, ref.role)
-        before, current = _read_current(wiki, doc.path, inputs)
+        before, current = read_current(wiki, doc.path, inputs)
         return doc, ref, before, current, None
     if histories and not registration:
         raise _changed()
     check_document_target(store.root, wiki, REQUIREMENTS_PATH, REFERENCE.role)
     check_first_document(store.root, wiki, inputs.inventory, task.scope, resuming=bool(registration))
-    before, body = _read_current(wiki, MAP_PATH, inputs) if has_map else (None, None)
+    before, body = read_current(wiki, MAP_PATH, inputs) if has_map else (None, None)
     if registration:
         before, body = registration.index_before(before, body)
     index = DraftFile.prepare(Role.INDEX, MAP_PATH, before, registered_content(body))
     return FIRST_DOCUMENT, REFERENCE, None, HEADING.encode(), index
 
 
-def _prepare(connection, store, inputs, task, result, histories, registration):
-    wiki = connection.wiki_root
-    doc, ref, before, current, index = _target(store, wiki, inputs, task, histories, registration)
-    previous = histories.get(PureWindowsPath(doc.path)) if not index else None
-    draft = propose(result, doc, ref, current, previous.answers if previous else {}, sources=inputs.materials.sources)
-    target = {"project_id": store.project_id, "project_root": str(store.root), "wiki_root": str(wiki),
-              "wiki_identity": inputs.inventory.wiki_identity}
-    request = {"operation": "wiki.reconstruct", "analysis_id": task.record.id, "analysis_ref": task.record.input_ref,
-               "review_ref": task.reference, "section": ref.section, "scope": ref.scope,
+def change_request(store, wiki, inputs, task):
+    return {"target": {"project_id": store.project_id, "project_root": str(store.root), "wiki_root": str(wiki),
+                       "wiki_identity": inputs.inventory.wiki_identity},
+            "request": {"operation": "wiki.reconstruct", "analysis_id": task.record.id,
+                        "analysis_ref": task.record.input_ref, "review_ref": task.reference}}
+
+
+def requirement_change(task, result, sources, doc, ref, before, current, previous):
+    draft = propose(result, doc, ref, current, previous.answers if previous else {}, sources=sources)
+    request = {"section": ref.section, "scope": ref.scope,
                "answers": {str(item["item"]): item["fingerprint"] for item in draft.changes}}
     document = DraftFile.prepare(ref.role, doc.path, before, draft.content)
-    change = {"target": target, "request": request}
-    fingerprint = [change, document.detail]
-    if index:
-        request["registration"] = binding()
-        fingerprint.append(index.detail)
-    plan_ref = sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
     changes = [{k: v for k, v in item.items() if k not in ("fingerprint", "replaces")} for item in draft.changes]
     plan = {"operation": "wiki.reconstruct", "stage": "requirement_draft", "status": "needs_input",
             "record": task.record.id, "path": doc.path, "section": ref.section, "scope": ref.scope,
@@ -207,16 +205,29 @@ def _prepare(connection, store, inputs, task, result, histories, registration):
             "held": draft.held, "compare": draft.compared, "reused": draft.reused, "remaining": task.remaining,
             "review": draft.review(result),
             "message": "변경안을 확인한 후 같은 --draft 번호에 --apply를 붙이세요. 아직 저장하지 않았습니다."}
+    saved = set(map(int, previous.answers)).intersection(draft.reused) if previous else set()
+    return plan, document, request, saved
+
+
+def _prepare(connection, store, inputs, task, result, histories, registration):
+    wiki = connection.wiki_root
+    doc, ref, before, current, index = _target(store, wiki, inputs, task, histories, registration)
+    previous = histories.get(PureWindowsPath(doc.path)) if not index else None
+    plan, document, request, saved = requirement_change(
+        task, result, inputs.materials.sources, doc, ref, before, current, previous)
+    change = change_request(store, wiki, inputs, task)
+    change["request"].update(request)
     if histories and not registration:
         plan["citation_basis"] = "before_application"
-    if draft.changes:
-        plan["plan_ref"] = plan_ref
+    if request["answers"]:
+        fingerprint = [change, document.detail]
         if index:
+            change["request"]["registration"] = binding()
+            fingerprint.append(index.detail)
             plan["heading"] = HEADING.strip()
             plan["registration"] = {"path": MAP_PATH, "entry": binding(),
                                     "action": "modify" if index.detail["before"] else "create"}
-    # 문서와 위치표 사이에 멈춘 첫 등록은 완료한 문서 이력이 아니다.
-    saved = set(map(int, previous.answers)).intersection(draft.reused) if previous else set()
+        plan["plan_ref"] = sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()
     return plan, document, change, index, saved
 
 
@@ -245,7 +256,7 @@ def check_interruption(args, store, task, interrupted, choices):
             "message": f"파일을 다시 쓰지 않습니다. --draft {task.record.id} --apply로 확인 결과만 기록하세요."}
     if not args.apply:
         return plan, 0
-    _approval(plan, args)
+    approval(plan, args)
     with analysis_ownership(task.record.source_ref):
         if store.load(task.record)["feedback"].reference != task.reference:
             raise _changed()
@@ -286,7 +297,7 @@ def run(connection, args, store, inputs, task, result, histories, interrupted):
             raise _changed()
         plan.update(status="unchanged", message="지금 반영할 변경이 없습니다. 기존 문서와 의견을 유지했습니다.")
     elif args.apply:
-        evidence = _approval(plan, args)
+        evidence = approval(plan, args)
         with analysis_ownership(task.record.source_ref), directory_ownership(root), directory_ownership(wiki):
             inputs.check_current(root, connection, task.scope.features)
             if index:
@@ -347,7 +358,7 @@ def _display_followup(plan):
 
 def display(plan):
     if plan["status"] not in ("applied", "restored"):
-        _display(plan)
+        display_changes(plan)
     if plan.get("followup") and plan["status"] != "restored":
         _display_followup(plan)
     if plan.get("record_only") and plan["status"] == EditPhase.APPLIED:

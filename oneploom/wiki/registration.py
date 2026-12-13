@@ -1,4 +1,4 @@
-"""첫 요구사항과 함께 공개할 위치표 한 항목을 구성한다. 모델이 경로나 JSON을 정하지 않는다."""
+"""문서와 함께 승인한 위치 연결만 추가한다. 모델이 경로나 JSON을 정하지 않는다."""
 
 import json
 from pathlib import PureWindowsPath
@@ -29,9 +29,10 @@ def _conflict():
                    "기존 요구사항이 있다면 map.json에 해당 문서를 연결하고 --choices로 다시 확인하세요.", 3)
 
 
-def _insert_entry(text, data):
+def _insert_entry(text, data, entries):
     """상위 entries 배열의 끝만 찾는다. 키 순서, 이스케이프, 들여쓰기와 줄바꿈을 유지한다."""
-    entry = json.dumps(binding(), ensure_ascii=False)
+    items = [json.dumps(item, ensure_ascii=False) for item in entries]
+    entry = ", ".join(items)
     if "entries" not in data:
         boundary = len(text[:text.rindex("}")].rstrip())
         return text[:boundary] + ', "entries": [' + entry + ']' + text[boundary:]
@@ -53,26 +54,33 @@ def _insert_entry(text, data):
                 indent = inside[:len(inside) - len(inside.lstrip())]
                 if "\n" in indent:
                     prefix = "," + indent
-            return text[:boundary] + prefix + entry + text[boundary:]
+            return text[:boundary] + prefix + (prefix or ", ").join(items) + text[boundary:]
         pos = end
     raise ValueError
 
 
-def registered_content(before):
-    """기존 목록의 다른 연결을 유지하며 정해진 연결 하나만 추가한다."""
+def registered_content(before, entries=None):
+    """이전 항목의 순서와 원문을 유지한다. 기존 소유 위치를 덮어쓰지 않는다."""
+    entries = [binding()] if entries is None else entries
+    keys = {(e["scope"], e["role"]) for e in entries}
+    if not entries or len(keys) != len(entries):
+        raise _conflict()
+    # DB가 키를 정렬해 저장하더라도 미리 본 바이트와 같은 순서로 직렬화한다.
+    entries = [{key: entry[key] for key in ("role", "scope", "root", "path")} for entry in entries]
     if before is None:
-        return (json.dumps({"entries": [binding()]}, indent=2) + "\n").encode()
+        return (json.dumps({"entries": entries}, indent=2, ensure_ascii=False) + "\n").encode()
     try:
         text = before.decode("utf-8-sig")
         data = parse_json(text)
         if (not isinstance(data, dict) or not data or data.keys() - {"maps", "entries"}
                 or not isinstance(data.get("maps", []), list)
                 or not isinstance(data.get("entries", []), list)
-                or any(not isinstance(item, dict) or item.get("role") == Role.REQUIREMENTS
+                or any(not isinstance(item, dict) or (item.get("scope"), item.get("role")) in keys
+                       or item.get("role") == Role.REQUIREMENTS and binding() in entries
                        for item in data.get("entries", []))):
             raise ValueError
-        updated = _insert_entry(text, data)
-        expected = {**data, "entries": [*data.get("entries", []), binding()]}
+        updated = _insert_entry(text, data, entries)
+        expected = {**data, "entries": [*data.get("entries", []), *entries]}
         body = updated.encode("utf-8-sig" if before.startswith(b"\xef\xbb\xbf") else "utf-8")
         if parse_json(updated) != expected or check_content(body):
             raise ValueError
@@ -81,7 +89,7 @@ def registered_content(before):
         raise _conflict() from error
 
 
-def check_first_document(root, wiki, inventory, scope, *, resuming=False):
+def check_first_document(root, wiki, inventory, scope, *, resuming=False, created=()):
     """기능·문서 선택을 공통 요구로 넓히거나 등록되지 않은 기존 원본을 건너뛰지 않는다."""
     if scope.features or scope.documents:
         raise _conflict()
@@ -108,6 +116,6 @@ def check_first_document(root, wiki, inventory, scope, *, resuming=False):
                 if path == document or path not in available:
                     raise _conflict()
                 registered.add(path)
-    for path in available - registered - {document}:
+    for path in available - registered - {document} - set(created):
         if path.suffix.casefold() in MARKDOWN_SUFFIXES and not is_guidance(path):
             raise _conflict()

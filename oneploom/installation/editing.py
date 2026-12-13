@@ -14,7 +14,7 @@ from ..platforms.windows.files import (candidate_file, directory_identity, obser
 from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.security import check_private_child, private_directory
 from ..projects.exclusion import protected_state_exclusion
-from ..wiki.registration import MAP_CHANGE, REQUIREMENTS_PATH, registered_content
+from ..wiki.registration import MAP_CHANGE, registered_content
 from .edit_records import EditPhase, FileEditJournal, observation
 
 
@@ -204,13 +204,18 @@ def apply_file_edit(journal, content: bytes, *, recovery=None):
     if intent["target"] == "wiki" and journal.change_id == MAP_CHANGE:
         if recovery is not None:
             raise Problem("invalid_wiki_registration", "위치표의 다른 변경을 덮어쓰지 않습니다.", 3)
-        document = FileEditJournal(journal.state_root, journal.db_id, journal.attempt_id, "requirements")
-        approved, _, saved = document.record()
-        if not saved or saved["status"] != EditPhase.APPLIED:
-            raise Problem("document_write_pending", "승인한 문서의 저장을 먼저 확인하세요.", 3)
-        document.check_current(Path(intent["project_root"]), approved)
+        root = Path(intent["project_root"])
         wiki = Path(intent["target_root"])
-        with verified_file(wiki / REQUIREMENTS_PATH, expected=observation(saved["file"])):
+        with journal.transaction() as db:
+            scope = journal.check_approval(db, root, intent)
+        with ExitStack() as verified:
+            for change in scope["changes"][:-1]:
+                document = FileEditJournal(journal.state_root, journal.db_id, journal.attempt_id, change["id"])
+                approved, _, saved = document.record()
+                if not saved or saved["status"] != EditPhase.APPLIED:
+                    raise Problem("document_write_pending", "승인한 문서의 저장을 먼저 확인하세요.", 3)
+                document.check_current(root, approved)
+                verified.enter_context(verified_file(wiki / approved["path"], expected=observation(saved["file"])))
             before = None
             if intent["before"]:
                 if progress["phase"] in (EditPhase.WRITING, EditPhase.APPLIED):
@@ -219,7 +224,7 @@ def apply_file_edit(journal, content: bytes, *, recovery=None):
                     actual, before = read_observed_file(wiki / intent["path"])
                     if observation(intent["before"]) != actual:
                         raise Problem("map_changed", "등록 직전 위치표가 바뀌었습니다. 편집 내용을 확인하세요.", 3)
-            if registered_content(before) != content:
+            if registered_content(before, scope["request"].get("registrations")) != content:
                 raise Problem("invalid_wiki_registration", "승인한 문서 연결 외의 변경은 위치표에 쓸 수 없습니다.", 3)
             return _apply(journal, intent, content, recovery=None, registration=True)
     return _apply(journal, intent, content, recovery=recovery)

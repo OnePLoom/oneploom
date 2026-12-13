@@ -21,7 +21,7 @@ from ..wiki.resumption import ReviewScope, workspace_key
 from ..wiki.screening import Finding, suspect_text
 from ..wiki.selection import checked_roles, document_choices, select_documents
 from ..wiki.sources import SourceStatus, collect_sources
-from . import drafts, reconstruction_plan, requirements
+from . import document_drafts, drafts, reconstruction_plan, requirements
 
 
 _NOTICE = ("AI 복원은 토큰을 사용하며 한도에 도달하면 중단될 수 있습니다. "
@@ -329,7 +329,8 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
         if args.review is not None or pending:
             response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)
             if args.draft and code == 0:
-                return drafts.run(connection, args, store, inputs, pending, response, originals, interrupted)
+                handler = document_drafts if "details" in response else drafts
+                return handler.run(connection, args, store, inputs, pending, response, originals, interrupted)
         else:
             response, code = requirements.run(connection, args, result, inputs, session)
         if response["stage"] == "requirements":
@@ -361,6 +362,9 @@ def _print_targets(result):
 
 
 def print_result(result):
+    if result["stage"] == "document_draft":
+        document_drafts.display(result)
+        return
     if result["stage"] == "requirement_draft":
         drafts.display(result)
         return

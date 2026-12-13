@@ -91,9 +91,14 @@ class DocumentAnalysis:
     input_ref: str
     attempts: int
     result: dict | None = None
+    result_digest: str | None = None
 
     def digest(self, entry, text):
         return entry.digest(json.dumps([self.unit, self.input_ref, self.attempts, text]))
+
+
+def document_revision(rows):
+    return sha256(json.dumps(list(rows)).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -312,7 +317,7 @@ class AnalysisStore:
                             raise ValueError
                     except (ValueError, TypeError, RecursionError) as error:
                         raise _invalid() from error
-                    step = DocumentAnalysis(unit, ref, attempts, data)
+                    step = DocumentAnalysis(unit, ref, attempts, data, digest)
                 steps[unit] = step
             return steps
 
@@ -346,7 +351,7 @@ class AnalysisStore:
                                  step.input_ref, step.attempts))
             if cursor.rowcount != 1:
                 raise _changed()
-        return DocumentAnalysis(step.unit, step.input_ref, step.attempts, data)
+        return DocumentAnalysis(step.unit, step.input_ref, step.attempts, data, step.digest(entry, text))
 
     @contextmanager
     def document_transaction(self, request):
@@ -362,6 +367,11 @@ class AnalysisStore:
             saved = self._decode(AnalysisRecord(*row[:size]), row[size:])
             if saved["feedback"].reference != request["review_ref"]:
                 raise review_changed()
+            if "document_batch" in request:
+                rows = db.execute("SELECT unit,input_ref,attempts,result_sha256 FROM document_analyses "
+                                  "WHERE analysis_id=? ORDER BY unit", (request["analysis_id"],))
+                if document_revision(rows) != request["document_batch"]:
+                    raise review_changed()
             yield db
 
     def reserve(self, ref, source_ref, choice, previous, *, parent=None, chat=None, settings=None):

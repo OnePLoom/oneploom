@@ -24,13 +24,14 @@ def _source_changed():
 
 @dataclass(frozen=True)
 class DocumentHistory:
+    awaiting_registration = False
     first: FileEditJournal
     intent: dict
     progress: dict
     latest: FileObservation
     answers: dict
 
-    def original(self, current):
+    def original(self, current, body=None):
         """현재 문서를 되돌리지 않고 원래 분석 시점의 인용만 검증한다."""
         if current != self.latest:
             raise _source_changed()
@@ -83,11 +84,12 @@ class InterruptedAmendment:
 
 @dataclass(frozen=True)
 class InterruptedRegistration:
+    awaiting_registration = True
     document: InterruptedAmendment
     index: InterruptedAmendment
     saved: FileObservation | None
 
-    def original(self, current):
+    def original(self, current, body=None):
         """이번 승인으로 직접 만든 본문만 이전 분석 입력에서 뺀다."""
         if not self.saved:
             self._check_created(self.document, current)
@@ -139,6 +141,72 @@ def _registration(db, store, state, rows):
     return InterruptedRegistration(*edits, observation(saved["file"]) if saved else None)
 
 
+@dataclass(frozen=True)
+class BatchSource:
+    """검토한 원문과 이번 묶음 직전 원문이 다른 경우에도 두 시점을 분리한다."""
+
+    edit: InterruptedAmendment
+    saved: FileObservation | None
+    previous: DocumentHistory | None
+
+    @property
+    def awaiting_registration(self):
+        return not self.edit.intent["before"]
+
+    def before(self, current, body):
+        intent = self.edit.intent
+        if self.saved and self.saved != current:
+            raise _source_changed()
+        if not intent["before"]:
+            InterruptedRegistration._check_created(self.edit, current)
+            return None, None
+        first = observation(intent["before"])
+        if current == first and not self.saved:
+            return first, body
+        if (not current or (current.identity, current.file_id) != (first.identity, first.file_id)
+                or (current.sha256, current.size) != (intent["after_sha256"], intent["after_size"])
+                or self.edit.progress["phase"] not in (EditPhase.WRITING, EditPhase.APPLIED)):
+            raise _source_changed()
+        return first, read_before_image(self.edit.journal, intent, self.edit.progress)
+
+    def original(self, current, body=None):
+        before, body = self.before(current, body)
+        if self.previous:
+            return self.previous.original(before)
+        return body
+
+
+@dataclass(frozen=True)
+class InterruptedBatch:
+    entries: dict
+
+    def resume(self, request, files):
+        if list(files) != list(self.entries):
+            raise _source_changed()
+        for key, source in self.entries.items():
+            if not source.edit.matches(request, files[key].detail):
+                raise _source_changed()
+        return tuple(src.edit.journal for src in self.entries.values())
+
+
+def _batch(db, store, state, rows, histories):
+    entries = {}
+    for attempt, change, raw, progress, result, request in rows:
+        journal = FileEditJournal(state, store.db_id, attempt, change)
+        intent = json.loads(raw)
+        journal.check_approval(db, store.root, intent)
+        edit = InterruptedAmendment(journal, json.loads(request), intent, json.loads(progress))
+        saved = json.loads(result) if result else None
+        if saved and saved["status"] != EditPhase.APPLIED:
+            raise _source_changed()
+        path = PureWindowsPath(intent["path"])
+        source = BatchSource(edit, observation(saved["file"]) if saved else None, histories.get(path))
+        entries[change] = source
+        if change != MAP_CHANGE and (intent["before"] or "created" in edit.progress or saved):
+            histories[path] = source
+    return InterruptedBatch(entries)
+
+
 def document_history(store, record, *, draft=False):
     """처음 승인한 사본부터 마지막 재읽기까지 연속된 경우에만 묶는다."""
     state = store.root / ".oneploom" / "state"
@@ -153,7 +221,11 @@ def document_history(store, record, *, draft=False):
             "WHERE json_extract(t.request_json,'$.operation')='wiki.reconstruct' "
             "AND json_extract(t.request_json,'$.analysis_id')=? AND json_extract(t.request_json,'$.analysis_ref')=? "
             "ORDER BY f.rowid", (record.id, record.input_ref)).fetchall()
-        if draft and rows and rows[-1][1] == MAP_CHANGE and rows[-1][4] is None:
+        batch = []
+        if draft and rows and rows[-1][4] is None and json.loads(rows[-1][5]).get("document_batch"):
+            start = next(i for i, row in enumerate(rows) if row[0] == rows[-1][0])
+            rows, batch = rows[:start], rows[start:]
+        elif draft and rows and rows[-1][1] == MAP_CHANGE and rows[-1][4] is None:
             interrupted = _registration(db, store, state, rows[-2:])
             if interrupted.saved or "created" in interrupted.document.progress:
                 histories[PureWindowsPath(REQUIREMENTS_PATH)] = interrupted
@@ -186,26 +258,34 @@ def document_history(store, record, *, draft=False):
                 # 위치표는 문서 개수나 분석 원문에 포함하지 않는다.
                 continue
             previous = histories.get(path)
-            answers = json.loads(request).get("answers", {})
+            answers = json.loads(request).get("answers", {}) if change == "requirements" else {}
             if previous is None:
                 histories[path] = DocumentHistory(journal, intent, json.loads(raw_progress), latest, answers)
             elif observation(intent["before"]) == previous.latest:
                 histories[path] = replace(previous, latest=latest, answers=previous.answers | answers)
             else:
                 raise _source_changed()
+        if batch:
+            interrupted = _batch(db, store, state, batch, histories)
     return histories, interrupted
 
 
 def approve_amendment(store, task, detail, evidence, *, index=None):
-    """사용자가 본 내용과 동일한 변경을 기록한다. 문서 본문은 DB에 중복 저장하지 않는다."""
+    files = {"requirements": detail}
+    if index:
+        files[MAP_CHANGE] = index
+    return approve_documents(store, task, files, evidence)
+
+
+def approve_documents(store, task, files, evidence):
+    """모든 본문과 필요한 위치 연결의 승인·저장 기록을 같은 트랜잭션으로 준비한다."""
     task_id = str(uuid4())
     plan = TaskPlan(task_id, task_id + "-plan", task["target"], task["request"],
-                    "채택한 요구사항 보강", {}, {})
-    changes = [PlanChange("requirements", 0, "create" if index else "modify", detail)]
-    if index:
-        changes.append(PlanChange(MAP_CHANGE, 1, "modify" if index["before"] else "create", index))
+                    "검토한 WIKI 문서 반영", {}, {})
+    changes = tuple(PlanChange(key, i, "modify" if detail["before"] else "create", detail)
+                    for i, (key, detail) in enumerate(files.items()))
     unit = PlanUnit("requirements", "required", "not_required", "not_required",
-                    {"reason": "요구사항과 필요한 위치 연결의 저장. 상세 복원 완료는 별도 판단"}, tuple(changes))
+                    {"reason": "승인한 문서와 필요한 위치 연결의 저장. 상세 복원 완료는 별도 판단"}, changes)
     checks = VerificationPlan(task_id + "-checks", "승인한 문서의 적용과 재읽기", {}, {}, ())
     decision = task_id + "-decision"
     with store.document_transaction(task["request"]) as db:

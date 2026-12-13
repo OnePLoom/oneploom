@@ -40,7 +40,7 @@ def requirement_target(choices, scope):
     return doc, ref
 
 
-def _literal(text):
+def literal(text):
     # 사용자 문장은 일반 텍스트로 표시한다. 링크, 원격 이미지, HTML로 실행하지 않는다.
     return re.sub(r"([\\\x60*_\[\]~|])", r"\\\1", escape(text, quote=False))
 
@@ -111,12 +111,12 @@ def _proposals(result):
 
 def _policy(item):
     documented = item["decision"] == Decision.CONFIRMED and item["original"]["basis"] == Basis.DOCUMENTED
-    text = "" if documented else _literal(item["text"])
+    text = "" if documented else literal(item["text"])
     if rule := item.get("scheduled"):
-        future = f"{rule['start']}부터 {_literal(rule['text'])}"
+        future = f"{rule['start']}부터 {literal(rule['text'])}"
         text = future if documented else f"{rule['start']} 시행 전 기준 · {text} / {future}"
     # 부가 조건을 특정 시행 기간에 임의로 귀속시키지 않는다.
-    conditions = [_literal(value) for value in dict.fromkeys(item.get("conditions", ())) if value != item["text"]]
+    conditions = [literal(value) for value in dict.fromkeys(item.get("conditions", ())) if value != item["text"]]
     return " · ".join(filter(None, (text, *conditions)))
 
 
