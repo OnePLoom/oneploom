@@ -19,6 +19,7 @@ class BundleTests(unittest.TestCase):
                             "$OutputEncoding", "UTF8Encoding", "feedback.answers",
                             "feedback.draft", "from_candidate", "from_user", "`compare`", "verification_gap",
                             "review.source_checks", "review.unresolved_items", "review.conflict_links", "review.uncited_sources",
+                            "followup.documents", "followup.verification",
                             "context_action", "set_chat_model", "reset_chat_model", "별도 실행 승인"):
             self.assertIn(instruction, body)
 

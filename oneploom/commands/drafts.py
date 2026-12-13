@@ -16,6 +16,7 @@ from ..platforms.windows.ownership import analysis_ownership, directory_ownershi
 from ..projects.config import parse_json
 from ..wiki.amendments import propose, requirement_target
 from ..wiki.documents import check_document_target
+from ..wiki.impact import followup
 from ..wiki.mapping import Role, registered_entries
 from ..wiki.registration import (FIRST_DOCUMENT, HEADING, MAP_PATH, REFERENCE, REQUIREMENTS_PATH,
                                  binding, check_first_document, registered_content)
@@ -35,13 +36,16 @@ def _changed():
                    "변경안을 다시 확인하세요. 이전 허가를 사용하지 않았습니다.", 3)
 
 
+def _visible_checks(checks):
+    return sorted(checks, key=lambda check: check["role"] != SourceRole.UNRESOLVED)[:_PREVIEW_LIMIT]
+
+
 def _display_review(review, record):
     checks = review["source_checks"]
     uncited = review["uncited_sources"]
     if checks:
         print("원래 분석에서 연결한 근거입니다. 검사 코드가 있어도 실행 결과는 별도로 확인하세요.")
-        ordered = sorted(checks, key=lambda check: check["role"] != SourceRole.UNRESOLVED)
-        print_source_checks(ordered[:_PREVIEW_LIMIT])
+        print_source_checks(_visible_checks(checks))
     for link in review["conflict_links"]:
         print(f"  {link['item']}번과 인용 위치가 겹치는 충돌 항목:", *link["conflicts"])
     if review["unresolved_items"]:
@@ -211,14 +215,15 @@ def _prepare(connection, store, inputs, task, result, histories, registration):
             plan["heading"] = HEADING.strip()
             plan["registration"] = {"path": MAP_PATH, "entry": binding(),
                                     "action": "modify" if index.detail["before"] else "create"}
-    return plan, document, change, index
+    # 문서와 위치표 사이에 멈춘 첫 등록은 완료한 문서 이력이 아니다.
+    saved = set(map(int, previous.answers)).intersection(draft.reused) if previous else set()
+    return plan, document, change, index, saved
 
 
-def _completed(plan, outcome, message):
+def _record_outcome(plan, outcome, message):
     if outcome["cleanup"] != "complete":
         message += " 작업용 사본 정리가 남았습니다. 보존한 원본과 작업 기록을 직접 지우지 마세요."
     plan.update(status=outcome["status"], cleanup=outcome["cleanup"], message=message)
-    return plan, 0
 
 
 def check_interruption(args, store, task, interrupted, choices):
@@ -247,7 +252,8 @@ def check_interruption(args, store, task, interrupted, choices):
         result = finish_interrupted_edit(interrupted.journal, outcome)
     message = ("문서에 이미 저장된 내용을 확인하고 완료 기록만 복구했습니다." if outcome == EditPhase.APPLIED else
                f"수정 전 원문으로 복원된 것을 확인했습니다. --draft {task.record.id}로 변경안을 다시 확인하세요.")
-    return _completed(plan, result, message)
+    _record_outcome(plan, result, message)
+    return plan, 0
 
 
 def _check_registration(wiki, inputs):
@@ -263,7 +269,7 @@ def run(connection, args, store, inputs, task, result, histories, interrupted):
     root, wiki = store.root, connection.wiki_root
     registration = interrupted if isinstance(interrupted, InterruptedRegistration) else None
     with protected_root(root), protected_root(wiki):
-        plan, document, change, index = _prepare(connection, store, inputs, task, result, histories, registration)
+        plan, document, change, index, saved = _prepare(connection, store, inputs, task, result, histories, registration)
     if interrupted:
         edit = registration.document if registration else interrupted
         if "plan_ref" not in plan or not edit.matches(change["request"], document.detail):
@@ -279,34 +285,72 @@ def run(connection, args, store, inputs, task, result, histories, interrupted):
         if args.apply and args.input:
             raise _changed()
         plan.update(status="unchanged", message="지금 반영할 변경이 없습니다. 기존 문서와 의견을 유지했습니다.")
-        return plan, 0
-    if not args.apply:
-        return plan, 0
-    evidence = _approval(plan, args)
-    with analysis_ownership(task.record.source_ref), directory_ownership(root), directory_ownership(wiki):
-        inputs.check_current(root, connection, task.scope.features)
-        if index:
-            check_first_document(root, wiki, inputs.inventory, task.scope, resuming=bool(registration))
-        if interrupted:
-            if (document_history(store, task.record, draft=True)[1] != interrupted
-                    or store.load(task.record)["feedback"].reference != task.reference):
-                raise _changed()
-            journals = ((registration.document.journal, registration.index.journal)
-                        if registration else (interrupted.journal,))
-        else:
-            journals = approve_amendment(store, change, document.detail, evidence,
-                                         index=index.detail if index else None)
-        if not registration or not registration.saved:
-            outcome = apply_file_edit(journals[0], document.content)
-        if index:
-            outcome = apply_file_edit(journals[1], index.content)
-            _check_registration(wiki, inputs)
-            return _completed(plan, outcome, "새 요구사항과 위치표 연결을 저장하고 다시 확인했습니다. 전체 복원 완료는 별도입니다.")
-    return _completed(plan, outcome, "승인한 요구사항을 문서에 반영하고 다시 읽어 확인했습니다. 전체 복원 완료는 별도입니다.")
+    elif args.apply:
+        evidence = _approval(plan, args)
+        with analysis_ownership(task.record.source_ref), directory_ownership(root), directory_ownership(wiki):
+            inputs.check_current(root, connection, task.scope.features)
+            if index:
+                check_first_document(root, wiki, inputs.inventory, task.scope, resuming=bool(registration))
+            if interrupted:
+                if (document_history(store, task.record, draft=True)[1] != interrupted
+                        or store.load(task.record)["feedback"].reference != task.reference):
+                    raise _changed()
+                journals = ((registration.document.journal, registration.index.journal)
+                            if registration else (interrupted.journal,))
+            else:
+                journals = approve_amendment(store, change, document.detail, evidence,
+                                             index=index.detail if index else None)
+            if not registration or not registration.saved:
+                outcome = apply_file_edit(journals[0], document.content)
+            if index:
+                outcome = apply_file_edit(journals[1], index.content)
+                _check_registration(wiki, inputs)
+        message = ("새 요구사항과 위치표 연결을 저장하고 다시 확인했습니다." if index else
+                   "승인한 요구사항을 문서에 반영하고 다시 읽어 확인했습니다.")
+        _record_outcome(plan, outcome, message + " 전체 복원 완료는 별도입니다.")
+
+    # 이전에 반영한 답은 지금도 같은 경우에만, 새 답은 쓰기 결과를 확인한 뒤에만 포함한다.
+    if plan["status"] == EditPhase.APPLIED:
+        saved.update(int(key) for key in change["request"]["answers"])
+    if saved:
+        ref = {"scope": plan["scope"], "role": Role.REQUIREMENTS, "section": plan["section"]}
+        plan["followup"] = followup(result, saved, inputs.materials.sources, plan["path"], ref)
+    return plan, 0
+
+
+def _display_followup(plan):
+    linked = plan["followup"]
+    documents = linked["documents"]
+    tests = linked["verification"]
+    if not (documents or tests):
+        return
+    print("저장한 요구와 연결된 근거 · 저장 전 원문 기준입니다. 다른 문서를 갱신하거나 검사를 실행하지 않았습니다.")
+    for doc in documents[:_PREVIEW_LIMIT]:
+        sections = ", ".join(dict.fromkeys(r["section"] for r in doc["references"] if r["section"]))
+        location = f"wiki/{doc['path']}:{doc['line']}"
+        if sections:
+            location += f" · {sections}"
+        print(f"  항목 {', '.join(map(str, doc['items']))} · {location}")
+    if tests:
+        shown = [] if plan.get("continue_registration") else _visible_checks(plan["review"]["source_checks"])
+        # 같은 검사가 보류 항목에도 연결되면 표시할 항목 번호는 달라도 이미 보여 준 근거다.
+        missing = [check for check in tests if not any(
+            check["evidence"] == old["evidence"] and check["role"] == old["role"]
+            and check["reason"] == old["reason"] and set(check["related"]).issubset(old["related"])
+            for old in shown)]
+        print_source_checks(missing[:_PREVIEW_LIMIT])
+    if max(len(documents), len(tests)) > _PREVIEW_LIMIT:
+        print(f"연결 전체 보기 · oneploom reconstruct --draft {plan['record']} --json")
+    print("변경한 기준과 맞는지 대조할 위치입니다. 현재 자료로 새 분석이 필요할 때만 "
+          "원래 범위의 --requirements를 사용하세요. 토큰이 듭니다.")
 
 
 def display(plan):
     if plan["status"] not in ("applied", "restored"):
         _display(plan)
+    if plan.get("followup") and plan["status"] != "restored":
+        _display_followup(plan)
+    if plan.get("record_only") and plan["status"] == EditPhase.APPLIED:
+        print(f"저장한 요구의 관련 근거 확인 · oneploom reconstruct --draft {plan['record']}")
     if plan["remaining"]:
         print(f"남은 항목과 세부 질문에 답하려면 oneploom reconstruct --resume {plan['record']} 명령을 사용하세요.")

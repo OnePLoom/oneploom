@@ -107,6 +107,62 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query(code=0)["status"], "unchanged")
         self.send.assert_called_once()
 
+    def test_saved_answer_keeps_only_its_linked_contract_and_verification_in_view(self):
+        contract = self.wiki / "terms.md"
+        contract.write_bytes(b"# Pay\nAmount in cents\n# Return\nEXCLUDED_CONTRACT\n")
+        notes = self.wiki / "unused.md"
+        notes.write_bytes(b"Unrelated note\n")
+        entries = json.loads(self.mapping.read_bytes())["entries"]
+        entries.extend(dict(root="wiki", role="contract", scope=scope, path=contract.name, section=section)
+                       for scope, section in (("payment", "Pay"), ("refund", "Return")))
+        entries.append(dict(root="wiki", role="evidence", scope="payment", path=notes.name))
+        self.write_json(self.mapping, {"entries": entries})
+        self.code.write_bytes(b"price = 100\nassert price == 100\n")
+        before = {p: p.read_bytes() for p in (self.mapping, self.code, contract, notes)}
+        self.candidate["items"].append({"basis": "unknown", "statement": "환산 시점 미확인",
+                                        "evidence": [{"source": 2, "line": 2, "quote": "100"}]})
+        context = {"source": 3, "line": 2, "quote": "cents"}
+        self.candidate["source_checks"] = [
+            {"role": "context", "related": [1, 2], "reason": "계약의 금액 단위", "evidence": context},
+            {"role": "unresolved", "related": [1], "reason": "단위는 무엇인가?", "evidence": context},
+            {"role": "verification", "related": [1, 2], "reason": "금액 검사",
+             "evidence": {"source": 1, "line": 2, "quote": "assert"}},
+            {"role": "verification_gap", "related": [2], "reason": "별개 조건의 검사 부족",
+             "evidence": {"source": 1, "line": 1, "quote": "price"}}]
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        number = str(first["record"]["id"])
+        self.use_local_review()
+        self.args = self.args[:3] + ["--resume", number]
+        self.query(terminal=Terminal("정정 1 기본 가격은 100\n보류 2\n답변 1.1 센트 단위\n저장\n"), code=0)
+        self.args = self.args[:3] + ["--draft", number]
+        plan = self.query(code=0)
+        self.assertNotIn("followup", plan)
+        saved = self.query("--apply", "--input", "-", body=self.approval(plan), code=0)
+        self.assertEqual(saved["status"], "applied")
+        followup = saved["followup"]
+        self.assertEqual(followup["items"], [1])
+        self.assertEqual(followup["documents"], [
+            {"path": contract.name, "line": 2, "items": [1],
+             "references": [{"scope": "payment", "role": "contract", "section": "Pay"}]}])
+        self.assertEqual(followup["verification"], [
+            {"role": "verification", "related": [1], "reason": "금액 검사",
+             "evidence": {"root": "code", "path": "payment/order.py", "line": 2}}])
+        again = self.query(code=0)
+        self.assertEqual(again["status"], "unchanged")
+        self.assertEqual(again["followup"], followup)
+        self.assertEqual(again["remaining"], [2])
+        self.assertEqual([r["path"] for r in again["review"]["uncited_sources"]], [notes.name])
+        screen = self.query(terminal=Terminal(""), code=0)
+        self.assertIn("wiki/terms.md:2", screen)
+        self.assertIn("payment/order.py:2", screen)
+        self.assertNotIn("별개 조건의 검사 부족", screen)
+        self.assertNotIn("Amount in cents", screen)
+        self.assertIn("--resume " + number, screen)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        self.send.assert_called_once()
+        contract.write_bytes(b"# Pay\nChanged\n# Return\nEXCLUDED_CONTRACT\n")
+        self.assertEqual(self.query()["reason"], "resume_source_changed")
+
     def test_draft_links_shared_evidence_once_and_holds_only_the_unresolved_rule(self):
         self.code.write_bytes(b"price = 100\nfee = 2500\nassert price == 100\n")
         fee = {"source": 1, "line": 2, "quote": "fee"}

@@ -86,10 +86,12 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         self.args = draft
         plan = self.query(code=0)
         self.assertTrue(plan["continue_registration"])
+        self.assertNotIn("followup", plan)
         self.assertEqual(first["plan_ref"], plan["plan_ref"])
         request = json.dumps({"plan_ref": plan["plan_ref"], "decision": "continue"})
         with patch.object(editing, "_write_body", wraps=editing._write_body) as write:
-            self.query("--apply", "--input", "-", body=request, code=0)
+            saved = self.query("--apply", "--input", "-", body=request, code=0)
+            self.assertEqual(saved["followup"]["items"], [1])
             self.assertEqual([call.args[1] for call in write.call_args_list], [self.mapping])
         with self.tx() as db:
             self.assertEqual(db.execute("SELECT count(DISTINCT attempt_id), count(result_json) FROM file_edits").fetchone(),
