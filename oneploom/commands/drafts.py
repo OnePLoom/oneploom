@@ -1,4 +1,4 @@
-"""현재 문서에 추가할 내용만 보여 주고 실제 사용자 확인이 있는 범위만 저장한다."""
+"""현재 문서의 변경안을 보여 주고 실제 사용자 확인이 있는 범위만 저장한다."""
 
 from dataclasses import asdict
 from hashlib import sha256
@@ -37,16 +37,20 @@ def _display(plan):
         print("중단된 저장의 원문을 확인했습니다. 같은 작업에서 저장을 이어갑니다.")
     if plan.get("citation_basis") == "before_application":
         print("원래 후보의 인용은 이 작업의 첫 저장 전 원문 기준입니다.")
-    if plan["additions"]:
-        print("기존 본문은 유지합니다. 다음 기대 동작만 추가합니다.")
-    for item in plan["additions"]:
-        print(f"  {item['item']}. {item['markdown']}")
+    for item in (*plan["replacements"], *plan["additions"]):
+        if "before" in item:
+            print(f"  {item['item']}. 변경 전 · {item['before']}")
+            print(f"     변경 후 · {item['markdown']}")
+        else:
+            print(f"  {item['item']}. 추가 · {item['markdown']}")
         if item["original"]:
             original = item["original"]
             refs = ", ".join(f"{r['root']}/{r['path']}:{r['line']}" for r in original["evidence"])
             print(f"     원래 후보 · {original['statement']} ({refs})")
     if plan["compare"]:
         print("기존 저장 내용과 다시 비교해야 하는 항목:", *plan["compare"])
+        print("기존 기준을 정정하려면 --review 번호 --edit에서 원문 번호 뒤에 교체할 문장 전체를 적으세요. "
+              "지정한 문장을 확인할 수 없거나 이미 반영한 답이 바뀌었으면 현재 문서와 대조하세요.")
     if plan["held"]:
         print("미검토·보류 또는 근거 대조가 남은 항목:", *plan["held"])
 
@@ -57,7 +61,7 @@ def _approval(plan, args):
             raise Problem("confirmation_required", "터미널에서 변경안을 확인하거나 --json --input -로 "
                           "명시적으로 승인한 변경안을 전달하세요.", 3)
         _display(plan)
-        question = "확인 결과를 기록할까요?" if plan.get("record_only") else "표시된 요구사항만 문서에 추가할까요?"
+        question = "확인 결과를 기록할까요?" if plan.get("record_only") else "표시된 요구사항 변경만 반영할까요?"
         response, yes = confirm(sys.stdin, sys.stdout, question, default=False)
         if not yes:
             raise Problem("user_cancelled", "문서 반영을 취소했습니다. 기존 문서와 검토 의견은 그대로입니다.", 4)
@@ -100,24 +104,26 @@ def _prepare(connection, store, inputs, task, result, histories):
     if before != checked.observation:
         raise _changed()
     previous = histories.get(PureWindowsPath(doc.path))
-    draft = propose(result, doc, ref, current, previous.answers if previous else {})
+    draft = propose(result, doc, ref, current, previous.answers if previous else {}, sources=inputs.materials.sources)
     target = {"project_id": store.project_id, "project_root": str(store.root), "wiki_root": str(wiki),
               "wiki_identity": inputs.inventory.wiki_identity}
     request = {"operation": "wiki.reconstruct", "analysis_id": task.record.id, "analysis_ref": task.record.input_ref,
                "review_ref": task.reference, "section": ref.section, "scope": ref.scope,
-               "answers": {str(item["item"]): item["fingerprint"] for item in draft.additions}}
+               "answers": {str(item["item"]): item["fingerprint"] for item in draft.changes}}
     detail = {"role": ref.role.value, "path": doc.path, "before": asdict(before),
               "after_sha256": sha256(draft.content).hexdigest(), "after_size": len(draft.content)}
     change = {"target": target, "request": request}
     plan_ref = sha256(json.dumps([change, detail], sort_keys=True).encode()).hexdigest()
+    changes = [{k: v for k, v in item.items() if k not in ("fingerprint", "replaces")} for item in draft.changes]
     plan = {"operation": "wiki.reconstruct", "stage": "requirement_draft", "status": "needs_input",
             "record": task.record.id, "path": doc.path, "section": ref.section, "scope": ref.scope,
-            "additions": [{k: v for k, v in item.items() if k != "fingerprint"} for item in draft.additions],
+            "additions": [item for item in changes if "before" not in item],
+            "replacements": [item for item in changes if "before" in item],
             "held": draft.held, "compare": draft.compared, "reused": draft.reused, "remaining": task.remaining,
             "message": "변경안을 확인한 후 같은 --draft 번호에 --apply를 붙이세요. 아직 저장하지 않았습니다."}
     if histories:
         plan["citation_basis"] = "before_application"
-    if draft.additions:
+    if draft.changes:
         plan["plan_ref"] = plan_ref
     return plan, draft.content, change, detail, choices
 
@@ -163,13 +169,13 @@ def run(connection, args, store, inputs, task, result, histories, interrupted):
     with protected_root(root), protected_root(wiki):
         plan, content, change, detail, choices = _prepare(connection, store, inputs, task, result, histories)
     if interrupted:
-        if not plan["additions"] or not interrupted.matches(change["request"], detail):
+        if "plan_ref" not in plan or not interrupted.matches(change["request"], detail):
             raise _changed()
         plan["retry_write"] = True
-    if not plan["additions"]:
+    if "plan_ref" not in plan:
         if args.apply and args.input:
             raise _changed()
-        plan.update(status="unchanged", message="지금 추가할 문장이 없습니다. 기존 문서와 의견을 유지했습니다.")
+        plan.update(status="unchanged", message="지금 반영할 변경이 없습니다. 기존 문서와 의견을 유지했습니다.")
         return plan, 0
     if not args.apply:
         return plan, 0
@@ -186,7 +192,7 @@ def run(connection, args, store, inputs, task, result, histories, interrupted):
         else:
             journal = approve_amendment(store, change, detail, evidence)
         outcome = apply_file_edit(journal, content)
-    return _completed(plan, outcome, "승인한 요구사항을 문서에 추가하고 다시 읽어 확인했습니다. 전체 복원 완료는 별도입니다.")
+    return _completed(plan, outcome, "승인한 요구사항을 문서에 반영하고 다시 읽어 확인했습니다. 전체 복원 완료는 별도입니다.")
 
 
 def display(plan):

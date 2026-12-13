@@ -77,9 +77,9 @@ def open_items(feedback):
 
 
 def check_answers(before, after):
-    """재개용 답변으로 이전에 확정한 항목을 바꾸거나 다른 요구를 추가하지 않는다."""
+    """답변에 같은 항목의 시행 조건을 붙여도 확정한 항목과 다른 요구는 바꾸지 않는다."""
     if (len(after.answers) != len(before.answers)
             or any(old != new and old.decision not in (Decision.PENDING, Decision.DEFERRED)
                    for old, new in zip(before.answers, after.answers))):
         raise Problem("resume_answer_mismatch", "현재 미검토·보류 항목만 답할 수 있습니다. "
-                      "기존 결정의 변경이나 새 요구 추가는 원래 범위의 --review --edit를 사용하세요.", 3)
+                      "기존 결정의 변경이나 별개 요구 추가는 원래 범위의 --review --edit를 사용하세요.", 3)

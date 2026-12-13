@@ -1,8 +1,9 @@
-"""기존 요구사항의 승인 대상과 추가할 문장을 고른다. 의견이나 원문을 외부에 보내지 않는다."""
+"""선택한 요구사항 절의 변경안을 만든다. 의견이나 원문을 외부에 보내지 않는다."""
 
 from dataclasses import dataclass, field
 from hashlib import sha256
 from html import escape
+import json
 import re
 
 from ..errors import Problem
@@ -10,7 +11,7 @@ from .feedback import Decision
 from .mapping import Role
 from .requirements import Basis, valid_statement
 from .screening import check_content
-from .sections import check_sections, insertion_point, selected_excerpts
+from .sections import check_sections, insertion_point, plain_sentences, selected_excerpts
 from .selection import select_documents
 
 
@@ -47,7 +48,7 @@ def _literal(text):
 @dataclass(frozen=True)
 class Amendment:
     content: bytes = field(repr=False)
-    additions: tuple
+    changes: tuple
     held: tuple
     reused: tuple
     compared: tuple
@@ -69,7 +70,7 @@ def _proposals(result):
         decision = answer["decision"]
         original = items[number - 1] if number <= len(items) else None
         if decision == Decision.CONFIRMED:
-            if original["basis"] == Basis.DOCUMENTED:
+            if original["basis"] == Basis.DOCUMENTED and not answer.get("scheduled"):
                 reused.add(number)
                 continue
             text = original["statement"]
@@ -79,17 +80,59 @@ def _proposals(result):
             continue
         if not valid_statement(text):
             raise Problem("invalid_amendment", "문서에 추가할 문장과 민감 정보 여부를 확인하세요.", 3)
-        additions[number] = {"item": number, "decision": decision, "text": text,
-                             "original": original, "fingerprint": sha256(text.encode()).hexdigest()}
+        identity = text
+        if "scheduled" in answer or "replaces" in answer:
+            identity = json.dumps([text, answer.get("scheduled"), answer.get("replaces")], sort_keys=True)
+        additions[number] = {**answer, "text": text, "original": original,
+                             "fingerprint": sha256(identity.encode()).hexdigest()}
     return additions, held, reused
 
 
-def propose(result, doc, reference, current, applied):
-    """기존 바이트를 잘라내거나 다른 절을 다시 쓰지 않는 추가안만 만든다."""
+def _policy(item):
+    text = _literal(item["text"])
+    if rule := item.get("scheduled"):
+        future = f"{rule['start']}부터 {_literal(rule['text'])}"
+        if item["decision"] == Decision.CONFIRMED and item["original"]["basis"] == Basis.DOCUMENTED:
+            return future
+        return f"{rule['start']} 시행 전 기준 · {text} / {future}"
+    return text
+
+
+def _targets(text, selected, path, proposals, sources):
+    """저장 전 인용과 지금 선택한 절 양쪽에서 같은 문장을 찾을 수 있을 때만 교체한다."""
+    expected = {}
+    for number, item in proposals.items():
+        if not item.get("replaces"):
+            continue
+        refs = [r for r in item["original"]["evidence"] if r["root"] == "wiki"]
+        if len(refs) == 1 and refs[0]["path"] == path:
+            expected.setdefault(refs[0]["line"], []).append(number)
+    if not expected:
+        return {}
+    before = {}
+    for source in sources:
+        if source["root"] == "wiki" and source["path"] == path:
+            for line, value in enumerate(re.split(r"\r\n?|\n", source["text"]), source["first"]):
+                if line in expected and value:
+                    before[line] = value
+    allowed = {n for piece in selected for n, value in enumerate(
+        re.split(r"\r\n?|\n", piece.text), piece.first) if value and before.get(n) == value}
+    matches = {}
+    for n, pos, sentence in plain_sentences(text, allowed):
+        if len(expected[n]) != 1 or not valid_statement(sentence):
+            continue
+        number = expected[n][0]
+        if sha256(sentence.encode()).hexdigest() == proposals[number]["replaces"]:
+            matches.setdefault(number, []).append((pos, sentence))
+    return {n: found[0] for n, found in matches.items() if len(found) == 1}
+
+
+def propose(result, doc, reference, current, applied, *, sources=()):
+    """같은 원문의 변경을 한 번에 준비한다. 명확히 지정하지 않은 충돌은 그대로 둔다."""
     sections = check_sections(doc, current)
     if sections and sections.finding:
         raise _ambiguous()
-    selected = [piece.text for piece in selected_excerpts(current, doc, sections)
+    selected = [piece for piece in selected_excerpts(current, doc, sections)
                 if reference in piece.references]
     if not selected:
         raise _ambiguous()
@@ -102,27 +145,48 @@ def propose(result, doc, reference, current, applied):
             reused.add(number)
         else:
             compared.add(number)
-    existing = {line.strip() for part in selected for line in part.splitlines()}
+    text = current.decode("utf-8-sig")
+    targets = _targets(text, selected, doc.path, additions, sources)
+    existing = {line.strip() for part in selected for line in part.text.splitlines()}
+    replacements = []
     lines = []
     changes = []
     for number, item in sorted(additions.items()):
         # 새 기대를 기존 정책 바로 아래 덧붙여 서로 다른 두 규칙을 유효하게 만들지 않는다.
         original = item["original"]
+        policy = _policy(item)
+        if item.get("replaces"):
+            if number not in targets:
+                compared.add(number)
+                continue
+            offset, sentence = targets[number]
+            if sentence.endswith((".", "!", "?", "。", "！", "？")) and not policy.endswith((".", "!", "?", "。", "！", "？")):
+                policy += sentence[-1]
+            if sentence == policy:
+                reused.add(number)
+                continue
+            if not policy[0].isalnum() or re.match(r"[0-9]{1,9}[.)]\s", policy):
+                compared.add(number)
+                continue
+            replacements.append((offset, sentence, policy))
+            changes.append({**item, "before": sentence, "markdown": policy})
+            continue
         if (original and item["decision"] == Decision.CORRECTED
                 and original["basis"] in (Basis.DOCUMENTED, Basis.CONFLICT)
                 and any(ref["root"] == "wiki" for ref in original["evidence"])):
             compared.add(number)
             continue
-        line = "- **기대 동작** " + _literal(item["text"])
-        if line in existing or item["text"] in existing:
+        line = "- **기대 동작** " + policy
+        if line in existing or policy in existing:
             reused.add(number)
             continue
         existing.add(line)
         lines.append(line)
         changes.append({**item, "markdown": line})
-    content = current
+    for offset, sentence, policy in sorted(replacements, reverse=True):
+        text = text[:offset] + policy + text[offset + len(sentence):]
+    addition = ""
     if lines:
-        text = current.decode("utf-8-sig")
         offset = insertion_point(text, reference.section)
         if offset is None:
             raise _ambiguous()
@@ -131,14 +195,16 @@ def propose(result, doc, reference, current, applied):
         head, tail = text[:offset], text[offset:]
         prefix = newline if head.endswith(("\n", "\r")) else newline * 2
         addition = prefix + newline.join(lines) + newline + (newline if tail else "")
-        # len()은 문자 기준이므로 BOM과 멀티바이트 원문을 그대로 보존한다.
-        split = len(current) - len(tail.encode())
-        content = current[:split] + addition.encode() + current[split:]
+        text = head + addition + tail
+    content = current
+    if changes:
+        content = text.encode("utf-8-sig" if current.startswith(b"\xef\xbb\xbf") else "utf-8")
         if check_content(content):
             raise Problem("invalid_amendment", "추가 후 문서의 크기나 민감 정보 여부를 확인하세요.", 3)
         updated = check_sections(doc, content)
-        if (updated and updated.finding) or not any(
-                reference in piece.references and addition in piece.text
-                for piece in selected_excerpts(content, doc, updated)):
+        if updated and updated.finding:
+            raise _ambiguous()
+        parts = [part.text for part in selected_excerpts(content, doc, updated) if reference in part.references]
+        if any(not any(value in part for part in parts) for value in [addition, *(r[2] for r in replacements)]):
             raise _ambiguous()
     return Amendment(content, tuple(changes), tuple(sorted(held)), tuple(sorted(reused)), tuple(sorted(compared)))

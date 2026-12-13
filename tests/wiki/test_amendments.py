@@ -1,6 +1,7 @@
 """문서의 실제 범위와 입력 문장을 보존한 채 보강 가능한 것만 선택한다."""
 
 import unittest
+from hashlib import sha256
 from types import SimpleNamespace
 
 from oneploom.errors import Problem
@@ -49,6 +50,43 @@ class AmendmentTests(unittest.TestCase):
         self.result["review"]["unresolved_items"] = []
         self.result["feedback"]["draft"]["deferred"] = [1]
         self.assertEqual(propose(self.result, self.doc, self.ref, current, {}).held, (1,))
+
+    def test_replacement_is_limited_to_a_unique_plain_sentence_at_the_original_position(self):
+        answer = self.result["feedback"]["answers"][0]
+        sentence = "환불은 7일 이내다."
+        answer.update(replaces=sha256(sentence.encode()).hexdigest(), text="환불은 14일 이내다")
+        ref = {"root": "wiki", "path": self.doc.path, "line": 2}
+        self.result["items"][0].update(basis="documented", evidence=[ref])
+        tail = "\n# 반품\n다른 범위\n"
+        original = "# 결제\n" + sentence + " 개봉 후에는 교환할 수 없다." + tail
+        source = {**ref, "first": 1, "text": original}
+        change = propose(self.result, self.doc, self.ref, original.encode(), {}, sources=[source])
+        self.assertEqual(change.content, original.replace("7일", "14일").encode())
+        for body, line, different_source in [
+            ("# 결제\n" + sentence + " " + sentence + tail, 2, False),
+            ("# 결제\n" + sentence + tail, 1, False),
+            ("# 결제\n```text\n" + sentence + "\n```" + tail, 3, False),
+            ("# 결제\n" + sentence + "\n===" + tail, 2, False),
+            ("# 결제\n# 반품\n" + sentence, 3, False),
+            ("# 결제\n**" + sentence + "**" + tail, 2, False),
+            ("# 결제\n" + sentence + tail, 2, True),
+        ]:
+            with self.subTest(body=body, line=line):
+                ref["line"] = line
+                basis = original if different_source else body
+                plan = propose(self.result, self.doc, self.ref, body.encode(), {}, sources=[dict(source, text=basis)])
+                self.assertEqual((plan.content, plan.compared), (body.encode(), (1,)))
+
+    def test_schedule_for_confirmed_document_keeps_its_existing_rule(self):
+        self.result["items"][0].update(basis="documented", statement="기존 조건입니다.")
+        self.result["feedback"]["answers"][0].update(decision="confirmed", text=None,
+                                                      scheduled={"start": "2027-01", "text": "변경된 조건입니다."})
+        current = self.head + self.tail
+        plan = propose(self.result, self.doc, self.ref, current, {})
+        self.assertIn("2027-01부터 변경된 조건입니다.", plan.content.decode())
+        self.assertEqual(plan.content.count("기존 조건입니다.".encode()), 0)
+        self.assertTrue(plan.content.startswith(self.head))
+        self.assertEqual(propose(self.result, self.doc, self.ref, plan.content, {}).reused, (1,))
 
     def test_common_or_ambiguous_target_cannot_silently_receive_a_feature_change(self):
         scope = SimpleNamespace(features=("payment",), documents=())

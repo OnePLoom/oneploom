@@ -40,6 +40,56 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         return json.dumps({"plan_ref": plan["plan_ref"], "decision": "approved",
                            "evidence": {"channel": "agent", "response": "y"}})
 
+    def test_resume_resolves_one_rule_with_a_new_effective_month_and_preserves_its_neighbor(self):
+        original = "반품 기간은 7일이다."
+        text = f"# Pay\r\n{original} 배송비는 구매자가 부담한다.\r\n# Return\r\nEXCLUDED_REFUND\r\n"
+        self.document.write_bytes(text.encode("utf-8-sig"))
+        self.candidate["items"][0].update(basis="conflict", statement="반품 기간의 불일치")
+        self.candidate["items"][0]["evidence"].append({"source": 2, "line": 2, "quote": "7일"})
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        number = str(first["record"]["id"])
+        self.use_local_review()
+        self.args = self.args[:3] + ["--resume", number]
+        changes = [{"action": "correct", "item": 1, "text": "반품 기간은 10일이다"},
+                   {"action": "schedule", "item": 1, "start": "2027-01", "text": "반품 기간은 14일이다"},
+                   {"action": "replace", "item": 1, "text": original}]
+        request = json.dumps({"review_ref": first["review_ref"], "changes": changes})
+        saved = self.query("--input", "-", body=request, code=0)
+        self.assertEqual(saved["feedback"]["answers"][0]["scheduled"]["start"], "2027-01")
+        self.assertNotIn(original, json.dumps(saved["feedback"], ensure_ascii=False))
+        self.args = self.args[:3] + ["--draft", number]
+        plan = self.query(code=0)
+        self.assertEqual(plan["additions"], [])
+        self.assertEqual(plan["replacements"][0]["before"], original)
+        new = "2027-01 시행 전 기준 · 반품 기간은 10일이다 / 2027-01부터 반품 기간은 14일이다."
+        screen = self.query("--apply", terminal=Terminal("\n"), code=4)
+        self.assertIn(original, screen)
+        self.assertIn(new, screen)
+        self.assertEqual(self.document.read_bytes(), text.encode("utf-8-sig"))
+        self.assertEqual(self.query("--apply", "--input", "-", body=self.approval(plan), code=0)["status"], "applied")
+        self.assertEqual(self.document.read_bytes(), text.replace(original, new).encode("utf-8-sig"))
+        repeat = self.query(code=0)
+        self.assertEqual((repeat["status"], repeat["reused"]), ("unchanged", [1]))
+        self.send.assert_called_once()
+
+    def test_terminal_keeps_a_dated_answer_local_until_the_exact_change_is_approved(self):
+        first = self.reviewed_fixture()
+        number = str(first["record"]["id"])
+        self.args = self.args[:3] + ["--resume", number]
+        screen = self.query(terminal=Terminal("정정 3 배송비 2,500원\n시행 3 2027-02-29 배송비 500원\n"
+                                              "시행 3 2028-02-29 배송비 1,000원\n보기\n저장\n"), code=0)
+        self.assertIn("YYYY-MM", screen)
+        self.assertIn("2028-02-29부터 배송비 1,000원", screen)
+        saved = self.query(code=0)
+        self.assertEqual(saved["feedback"]["revision"], 1)
+        self.assertEqual(saved["feedback"]["answers"][0]["scheduled"]["start"], "2028-02-29")
+        self.args = self.args[:3] + ["--draft", number]
+        plan = self.query(code=0)
+        self.assertIn("2028-02-29부터 배송비 1,000원", plan["additions"][0]["markdown"])
+        self.assertNotIn("2027-02", str(plan))
+        self.assertNotIn("배송비", self.document.read_text(encoding="utf8"))
+        self.send.assert_called_once()
+
     def test_apply_and_resume_one_more_answer_without_rewriting_other_sections(self):
         code = self.code.read_bytes()
         index = self.mapping.read_bytes()

@@ -712,8 +712,10 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         analysis_args = self.args
         self.args = self.args[:3] + self.args[4:-2] + ["--review", initial]
         correction = "기존 기획안 한정 80원"
+        future = "새로운 가격 120원"
         stored = self.query("--input", "-", body=json.dumps({"review_ref": previous["review_ref"],
-                            "changes": [{"action": "correct", "item": 1, "text": correction}]}), code=0)
+                            "changes": [{"action": "correct", "item": 1, "text": correction},
+                                        {"action": "schedule", "item": 1, "start": "2027-03", "text": future}]}), code=0)
         self.args = analysis_args
         args = ["--recheck", initial]
         request = self.query(*args)
@@ -733,7 +735,7 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(extra["feedback"]["draft"]["pending"], [1, 2])
         prompt = self.send.call_args.args[-1].decode()
         self.assertIn("미인용 자료 번호: 2", prompt)
-        for private in (correction, previous["items"][0]["statement"], "EXCLUDED_"):
+        for private in (correction, future, previous["items"][0]["statement"], "EXCLUDED_"):
             self.assertNotIn(private, prompt)
         self.assertTrue(self.query(*args, code=0)["reused"])
         self.assertEqual(self.query(code=0)["feedback"], stored["feedback"])
@@ -743,6 +745,33 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query(initial, code=0)["feedback"], stored["feedback"])
         self.assertEqual(self.query(str(extra["record"]["id"]), code=0)["items"], extra["items"])
         self.assertIn("추가 검토", self.query(terminal=Terminal("")))
+
+    def test_future_rule_only_reaches_fresh_analysis_through_the_approved_wiki(self):
+        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        number = str(first["record"]["id"])
+        original = self.args
+        self.args = original[:3] + ["--resume", number]
+        req = {"review_ref": first["review_ref"],
+               "changes": [{"action": "confirm", "item": 1},
+                           {"action": "schedule", "item": 1, "start": "2027-04", "text": "단가 120원"}]}
+        self.query("--input", "-", body=json.dumps(req), code=0)
+        self.args = original[:3] + ["--draft", number]
+        self.assertIn("2027-04부터 단가 120원", self.query(code=0)["additions"][0]["markdown"])
+        self.send.assert_called_once()
+        self.args = original
+        self.assertTrue(self.query(code=0)["reused"])
+        self.args = original[:3] + ["--draft", number]
+        self.query("--apply", terminal=Terminal("y\n"), code=0)
+        self.args = original
+        self.assertEqual(self.query("--recheck", number)["reason"], "review_not_found")
+        request = self.query()
+        self.assertNotEqual(request["analysis_ref"], first["analysis_ref"])
+        self.query("--approve-analysis", request["analysis_ref"], code=0)
+        prompt = self.send.call_args.args[-1].decode()
+        self.assertEqual(prompt.count("2027-04부터 단가 120원"), 1)
+        for private in ("review_ref", "EXCLUDED_", "scheduled", first["review_ref"]):
+            self.assertNotIn(private, prompt)
+        self.assertEqual(self.send.call_count, 2)
 
     def test_recheck_is_scoped_and_an_unreceived_recheck_requires_its_own_retry(self):
         self.assertEqual(self.query("--recheck", "1")["reason"], "review_not_found")
