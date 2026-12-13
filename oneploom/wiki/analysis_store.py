@@ -86,12 +86,36 @@ class Chat:
 
 
 @dataclass(frozen=True)
+class DocumentAnalysis:
+    unit: int
+    input_ref: str
+    attempts: int
+    result: dict | None = None
+
+    def digest(self, entry, text):
+        return entry.digest(json.dumps([self.unit, self.input_ref, self.attempts, text]))
+
+
+@dataclass(frozen=True)
 class PendingReview:
     record: AnalysisRecord
     scope: ReviewScope
     remaining: list[int]
     reference: str
     write_pending: bool
+    analysis_pending: bool
+
+
+def _unfinished_documents(db, number):
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='document_analyses'").fetchone():
+        return set()
+    # 목록을 열 때 문서 본문 전체를 다시 해석하지 않는다. 개별 조회에서는 입력과 후보를 다시 검사한다.
+    query = "SELECT analysis_id FROM document_analyses "
+    if number is not None:
+        query += "WHERE analysis_id=? "
+    query += ("GROUP BY analysis_id HAVING count(candidate) < count(*) "
+              "OR count(candidate) < max(document_count) + 1")
+    return {row[0] for row in db.execute(query, () if number is None else (number,))}
 
 
 def _unfinished_writes(db):
@@ -238,6 +262,7 @@ class AnalysisStore:
         record_size = len(fields(AnalysisRecord))
         with self._read() as db:
             unfinished = _unfinished_writes(db)
+            pending = _unfinished_documents(db, number) if pending_only else set()
             for row in db.execute(query + " ORDER BY analysis_id", () if number is None else (number,)):
                 entry = AnalysisRecord(*row[:record_size])
                 saved = self._decode(entry, row[record_size:])
@@ -246,8 +271,9 @@ class AnalysisStore:
                     continue
                 remaining = open_items(saved["feedback"])
                 writing = (entry.id, entry.input_ref) in unfinished
-                if remaining or writing or not pending_only:
-                    tasks.append(PendingReview(entry, scope, remaining, saved["feedback"].reference, writing))
+                if remaining or writing or entry.id in pending or not pending_only:
+                    tasks.append(PendingReview(entry, scope, remaining, saved["feedback"].reference,
+                                               writing, entry.id in pending))
         return tasks
 
     def save_feedback(self, entry, before, after):
@@ -261,6 +287,66 @@ class AnalysisStore:
                  before.reference if before.revision else None))
             if cursor.rowcount != 1:
                 raise review_changed()
+
+    def documents(self, entry, *, required=False):
+        """같은 요구사항 기록의 선별과 상세 후보를 한 시점에서 읽는다."""
+        with self._read() as db:
+            if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='document_analyses'").fetchone():
+                if not required:
+                    return {}
+                raise Problem("analysis_store_missing", "이 상태 DB에는 상세 문서 기록 구조가 없습니다. "
+                              "기존 자료를 보존하고 설치본과 상태 DB를 확인하세요.", 3)
+            if entry is None:
+                return {}
+            rows = db.execute("SELECT unit,input_ref,attempts,candidate,result_sha256 FROM document_analyses "
+                              "WHERE analysis_id=? ORDER BY unit", (entry.id,))
+            steps = {}
+            for unit, ref, attempts, text, digest in rows:
+                step = DocumentAnalysis(unit, ref, attempts)
+                if text is not None:
+                    if not isinstance(text, str) or step.digest(entry, text) != digest:
+                        raise _invalid()
+                    try:
+                        data = parse_json(text)
+                        if not isinstance(data, dict) or data.keys() != {"candidate", "usage"}:
+                            raise ValueError
+                    except (ValueError, TypeError, RecursionError) as error:
+                        raise _invalid() from error
+                    step = DocumentAnalysis(unit, ref, attempts, data)
+                steps[unit] = step
+            return steps
+
+    def reserve_document(self, entry, unit, ref, previous, *, chat=None, settings=None):
+        with self._write() as db:
+            _check_unfinished(db, entry.id, entry.input_ref)
+            if not db.execute("SELECT 1 FROM requirement_analyses WHERE analysis_id=? AND input_ref=? "
+                              "AND candidate IS NOT NULL", (entry.id, entry.input_ref)).fetchone():
+                raise _changed()
+            if chat is not None:
+                self._save_settings(db, chat, settings)
+            if previous is None:
+                cursor = db.execute("INSERT INTO document_analyses(analysis_id,unit,input_ref) VALUES(?,?,?) "
+                                    "ON CONFLICT(analysis_id,unit) DO NOTHING", (entry.id, unit, ref))
+            else:
+                cursor = db.execute("UPDATE document_analyses SET attempts=attempts+1, approved_at=CURRENT_TIMESTAMP "
+                                    "WHERE analysis_id=? AND unit=? AND input_ref=? AND attempts=? AND candidate IS NULL",
+                                    (entry.id, unit, ref, previous.attempts))
+            if cursor.rowcount != 1:
+                raise _changed()
+            return DocumentAnalysis(unit, ref, previous.attempts + 1 if previous else 1)
+
+    def complete_document(self, entry, step, candidate, usage, *, document_count):
+        data = {"candidate": candidate, "usage": usage}
+        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        with self._write() as db:
+            cursor = db.execute("UPDATE document_analyses SET candidate=?,result_sha256=?,document_count=?, "
+                                "received_at=CURRENT_TIMESTAMP "
+                                "WHERE analysis_id=? AND unit=? AND input_ref=? AND attempts=? AND candidate IS NULL",
+                                (text, step.digest(entry, text), document_count, entry.id, step.unit,
+                                 step.input_ref, step.attempts))
+            if cursor.rowcount != 1:
+                raise _changed()
+        return DocumentAnalysis(step.unit, step.input_ref, step.attempts, data)
 
     @contextmanager
     def document_transaction(self, request):

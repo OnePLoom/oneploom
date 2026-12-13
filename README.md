@@ -165,7 +165,22 @@ oneploom reconstruct --plan --scope src/payment --exclude src/payment/private --
 
 **터미널**에서 `oneploom reconstruct --models`로 ID와 강도를 확인한다. 원래 명령 끝에 `--model-id 모델ID --effort 강도`를 추가한다. 강도 선택이 없는 모델은 `--effort`를 생략한다. 이 선택은 해당 명령에만 적용된다.
 
-`oneploom reconstruct --requirements --scope src/payment`로 요구사항 후보를 만들 수 있다. 모델과 강도에 따라 품질과 토큰 사용량이 달라지고 한도에 도달하면 중단될 수 있다. 터미널에서 원문 전송 확인에 빈 Enter를 누르면 취소한다. 채팅에서 첫 분석에 동의하면 같은 대화에서 직접 복원을 요청한 다음 범위도 모델과 대상을 알린 뒤 분석한다. 조회와 설정 변경은 분석 동의가 아니다. 후보를 검토한 후의 상세 복원과 WIKI 저장은 아직 개발 중이다.
+### 범위 안의 문서 후보 만들기
+
+| 원하는 작업 | 터미널에서 실행할 명령 |
+| --- | --- |
+| 현재 결제 코드와 WIKI에서 필요한 문서까지 분석 | `oneploom reconstruct --scope src/payment` |
+| 요구사항 후보만 한 번 분석 | `oneploom reconstruct --requirements --scope src/payment` |
+| 전체 목표를 유지하고 이번에는 상세 문서 한 개만 시작 | `oneploom reconstruct --scope src/payment --max-documents 1` |
+| 목록에 있는 계약 문서만 선택 | `oneploom reconstruct --scope src/payment --document "금액 계약.md"` |
+
+**범위 분석은 토큰을 여러 번 사용할 수 있다.** 요구사항을 대조하고, 기존 내용으로 충분한 부분과 근거가 없는 문서를 구분한 뒤 보강할 문서만 순서대로 분석한다. 같은 원문을 여러 요청에 쓸 수 있다. 문서 수는 호출 수나 토큰 상한과 다르다. 한도에 걸리면 중단될 수 있으니 큰 프로젝트는 작은 범위로 먼저 확인한다.
+
+터미널에서는 표시한 코드와 WIKI의 전송 범위, 제외, 모델과 강도를 확인한다. 빈 Enter는 취소다. 채팅에서는 `$oneploom-reconstruct src/payment 복원해 줘`처럼 요청한다. 범위 분석에 처음 동의한 대화에서는 다음에 직접 요청한 범위도 모델과 대상을 안내한 뒤 진행한다. 요구사항만 분석하도록 받은 동의를 상세 문서로 확대하지 않는다.
+
+같은 명령을 다시 실행하면 유효한 후보를 재사용한다. `--max-documents`를 빼면 남은 대상 전체를 진행한다. `--review 17`처럼 기록 번호로 열면 추가 분석 없이 상세 후보와 남은 범위를 볼 수 있다. 응답을 확인하지 못했다면 먼저 실행 종료와 사용량을 확인한다. 다시 보낼 때만 같은 명령에 `--retry`를 추가해 한 건을 승인한다.
+
+후보와 근거는 프로젝트 로컬에 보관한다. 기존 WIKI를 바꾸려면 아래의 별도 변경안 확인과 승인이 필요하다. 현재 반영은 요구사항을 지원한다. 상세 문서의 저장과 Git 이력을 포함한 복원은 개발 중이다.
 
 자동화에서 `--json`을 쓸 때는 종료 코드와 `required`를 함께 확인한다. `model_id` 또는 `effort`가 필요하면 같은 범위에 선택한 모델과 강도를 지정한다. `model_catalog`이면 일반 터미널에서 기존 설정으로 `oneploom reconstruct --models`를 확인한 뒤 같은 계획 명령을 실행한다. `analysis_consent`이면 원문 전송 동의를 기다린다. 파일만 점검하려면 모델 선택 없이 `--inspect`를 사용한다.
 

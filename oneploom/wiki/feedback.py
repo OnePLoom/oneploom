@@ -125,7 +125,7 @@ def _supplement(answer, item, change):
                   "원문 지정은 기존 WIKI의 기준을 정정할 때만 가능합니다.", 2)
 
 
-def _conflict_references(items):
+def conflict_references(items):
     """직접 인용한 위치로 대조 대상을 좁힌다. 같은 줄이라도 정책이 같다는 뜻은 아니다."""
     by_line = {}
     for number, item in enumerate(items, 1):
@@ -158,7 +158,7 @@ class Feedback:
     def summary(self, items):
         counts = {action: 0 for action in Decision}
         # 번호로 원문과 의견을 참조한다. 보류 뒤에도 남겨 둔 정정 문장은 채택하지 않는다.
-        conflicts = _conflict_references(items)
+        conflicts = conflict_references(items)
         draft = {"from_candidate": [], "from_user": [], "compare": [], "pending": [], "deferred": []}
         answers = []
         for number, answer in enumerate(self.answers, 1):

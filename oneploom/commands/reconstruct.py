@@ -180,11 +180,11 @@ def _from_record(root, connection, args):
         records = [{"id": task.record.id, "recheck_of": task.record.recheck_of,
                     "features": task.scope.features, "scope": task.scope.includes,
                     "documents": task.scope.documents, "remaining": task.remaining,
-                    "write_pending": task.write_pending}
+                    "write_pending": task.write_pending, "analysis_pending": task.analysis_pending}
                    for task in tasks]
         return {"operation": "wiki.reconstruct", "stage": "resume", "status": "ready",
                 "records": records, "message": (
-                    "미검토·보류, 세부 질문 또는 저장 확인이 남았습니다. 저장 중단은 --draft 번호로, "
+                    "검토, 상세 후보 분석 또는 저장 확인이 남았습니다. 저장 중단은 --draft 번호로, "
                     "검토는 --resume 번호로 이어가세요." if records else
                     "현재 연결에 재개할 검토 항목이 없습니다. 범위를 저장하지 않은 기록은 원래 조건으로 "
                     "--review를 사용하세요. 상세 문서 완료 여부는 별도입니다.")}, 0
@@ -205,7 +205,7 @@ def _from_record(root, connection, args):
     selected.scope = scope.includes
     selected.exclude = scope.excludes + tuple(str(wiki / name) for name in scope.wiki_excludes)
     selected.max_documents = scope.max_documents
-    if args.resume and not args.json and sys.stdin.isatty():
+    if args.resume and task.remaining and not args.json and sys.stdin.isatty():
         selected.edit = True
     return _collect(root, connection, selected, store=store, pending=task)
 
@@ -213,14 +213,15 @@ def _from_record(root, connection, args):
 def run(root, args):
     if args.resume or args.draft or (args.review and not args.scope):
         return _from_record(root, load_connection(root), args)
-    selecting = args.plan or args.requirements
-    collecting = args.requirements or args.review is not None
+    selecting = args.plan or args.analyze
+    collecting = args.analyze or args.review is not None
     if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting or collecting):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
                 "message": "WIKI 복원 준비 · 조회만 하며 AI 분석이나 저장을 시작하지 않습니다.",
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
                              "--choices", "--choices --feature payment", "--inspect --scope src", "--models",
-                             "--plan --scope src --max-documents 1", "--requirements --scope src", "--review --scope src",
+                             "--plan --scope src --max-documents 1", "--scope src", "--requirements --scope src",
+                             "--review --scope src",
                              "--resume", "--draft 1"],
                 "notice": _NOTICE}, 0
     connection = load_connection(root)
@@ -264,7 +265,7 @@ def run(root, args):
         raise Problem("feature_scope_required", "기능 이름만으로 코드 범위를 넓히지 않습니다. "
                       "--choices --feature 이름으로 후보를 확인하고 --scope에 경로를 지정하세요.", 3)
     session = None
-    if args.requirements:
+    if args.analyze:
         store = store or AnalysisStore.open(root, connection)
         session = requirements.AnalysisSession(installation, options, catalog.context, store, chat)
     return _collect(root, connection, args, store=store, analysis=analysis, session=session)
@@ -283,8 +284,8 @@ def _previous_documents(store, inventory, args, pending):
 
 
 def _collect(root, connection, args, *, store, analysis=None, session=None, pending=None):
-    selecting = args.plan or args.requirements
-    collecting = args.requirements or args.review is not None or pending is not None
+    selecting = args.plan or args.analyze
+    collecting = args.analyze or args.review is not None or pending is not None
     wiki = connection.wiki_root
     originals, interrupted = {}, None
     with protected_root(root), protected_root(wiki):
@@ -367,6 +368,8 @@ def print_result(result):
         for record in result["records"]:
             label = ", ".join(record["features"] or record["scope"])
             print(f"  기록 {record['id']} · {label} · 답변 대기 {len(record['remaining'])}개 항목")
+            if record["analysis_pending"]:
+                print(f"    상세 분석이 남았습니다. 상태 확인 · oneploom reconstruct --review {record['id']}")
             if record["write_pending"]:
                 print(f"    먼저 저장 상태 확인 · oneploom reconstruct --draft {record['id']}")
             elif record["remaining"]:

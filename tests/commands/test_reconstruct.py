@@ -27,7 +27,7 @@ class ReconstructionParsingTests(unittest.TestCase):
                           ["--summary"], ["--models", "--summary"],
                           ["--models", "--feature", "pay"], ["--choices", "--preview"],
                           ["--choices", "--summary"], ["--choices", "--document", "abc"],
-                          ["--scope", "path"], ["--feature", "name"], ["--exclude", "file"],
+                          ["--scope", "path", "--summary"], ["--feature", "name"], ["--exclude", "file"],
                           ["--preview", "--max-documents", "0"], ["--preview", "--max-documents", "-1"],
                           ["--preview", "--max-documents", "1", "--max-documents", "2"],
                           ["--preview", "--max-documents", "1.5"], ["--", "--model=x"],
