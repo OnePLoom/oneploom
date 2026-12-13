@@ -46,11 +46,11 @@ def _workspace(journal):
         intent, progress, result = journal.record()
         if Path(intent["project_root"]) != root:
             raise Problem("edit_record_conflict", "실행 소유를 얻는 동안 저장 대상이 달라졌습니다.", 3)
-        journal.check_current(root)
+        journal.check_current(root, intent)
         target = Path(intent["target_root"])
         if target != root:
             targets.enter_context(directory_ownership(target))
-            journal.check_current(root)
+            journal.check_current(root, intent)
         with _work_directory(journal, intent, progress) as work:
             yield intent, progress, result, work, EditPhase(progress["phase"])
 
@@ -234,12 +234,12 @@ def _create_file(journal, content, *, recovery=None):
     intent, _, _ = journal.record()
     root = Path(intent["project_root"])
     with directory_ownership(root), protected_state_exclusion(root), ExitStack() as parents:
-        journal.check_current(root)
         intent, progress, result = journal.record()
+        journal.check_current(root, intent)
         target = Path(intent["target_root"])
         if target != root:
             parents.enter_context(directory_ownership(target))
-            journal.check_current(root)
+            journal.check_current(root, intent)
         if (hashlib.sha256(content).hexdigest(), len(content)) != (intent["after_sha256"], intent["after_size"]):
             raise Problem("edit_candidate_changed", "승인한 완성본과 현재 입력이 다릅니다.", 3)
         path = target / intent["path"]

@@ -33,7 +33,7 @@ class FileEditingTests(ConnectionFixture, unittest.TestCase):
         self.content = self.original + "\nOnepLoom 문서 연결\n".encode("utf8")
         self.target.write_bytes(self.original)
 
-    def prepare_edit(self, *, content=None, approved=True, path="AGENTS.md"):
+    def prepare_edit(self, *, content=None, approved=True, path=None, role="requirements"):
         content = self.content if content is None else content
         identifier = str(uuid4())
         before = observe_file(self.target)
@@ -43,8 +43,11 @@ class FileEditingTests(ConnectionFixture, unittest.TestCase):
         task = TaskPlan(identifier, identifier + "-plan", target,
                         {"operation": self.operation}, "팀 문서 변경", {}, {})
         verification = VerificationPlan(identifier + "-checks", "파일 범위 시험", {}, {}, ())
-        change = PlanChange("instructions", 1, "modify", {"path": path, "before": asdict(before),
-                            "after_sha256": hashlib.sha256(content).hexdigest(), "after_size": len(content)})
+        details = {"path": self.target.name if path is None else path, "before": asdict(before),
+                   "after_sha256": hashlib.sha256(content).hexdigest(), "after_size": len(content)}
+        if self.operation == "wiki.reconstruct" and role is not None:
+            details["role"] = role
+        change = PlanChange("instructions", 1, "modify", details)
         unit = PlanUnit("instructions", "required", "not_required", "not_required",
                         {"reason": "저장 서비스의 파일 결과만 검사하며 설치 완료를 확정하지 않음"}, (change,))
         with self.tx(write=True) as db:
