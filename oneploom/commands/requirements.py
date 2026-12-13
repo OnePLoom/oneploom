@@ -93,6 +93,20 @@ _SOURCE_LABELS = {SourceRole.VERIFICATION: "검사 근거", SourceRole.CONTEXT: 
                   SourceRole.UNRESOLVED: "미해결 조건"}
 
 
+def print_source_checks(checks):
+    for check in checks:
+        source = check["evidence"]
+        related = ", ".join(str(number) for number in check["related"])
+        print(f"  [{_SOURCE_LABELS[check['role']]} · 항목 {related}] {check['reason']} "
+              f"({source['root']}/{source['path']}:{source['line']})")
+
+
+def print_uncited(sources):
+    print("빠진 조건이 있는지 대조할 구간입니다. 인용 여부만으로 요구의 누락을 판정할 수 없습니다.")
+    for source in sources:
+        print(f"  {source['root']}/{source['path']}:{source['first']}~{source['last']}")
+
+
 def print_review(result):
     print_model(result["analysis"])
     entry = result["record"]
@@ -105,19 +119,13 @@ def print_review(result):
     print(f"원래 분석 · 충돌 {summary['conflicts']}건 · 미확인 {summary['unknowns']}건 · "
           f"인용되지 않은 구간 {len(uncited)}/{summary['source_count']}개")
     feedback.print_draft(result["items"], result["feedback"])
-    for check in summary["source_checks"]:
-        source = check["evidence"]
-        related = ", ".join(str(number) for number in check["related"])
-        print(f"  [{_SOURCE_LABELS[check['role']]} · 항목 {related}] {check['reason']} "
-              f"({source['root']}/{source['path']}:{source['line']})")
+    print_source_checks(summary["source_checks"])
     if summary["unresolved_items"]:
         print("미해결 조건이 연결된 항목은 따로 검토합니다. 보류하면 해당 항목을 후속 복원에서 제외합니다.")
     if uncited:
         if not result["feedback"]["draft"]["pending"]:
             print("미답변은 없지만 원래 분석에서 아래 구간을 인용하지 않았습니다.")
-        print("빠진 조건이 있는지 대조할 구간입니다. 인용 여부만으로 요구의 누락을 판정할 수 없습니다.")
-        for source in uncited:
-            print(f"  {source['root']}/{source['path']}:{source['first']}~{source['last']}")
+        print_uncited(uncited)
     usage = result["usage"] or {}
     print(f"후보 생성 시 입력 {usage.get('input_tokens', '미확인')} · 출력 {usage.get('output_tokens', '미확인')} 토큰")
     print(f"의견을 바꾸거나 빠진 요구를 추가하려면 같은 범위로 --review {entry['id']} --edit를 사용하세요.")

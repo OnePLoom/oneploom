@@ -19,15 +19,41 @@ from ..wiki.documents import check_document_target
 from ..wiki.mapping import Role, registered_entries
 from ..wiki.registration import (FIRST_DOCUMENT, HEADING, MAP_PATH, REFERENCE, REQUIREMENTS_PATH,
                                  binding, check_first_document, registered_content)
+from ..wiki.requirements import SourceRole
 from ..wiki.screening import MAX_INPUT_BYTES
 from ..wiki.selection import document_choices
 from ..wiki.sources import SourceStatus
 from .prompts import confirm
+from .requirements import print_source_checks, print_uncited
+
+
+_PREVIEW_LIMIT = 3
 
 
 def _changed():
     return Problem("draft_changed", "문서, 검토 의견 또는 연결이 바뀌었습니다. --draft 번호로 현재 "
                    "변경안을 다시 확인하세요. 이전 허가를 사용하지 않았습니다.", 3)
+
+
+def _display_review(review, record):
+    checks = review["source_checks"]
+    uncited = review["uncited_sources"]
+    if checks:
+        print("원래 분석에서 연결한 근거입니다. 검사 코드가 있어도 실행 결과는 별도로 확인하세요.")
+        ordered = sorted(checks, key=lambda check: check["role"] != SourceRole.UNRESOLVED)
+        print_source_checks(ordered[:_PREVIEW_LIMIT])
+    for link in review["conflict_links"]:
+        print(f"  {link['item']}번과 인용 위치가 겹치는 충돌 항목:", *link["conflicts"])
+    if review["unresolved_items"]:
+        print("답변 후에도 미해결 조건이 있어 저장하지 않는 항목:", *review["unresolved_items"])
+    if uncited:
+        print(f"원래 범위에서 인용되지 않은 구간 {len(uncited)}개")
+        print_uncited(uncited[:_PREVIEW_LIMIT])
+    if max(len(checks), len(uncited)) > _PREVIEW_LIMIT:
+        print(f"근거와 미인용 구간은 각각 {_PREVIEW_LIMIT}개까지 표시했습니다. "
+              f"전체 목록은 같은 범위의 --review {record}에서 확인하세요.")
+    if review["conflict_links"] or review["unresolved_items"] or uncited:
+        print(f"근거 확인과 의견 보완은 같은 범위의 --review {record} --edit로 진행하세요.")
 
 
 def _display(plan):
@@ -57,9 +83,10 @@ def _display(plan):
             original = item["original"]
             refs = ", ".join(f"{r['root']}/{r['path']}:{r['line']}" for r in original["evidence"])
             print(f"     원래 후보 · {original['statement']} ({refs})")
+    _display_review(plan["review"], plan["record"])
     if plan["compare"]:
         print("기존 저장 내용과 다시 비교해야 하는 항목:", *plan["compare"])
-        print("기존 기준을 정정하려면 --review 번호 --edit에서 원문 번호 뒤에 교체할 문장 전체를 적으세요. "
+        print(f"기존 기준을 정정하려면 같은 범위의 --review {plan['record']} --edit에서 원문 번호 뒤에 교체할 문장 전체를 적으세요. "
               "지정한 문장을 확인할 수 없거나 이미 반영한 답이 바뀌었으면 현재 문서와 대조하세요.")
     if plan["held"]:
         print("미검토·보류 또는 근거 대조가 남은 항목:", *plan["held"])
@@ -174,6 +201,7 @@ def _prepare(connection, store, inputs, task, result, histories, registration):
             "additions": [item for item in changes if "before" not in item],
             "replacements": [item for item in changes if "before" in item],
             "held": draft.held, "compare": draft.compared, "reused": draft.reused, "remaining": task.remaining,
+            "review": draft.review(result),
             "message": "변경안을 확인한 후 같은 --draft 번호에 --apply를 붙이세요. 아직 저장하지 않았습니다."}
     if histories and not registration:
         plan["citation_basis"] = "before_application"
