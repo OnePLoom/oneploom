@@ -1,5 +1,6 @@
 """같은 명령으로 검토한 문서와 연결을 승인하고 중단된 파일부터 이어간다."""
 
+from dataclasses import replace
 import json
 import os
 import unittest
@@ -80,6 +81,78 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(before[2], self.code.read_bytes())
         self.assertEqual(self.send.call_count, 4)
 
+    def test_next_batch_keeps_the_first_record_after_approved_detail_was_saved(self):
+        original = self.args.copy()
+        self.args += ["--max-documents", "1"]
+        plan = self.prepare(confirm=False)
+        self.assertEqual(len(plan["analysis_remaining"]), 1)
+        self.args = original
+        stale = self.query()["analysis_ref"]
+        self.args = self.args[:3] + ["--draft", self.number]
+        self.apply(plan)
+        before = self.design.read_bytes()
+        self.assertEqual(self.send.call_count, 3)
+        self.args = original
+        self.send.side_effect = self.respond
+        notice = self.query()
+        self.assertEqual(str(notice["continuation"]["record"]), self.number)
+        self.assertEqual(self.query("--approve-analysis", stale)["reason"], "analysis_changed")
+        self.assertNotIn("features/payment.md", [s["path"] for s in notice["sources"]])
+        result = self.query("--approve-analysis", notice["analysis_ref"], code=0)
+        self.assertEqual(self.send.call_count, 4)
+        self.assertEqual(str(result["record"]["id"]), self.number)
+        self.assertEqual(result["details"]["started"], plan["analysis_remaining"])
+        self.assertFalse(result["details"]["remaining"])
+        self.args = self.args[:3] + ["--draft", self.number]
+        second = self.query(code=0)
+        self.assertEqual([e["path"] for e in second["registration"]["entries"]], ["contracts/payment.md"])
+        self.apply(second)
+        self.assertEqual(self.design.read_bytes(), before)
+        self.assertIn(self.changes[1], self.contract.read_text(encoding="utf8"))
+        self.assertEqual(self.query(code=0)["status"], "unchanged")
+
+    def test_same_range_reuses_confirmed_additions_but_not_manual_edits_or_a_different_policy(self):
+        original = self.args.copy()
+        self.apply(self.prepare())
+        snapshot = self.design.read_bytes()
+        self.args = original
+        reviewed = self.query(code=0)
+        self.assertEqual(reviewed["applied_documents"], 3)
+        self.assertEqual(reviewed["details"]["run_usage"]["requests"], 0)
+        self.assertEqual(reviewed["citation_basis"], "before_application")
+        previous = self.policy.return_value
+        self.policy.return_value = replace(previous, fingerprint="new-policy")
+        self.assertEqual(self.query()["stage"], "analysis_consent")
+        self.policy.return_value = previous
+        mapping = self.mapping.read_bytes()
+        updated = json.loads(mapping)
+        next(e for e in updated["entries"] if e["path"] == "features/payment.md")["role"] = "development"
+        self.write_json(self.mapping, updated)
+        self.assertEqual(self.query()["stage"], "analysis_consent")
+        self.mapping.write_bytes(mapping)
+        self.design.write_bytes(snapshot + b"edited by the team\n")
+        notice = self.query()
+        self.assertIn("features/payment.md", [s["path"] for s in notice["sources"]])
+        self.assertEqual(self.design.read_bytes(), snapshot + b"edited by the team\n")
+        self.assertEqual(self.send.call_count, 4)
+
+    def test_saved_user_correction_becomes_new_input_for_the_next_batch(self):
+        original = self.args.copy()
+        self.args += ["--max-documents", "1"]
+        self.prepare(confirm=False)
+        self.args = original[:3]
+        self.query("--review", self.number, "--edit", terminal=Terminal("정정 1 단가 기준은 150원입니다.\n저장\n"), code=0)
+        self.args += ["--draft", self.number]
+        self.apply(self.query(code=0))
+        self.assertIn("150원", self.document.read_text(encoding="utf8"))
+        self.args = original
+        notice = self.query()
+        self.assertEqual(notice["stage"], "analysis_consent")
+        self.assertNotIn("continuation", notice)
+        basis, = [s for s in notice["sources"] if s["path"] == "rules.md"]
+        self.assertGreater(basis["last"], 2)
+        self.assertEqual(self.send.call_count, 3)
+
     def test_without_user_confirmation_only_observations_not_policies_can_be_approved(self):
         before = self.document.read_bytes()
         self.extra.append({**self.candidate["items"][0], "statement": "할인 여부가 불명확하다.",
@@ -111,11 +184,14 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.document.unlink()
         self.mapping.unlink()
         self.args = [value for value in self.args if value not in ("--feature", "payment")]
+        original = self.args.copy()
         plan = self.prepare()
         self.assertEqual(len(plan["registration"]["entries"]), 3)
         self.assertEqual(self.apply(plan)["status"], "applied")
         self.assertEqual(self.query(code=0)["status"], "unchanged")
         self.assertEqual(len(json.loads(self.mapping.read_bytes())["entries"]), 3)
+        self.args = original
+        self.assertEqual(self.query(code=0)["details"]["run_usage"]["requests"], 0)
 
     def test_analysis_advancing_during_prompt_invalidates_entire_approval(self):
         self.prepare()

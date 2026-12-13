@@ -1,7 +1,7 @@
 """동의한 복원 분석 한 건을 같은 연결에서만 시작하고, 결과가 확인된 후보를 다시 읽는다."""
 
 from contextlib import contextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -218,6 +218,29 @@ class AnalysisStore:
         with self._read() as db:
             rows = db.execute(_RECORD + "WHERE source_ref=? ORDER BY analysis_id DESC", (source_ref,))
             return [AnalysisRecord(*row) for row in rows]
+
+    def latest_batch(self, scope, choice):
+        """착수량을 빼고 같은 연결·범위에 저장한 마지막 문서 묶음만 찾아본다."""
+        if scope is None:
+            return None
+        expected = ReviewScope(**scope)
+        query = (f"SELECT {_RECORD_FIELDS},json_extract(candidate,'$.scope') FROM requirement_analyses "
+                 "WHERE model_id=? AND effort IS ? AND recheck_of IS NULL "
+                 "AND candidate IS NOT NULL AND analysis_id IN ("
+                 "SELECT json_extract(request_json,'$.analysis_id') FROM tasks "
+                 "WHERE json_extract(request_json,'$.operation')='wiki.reconstruct' "
+                 "AND json_extract(request_json,'$.document_batch') IS NOT NULL) ORDER BY analysis_id DESC")
+        with self._read() as db:
+            for row in db.execute(query, (choice["model_id"], choice["effort"])):
+                if row[-1] is None:
+                    continue
+                try:
+                    saved = ReviewScope.restore(parse_json(row[-1]))
+                except (TypeError, ValueError, KeyError, RecursionError) as error:
+                    raise _invalid() from error
+                if replace(saved, max_documents=expected.max_documents) == expected:
+                    return AnalysisRecord(*row[:-1])
+        return None
 
     def load(self, entry):
         with self._read() as db:

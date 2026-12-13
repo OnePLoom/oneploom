@@ -30,6 +30,7 @@ class DocumentHistory:
     progress: dict
     latest: FileObservation
     answers: dict
+    registrations: frozenset[tuple[str, str]]
 
     def original(self, current, body=None):
         """현재 문서를 되돌리지 않고 원래 분석 시점의 인용만 검증한다."""
@@ -258,9 +259,14 @@ def document_history(store, record, *, draft=False):
                 # 위치표는 문서 개수나 분석 원문에 포함하지 않는다.
                 continue
             previous = histories.get(path)
-            answers = json.loads(request).get("answers", {}) if change == "requirements" else {}
+            approved = json.loads(request)
+            answers = approved.get("answers", {}) if change == "requirements" else {}
             if previous is None:
-                histories[path] = DocumentHistory(journal, intent, json.loads(raw_progress), latest, answers)
+                links = approved.get("registrations", ())
+                registrations = frozenset((e["scope"], e["role"]) for e in links
+                                          if PureWindowsPath(e["path"]) == path)
+                histories[path] = DocumentHistory(journal, intent, json.loads(raw_progress), latest,
+                                                  answers, registrations)
             elif observation(intent["before"]) == previous.latest:
                 histories[path] = replace(previous, latest=latest, answers=previous.answers | answers)
             else:

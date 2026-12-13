@@ -65,6 +65,7 @@ description: WIKI 복원과 --resume 재개, 보류한 질문에 대한 자연�
 
 - 사용자가 직접 복원을 요청하면 `oneploom reconstruct --scope PATH --chat --json`을 사용한다. 확인한 코드 범위, 제외와 기능을 유지하고 특정 문서만 요청하면 `--document`, 이번 착수량만 제한하면 `--max-documents`를 추가한다. **요구사항만** 요청하면 `--requirements`를 붙인다. Git 이력은 보내지 않는다.
 - `mode: documents`는 한 범위에서 요구사항 대조, 문서 선별과 필요한 문서별 분석을 잇는다. 같은 원문이 여러 번 전송될 수 있고, 호출마다 토큰이 들며 문서 수는 비용 상한이 아님을 먼저 알린다. 요구사항 한 번의 동의를 여러 분석으로 확대하지 않는다.
+- `continuation`은 같은 기록에서 저장한 WIKI를 확인했다는 뜻이다. 원래 범위에서 남은 문서만 분석한다고 안내하고, 현재 응답의 동의 절차를 따른다. `--max-documents`를 생략하면 남은 문서 전체를 진행한다.
 - `details`가 있으면 기존 문서 재사용·자료 부족·보류와 새 후보를 구분한다. `held_for`는 함께 대조할 번호다. 같은 줄의 다른 조건일 수 있다. `remaining`이나 `analysis_pending`이 있으면 기존 범위 명령으로 이어가는 방법을 알린다. `unconfirmed`는 자동 재전송하지 않는다. 같은 명령을 반복 호출하거나 다른 스킬에 넘기지 않는다. 상세 후보를 WIKI에 직접 쓰지 않는다.
 - `required: analysis_consent`에 `previous_attempts`가 있으면 위의 재전송 1회 동의만 적용한다. 이때도 명시적으로 허가한 뒤에만 `--approve-analysis REF`를 붙인다.
 - 첫 분석의 `required: analysis_consent`이면 모델·강도와 출처, 전송 범위와 제외, 공통 지침 출처, 토큰 사용과 한도 중단, 분할 선택, 로컬 후보 보관을 알린다. **같은 대화에서 이후 직접 요청한 범위에도 적용되는 동의**임을 `chat_consent`와 함께 설명하고 `model_help`의 실제 입력 예시를 보여 준다. 명시적으로 허가한 뒤에만 같은 명령에 `--approve-analysis REF`를 붙인다. 질문·목록·선택·셸 승인은 전송 동의가 아니다.
