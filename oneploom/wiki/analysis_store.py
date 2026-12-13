@@ -91,6 +91,21 @@ class PendingReview:
     scope: ReviewScope
     remaining: list[int]
     reference: str
+    write_pending: bool
+
+
+def _unfinished_writes(db):
+    rows = db.execute(
+        "SELECT json_extract(t.request_json,'$.analysis_id'),json_extract(t.request_json,'$.analysis_ref') "
+        "FROM file_edits f JOIN attempts a ON a.id=f.attempt_id JOIN tasks t ON t.id=a.task_id "
+        "WHERE f.result_json IS NULL AND json_extract(t.request_json,'$.operation')='wiki.reconstruct'")
+    return set(rows)
+
+
+def _check_unfinished(db, number, ref):
+    if (number, ref) in _unfinished_writes(db):
+        raise Problem("document_write_pending", "작성 중이던 문서가 있습니다. "
+                      f"oneploom reconstruct --draft {number}로 저장 상태부터 확인하세요.", 3)
 
 
 @dataclass(frozen=True)
@@ -221,6 +236,7 @@ class AnalysisStore:
         tasks = []
         record_size = len(fields(AnalysisRecord))
         with self._read() as db:
+            unfinished = _unfinished_writes(db)
             for row in db.execute(query + " ORDER BY analysis_id", () if number is None else (number,)):
                 entry = AnalysisRecord(*row[:record_size])
                 saved = self._decode(entry, row[record_size:])
@@ -228,12 +244,14 @@ class AnalysisStore:
                 if scope is None or scope.workspace != workspace:
                     continue
                 remaining = open_items(saved["feedback"])
-                if remaining or not pending_only:
-                    tasks.append(PendingReview(entry, scope, remaining, saved["feedback"].reference))
+                writing = (entry.id, entry.input_ref) in unfinished
+                if remaining or writing or not pending_only:
+                    tasks.append(PendingReview(entry, scope, remaining, saved["feedback"].reference, writing))
         return tasks
 
     def save_feedback(self, entry, before, after):
         with analysis_ownership(entry.source_ref), self._write() as db:
+            _check_unfinished(db, entry.id, entry.input_ref)
             cursor = db.execute(
                 "UPDATE requirement_analyses SET review_revision=?,feedback=?,review_ref=? "
                 "WHERE analysis_id=? AND input_ref=? AND result_sha256=? AND review_revision=? AND review_ref IS ?",
@@ -247,6 +265,7 @@ class AnalysisStore:
     def document_transaction(self, request):
         """승인 기록과 같은 쓰기 트랜잭션에서 분석과 검토 개정을 다시 대조한다."""
         with self._write() as db:
+            _check_unfinished(db, request["analysis_id"], request["analysis_ref"])
             row = db.execute(f"SELECT {_RECORD_FIELDS},{_RESULT_FIELDS} FROM requirement_analyses "
                              "WHERE analysis_id=? AND input_ref=?",
                              (request["analysis_id"], request["analysis_ref"])).fetchone()

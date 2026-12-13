@@ -179,11 +179,13 @@ def _resume(root, connection, args):
         # 1건이어도 조회를 저장 동의나 사용자의 답변으로 취급하지 않는다.
         records = [{"id": task.record.id, "recheck_of": task.record.recheck_of,
                     "features": task.scope.features, "scope": task.scope.includes,
-                    "documents": task.scope.documents, "remaining": task.remaining}
+                    "documents": task.scope.documents, "remaining": task.remaining,
+                    "write_pending": task.write_pending}
                    for task in tasks]
         return {"operation": "wiki.reconstruct", "stage": "resume", "status": "ready",
                 "records": records, "message": (
-                    "미검토·보류 기록입니다. --resume 번호로 원문을 대조하고 검토를 이어가세요." if records else
+                    "미검토·보류 또는 저장 확인이 남았습니다. 저장 중단은 --draft 번호로, "
+                    "검토는 --resume 번호로 이어가세요." if records else
                     "현재 연결에 재개할 검토 항목이 없습니다. 범위를 저장하지 않은 기록은 원래 조건으로 "
                     "--review를 사용하세요. 상세 문서 완료 여부는 별도입니다.")}, 0
     if not tasks:
@@ -265,21 +267,21 @@ def run(root, args):
 
 def _previous_documents(store, inventory, args, pending):
     if pending:
-        return document_history(store, pending.record)
+        return document_history(store, pending.record, draft=args.draft)
     scope = ReviewScope.capture(store, inventory, args)
     if scope:
         for task in store.reviews(scope["workspace"], args.review_id, pending_only=False):
             if task.scope.features == scope["features"] and task.scope.documents == scope["documents"]:
                 task.scope.check(inventory)
                 return document_history(store, task.record)
-    return {}
+    return {}, None
 
 
 def _collect(root, connection, args, *, store, analysis=None, session=None, pending=None):
     selecting = args.plan or args.requirements
     collecting = args.requirements or args.review is not None or pending is not None
     wiki = connection.wiki_root
-    originals = {}
+    originals, interrupted = {}, None
     with protected_root(root), protected_root(wiki):
         inventory = collect_sources(root, wiki, cwd=root if pending else Path.cwd(),
                                     includes=args.scope or (), excludes=args.exclude or ())
@@ -296,7 +298,12 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
             materials = Materials() if collecting else None
             if pending or args.review is not None and args.review_id is not None:
                 store = store or AnalysisStore.open(root, connection)
-                originals = _previous_documents(store, inventory, args, pending)
+                originals, interrupted = _previous_documents(store, inventory, args, pending)
+                if interrupted:
+                    completion = drafts.check_interruption(args, store, pending, interrupted,
+                                                          choices or document_choices(wiki, inventory, ()))
+                    if completion:
+                        return completion
             checks = inspect_inputs(root, wiki, inventory, documents=documents, history_limit=args.history,
                                     prepare=selecting or collecting, collect=materials.add if materials else None,
                                     originals=originals)
@@ -316,7 +323,7 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
         if args.review is not None or pending:
             response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)
             if args.draft and code == 0:
-                return drafts.run(connection, args, store, inputs, pending, response, originals)
+                return drafts.run(connection, args, store, inputs, pending, response, originals, interrupted)
         else:
             response, code = requirements.run(connection, args, result, inputs, session)
         if response["stage"] == "requirements":
@@ -355,6 +362,8 @@ def print_result(result):
         for record in result["records"]:
             label = ", ".join(record["features"] or record["scope"])
             print(f"  기록 {record['id']} · {label} · 답변 대기 {len(record['remaining'])}건")
+            if record["write_pending"]:
+                print(f"    먼저 저장 상태 확인 · oneploom reconstruct --draft {record['id']}")
         return
     if result["stage"] == "analysis_rejected":
         return  # CLI가 이미 사유와 사용량, 재개 방법을 출력했다.
