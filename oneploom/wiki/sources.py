@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 import hashlib
 import os
+import re
 from pathlib import Path
 import stat
 from tempfile import TemporaryDirectory
@@ -44,10 +45,16 @@ class SourceInventory:
     wiki_excludes: tuple[str, ...] = ()
 
 
-_PRIVATE_NAMES = frozenset({".git", ".oneploom", ".aws", ".ssh", ".gnupg"})
+_PRIVATE_NAMES = frozenset({".git", ".oneploom", ".aws", ".ssh", ".gnupg", "secrets", ".secrets"})
 _SECRET_NAMES = frozenset({"credentials", "credentials.json", "auth.json", "id_rsa", "id_ed25519",
                            ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials", "id_ecdsa", "id_dsa"})
 _SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"})
+
+
+# 프로필 이름의 순서와 무관하게 비밀 설정 원본은 본문을 열기 전에 제외한다.
+_SECRET_CONFIG = re.compile(r"(?:^|[-_.])(?:secrets?|credentials?)(?:[-_.]|$)")
+_CONFIG_SUFFIXES = frozenset({".yml", ".yaml", ".properties", ".toml", ".json", ".jsonc", ".ini",
+                              ".cfg", ".conf", ".config", ".xml", ".env"})
 
 
 def _path(value, root, cwd, *, existing, wiki=None):
@@ -84,7 +91,10 @@ def _private(relative):
     if any(part in _PRIVATE_NAMES for part in parts):
         return "private_directory"
     name = parts[-1]
-    if name in _SECRET_NAMES or relative.suffix.casefold() in _SECRET_SUFFIXES or name == ".env" or name.startswith(".env."):
+    suffix = relative.suffix.casefold()
+    if (name in _SECRET_NAMES or suffix in _SECRET_SUFFIXES or name == ".env" or name.startswith(".env.")
+            or name.endswith(".env") or name in {"secret", "secrets"}
+            or (_SECRET_CONFIG.search(name) and any(s.casefold() in _CONFIG_SUFFIXES for s in relative.suffixes))):
         return "sensitive_filename"
     return None
 
@@ -204,7 +214,8 @@ def _unversioned_wiki(query, root, excludes):
 def check_wiki_destinations(root, wiki, inventory, names):
     """목록에 아직 없는 파일에도 사용자 제외와 Git 제외를 적용한다."""
     omitted = [root / name for name in inventory.excludes] + [wiki / name for name in inventory.wiki_excludes]
-    if any((wiki / name).is_relative_to(base) for base in omitted for name in names):
+    if any(_private(Path(name)) for name in names) or any(
+            (wiki / name).is_relative_to(base) for base in omitted for name in names):
         raise Problem("wiki_target_excluded", "복원 대상이 제외 범위에 있습니다. 경로와 --exclude를 확인하세요.", 3)
     query = GitQuery(wiki)
     status = query.run("rev-parse", "--is-inside-work-tree", allowed=(0, 128))

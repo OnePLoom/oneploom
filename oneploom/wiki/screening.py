@@ -30,7 +30,8 @@ _CREDENTIALS = re.compile(
     re.IGNORECASE,
 )
 _ASSIGNMENT = re.compile(
-    r"""(?:^|[^a-z0-9])(?:password|passwd|pwd|secret|token|api[._-]?key|access[._-]?key|private[._-]?key)"""
+    r"(?:^|[^a-z0-9])(?:password|passwd|pwd|secret|token|client[._-]?secret|secret[._-]?access[._-]?key"
+    r"|(?:api|private|secret|access)[._-]?key|access[._-]?key[._-]?id)"
     r"""["']?\s*[:=]\s*["']?([^\s"',;]+)""",
     re.IGNORECASE,
 )
