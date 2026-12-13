@@ -31,7 +31,8 @@ class InputTests(unittest.TestCase):
     def test_detects_synthetic_values_without_returning_them(self):
         for source in ('password = "demo"', '{"api_key":"demo"}', 'access_token: sample',
                        'Authorization: Bearer example-only', 'https://example:demo@example.invalid',
-                       '-----BEGIN ' + 'PRIVATE KEY-----', 'DB_PASSWORD=demo'):
+                       '-----BEGIN ' + 'PRIVATE KEY-----', 'DB_PASSWORD=demo',
+                       'clientSecret: demo', 'secret_key=demo', 'secretAccessKey: demo'):
             with self.subTest(source=source):
                 self.assertEqual(check_content(source.encode()), Finding.SENSITIVE)
         for source in ('password = $' + '{INPUT}', 'token = os.getenv("ACCESS_TOKEN")', '가격 = 100'):

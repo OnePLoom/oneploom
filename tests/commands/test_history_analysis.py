@@ -76,6 +76,21 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         notice = self.query(*flags)
         return self.query(*flags, "--approve-analysis", notice["analysis_ref"], code=0)
 
+    def test_secret_profiles_stay_out_of_current_sources_and_history(self):
+        private = self.code.with_name("application-secret.prod.YAML")
+        private.write_bytes(b"days: EXCLUDED_OLD")
+        self.commit("add profile")
+        private.write_bytes(b"days: EXCLUDED_CURRENT")
+        self.code.write_bytes(b"price = 100\n# payment\n")
+        self.revision = self.commit("adjust both profiles")
+        notice = self.query()
+        self.assertNotIn(private.name, str(notice["sources"]))
+        self.assertIn("--exclude", notice["conditions"])
+        result = self.query("--approve-analysis", notice["analysis_ref"], code=0)
+        self.assertTrue(self.prior)
+        self.assertTrue(all(row["file"] == "payment/order.py" for row in self.prior))
+        self.assertIn("인증", result["security_review"])
+
     def test_selected_changes_have_distinct_time_and_reopen_without_sending(self):
         notice = self.query("--history", "1")
         self.assertEqual(notice["changes"]["commits"], [self.revision])

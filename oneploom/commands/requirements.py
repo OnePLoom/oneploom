@@ -79,6 +79,10 @@ def _changed():
                    "다른 조건에 이전 동의나 결과를 적용하지 않습니다.", 3)
 
 
+_SECURITY_REVIEW = ("공유 전 인증·권한·개인정보 관련 요구와 민감 정보 포함 여부를 반드시 검토하세요. "
+                    "자동 검사로 모든 민감 정보를 찾을 수는 없습니다.")
+
+
 def _consent(plan, policy, materials, ref):
     return {**plan, "stage": "analysis_consent", "status": "needs_input", "required": "analysis_consent",
             "message": "요구사항 후보를 위한 별도 Codex 분석 1회입니다. 전송 전 범위와 공통 지침을 확인하세요.",
@@ -87,7 +91,9 @@ def _consent(plan, policy, materials, ref):
             "source_bytes": materials.size, "omitted_guidance": len(materials.omitted),
             "conditions": "표시한 원문을 현재 공급자에 보내며 Codex 공통 지침은 작성 방식에만 사용합니다. "
                           "별도 읽기 전용 위치에서 추가 파일 조회와 위임을 제한합니다. "
-                          "후보와 사용량은 로컬 상태 DB에 남깁니다. WIKI는 수정하지 않습니다."}
+                          "후보와 사용량은 로컬 상태 DB에 남깁니다. WIKI는 수정하지 않습니다. "
+                          "외부 AI에 제공할 수 있는 자료인지 확인하고, 민감한 파일은 --exclude로 제외하세요. "
+                          + _SECURITY_REVIEW}
 
 
 def display_consent(result):
@@ -128,6 +134,7 @@ def print_uncited(sources):
 
 def print_review(result):
     print_model(result["analysis"])
+    print(result["security_review"])
     entry = result["record"]
     label = f" · 기록 {entry['recheck_of']}의 추가 검토" if entry["recheck_of"] else ""
     print(f"요구사항 기록 {entry['id']}{label}")
@@ -224,7 +231,7 @@ def _result(saved, materials, choice, entry, *, reused):
     items, checks = review(candidate, materials.sources, stored=True)
     summary = materials.review_summary(candidate, checks)
     opinions = saved["feedback"].summary(items)
-    return {"operation": "wiki.reconstruct", "stage": "requirements",
+    return {"operation": "wiki.reconstruct", "stage": "requirements", "security_review": _SECURITY_REVIEW,
             "analysis": choice, **_review_progress(summary, saved["feedback"], opinions, saved["scope"]),
             "analysis_ref": entry.input_ref, "record": entry.summary(), "items": items, "usage": saved["usage"],
             "reused": reused,

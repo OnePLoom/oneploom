@@ -103,11 +103,13 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
         self.assertNotIn("other/internal.md", entries)
 
     def test_sensitive_paths_are_excluded_even_if_tracked_or_selected(self):
-        for name in (".env", "credentials.json", "private.pem"):
+        names = (".env", "credentials.json", "private.pem", "application-secret.yml",
+                 "application-secrets.properties", "settings.Credentials.json", "secrets.yaml.bak", "local.env")
+        for name in names:
             (self.source / name).write_text("not-a-real-secret\n")
         subprocess.run(["git", "-C", str(self.root), "add", "--", "src"], check=True, capture_output=True)
         files = self.by_path(self.scan(includes=("src", "src/.env")))
-        for name in (".env", "credentials.json", "private.pem"):
+        for name in names:
             self.assertEqual(files["src/" + name].reason, "sensitive_filename")
             self.assertIsNone(files["src/" + name].size)
         self.assertEqual(self.by_path(self.scan())[".oneploom"].reason, "private_directory")
