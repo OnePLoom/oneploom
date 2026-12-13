@@ -105,8 +105,9 @@ def _prompt(instruction, **data):
     return (instruction + configuration.GUIDANCE + json.dumps(data, ensure_ascii=False, separators=(",", ":"))).encode()
 
 
-def route_prompt(goals, sources, saved):
-    numbers = range(1, len(saved["items"]) + 1)
+def route_prompt(goals, sources, saved, *, numbers=None):
+    if numbers is None:
+        numbers = range(1, len(saved["items"]) + 1)
     return _prompt(_SELECT, targets=goals, requirements=_coordinates(saved, numbers), sources=sources)
 
 
@@ -130,7 +131,7 @@ class Job:
                        sources=self.sources)
 
 
-def plan(candidate, goals, sources, saved):
+def plan(candidate, goals, sources, saved, *, validate_only=False):
     """목록 밖 대상과 누락을 거부하고, 한 파일의 여러 역할은 한 번만 착수한다."""
     if not isinstance(candidate, dict) or candidate.keys() != {"routes"} or not isinstance(candidate["routes"], list):
         raise _invalid()
@@ -173,6 +174,9 @@ def plan(candidate, goals, sources, saved):
         if owner:
             indexes.add(owner)
         links.update(related)
+
+    if validate_only:
+        return coverage, []
 
     # 선별에서 한쪽만 골라도 동일 커밋·파일의 양쪽을 대조할 수 있게 한다.
     change_sources = {}

@@ -49,6 +49,21 @@ CREATE TABLE document_analyses (
         OR (candidate IS NOT NULL AND result_sha256 IS NOT NULL AND length(result_sha256) = 64 AND received_at IS NOT NULL))
 );
 
+-- 큰 요청의 검증된 조각만 임시 보관한다. 부모 후보가 확정되는 트랜잭션에서 함께 정리한다.
+CREATE TABLE reconstruction_parts (
+    analysis_id INTEGER NOT NULL REFERENCES requirement_analyses(analysis_id),
+    unit INTEGER NOT NULL CHECK (unit >= -1),
+    part INTEGER NOT NULL CHECK (part >= 1),
+    total INTEGER NOT NULL CHECK (total >= part AND total > 1),
+    input_ref TEXT NOT NULL CHECK (length(input_ref) = 64),
+    result TEXT,
+    result_sha256 TEXT,
+    pause_requested INTEGER NOT NULL DEFAULT 0 CHECK (pause_requested IN (0, 1)),
+    PRIMARY KEY (analysis_id, unit, part),
+    CHECK ((result IS NULL AND result_sha256 IS NULL)
+        OR (result IS NOT NULL AND result_sha256 IS NOT NULL AND length(result_sha256) = 64))
+);
+
 -- 로컬 연결이 바뀌면 이전 대화의 모델과 동의를 사용하지 않는다.
 CREATE TABLE reconstruction_chats (
     thread_key TEXT PRIMARY KEY NOT NULL CHECK (length(thread_key) = 64),

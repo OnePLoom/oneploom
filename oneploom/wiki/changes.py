@@ -9,7 +9,8 @@ from ..errors import Problem
 from ..projects.git import GitQuery
 from .documents import is_guidance
 from .history import MAX_HISTORY_LIMIT, check_history, read_blobs
-from .screening import Finding, MAX_INPUT_BYTES
+from .requirements import MAX_INPUT_BYTES as MAX_PREPARED_BYTES
+from .screening import Finding
 
 
 # 과거에 삭제한 개인 경로와 연락처도 모델에 전달하지 않는다.
@@ -96,7 +97,7 @@ def collect_changes(root, inventory, checks, limit, current_bytes):
              and not is_guidance(item.entry.path) and not private_text(item.entry.path)}
     if not paths:
         return None
-    changes = Changes(limit, MAX_INPUT_BYTES - current_bytes)
+    changes = Changes(limit, MAX_PREPARED_BYTES - current_bytes)
     try:
         result = check_history(GitQuery(root), inventory.head, paths, limit, changes=changes)
     except Problem as error:

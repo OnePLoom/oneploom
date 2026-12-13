@@ -1,0 +1,100 @@
+"""큰 입력에서도 한 번 승인한 범위, 실제 인용, 중단 후 중복 방지를 함께 확인한다."""
+
+import json
+import unittest
+from unittest.mock import patch
+
+from oneploom.wiki import details
+from oneploom.wiki.requirements import SCHEMA
+from tests.commands.requirements_fixture import RequirementsFixture
+
+
+class AnalysisPartsTests(RequirementsFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch("oneploom.wiki.batches.SOURCE_COUNT", 1))
+        self.calls = []
+        self.send.side_effect = self.respond
+
+    def respond(self, *args):
+        schema, prompt = args[-2:]
+        self.assertNotIn(b"EXCLUDED_", prompt)
+        start = b'{"sources":' if schema == SCHEMA else b'{"targets":'
+        data = json.loads(prompt[prompt.index(start):])
+        source, = data["sources"]
+        n = source["source"]
+        self.calls.append(n)
+        if schema == details.ROUTING:
+            return {"routes": [dict(target=row["target"], owner=0, reason="계약 확인",
+                                    sources=[n], related=[n], standalone=False,
+                                    status="needed" if i == 0 else "insufficient")
+                               for i, row in enumerate(data["targets"])]}, {"input_tokens": 3}
+        item = {"basis": "observed" if n == 1 else "documented",
+                "statement": f"{n}번의 금액은 100원입니다.",
+                "evidence": [{"source": n, "line": n, "quote": "100"}]}
+        if schema == SCHEMA:
+            return {"items": [item], "source_checks": []}, {"input_tokens": 4}
+        return {"items": [dict(item, related=[n])]}, {"input_tokens": 5}
+
+    def test_requirements_selection_and_document_in_one_approval(self):
+        self.args.remove("--requirements")
+        offer = self.query()
+        self.assertEqual(offer["parts"], 2)
+        self.assertIn("여러 번", offer["conditions"])
+        self.assertEqual(self.calls, [])
+        result = self.query("--approve-analysis", offer["analysis_ref"], code=0)
+        self.assertEqual(self.calls, [1, 2] * 3)
+        self.assertEqual(result["details"]["run_usage"]["requests"], 6)
+        self.assertEqual(result["details"]["run_usage"]["input_tokens"], 24)
+        document, = result["details"]["documents"]
+        self.assertEqual([i["related"] for i in document["items"]], [[1], [2]])
+        with self.tx() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM reconstruction_parts").fetchone()[0], 0)
+        self.assertEqual(self.query(code=0)["details"]["run_usage"]["requests"], 0)
+        self.assertEqual(len(self.calls), 6)
+
+    def test_lost_part_retries_only_the_unconfirmed_request(self):
+        def interrupt(*args):
+            if self.calls:
+                raise KeyboardInterrupt
+            return self.respond(*args)
+
+        self.send.side_effect = interrupt
+        ref = self.query()["analysis_ref"]
+        self.query("--approve-analysis", ref, code=4)
+        self.assertEqual(self.query()["reason"], "analysis_pending")
+        self.send.side_effect = self.respond
+        consent = self.query("--retry")
+        self.assertEqual(consent["progress"]["received"], 1)
+        result = self.query("--retry", "--approve-analysis", consent["analysis_ref"], code=0)
+        self.assertEqual(len(result["items"]), 2)
+        self.assertEqual(self.calls, [1, 2])
+        self.assertEqual(self.send.call_count, 3)
+
+    def test_pause_and_continue_do_not_treat_a_confirmed_response_as_lost(self):
+        def pause(*args):
+            saved = self.args
+            self.args = saved[:3]
+            try:
+                result = self.query("--resume", "1", "--pause", code=0)
+                self.assertEqual(result["status"], "pause_requested")
+            finally:
+                self.args = saved
+            return self.respond(*args)
+
+        self.send.side_effect = pause
+        ref = self.query()["analysis_ref"]
+        self.assertEqual(self.query("--approve-analysis", ref)["reason"], "analysis_paused")
+        self.assertEqual(self.calls, [1])
+        saved = self.args
+        self.args = saved[:3]
+        item, = self.query("--resume", code=0)["records"]
+        self.assertEqual(item["progress"]["received"], 1)
+        self.assertEqual(self.query("--resume", "1")["required"], "continue_analysis")
+        self.args = saved
+        self.assertEqual(self.query("--approve-analysis", ref)["reason"], "analysis_changed")
+        self.send.side_effect = self.respond
+        offer = self.query()
+        self.assertEqual(offer["progress"]["received"], 1)
+        self.query("--approve-analysis", offer["analysis_ref"], code=0)
+        self.assertEqual(self.calls, [1, 2])

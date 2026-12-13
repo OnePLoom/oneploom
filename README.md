@@ -178,11 +178,15 @@ oneploom reconstruct --plan --scope src/payment --exclude src/payment/private --
 | 결제 코드, 관련 변경과 WIKI에서 필요한 문서까지 분석 | `oneploom reconstruct --scope src/payment` |
 | 현재 자료로만 상세 복원 | `oneploom reconstruct --scope src/payment --no-history` |
 | 관련 커밋을 최근 5개로 제한 | `oneploom reconstruct --scope src/payment --history 5` |
-| 요구사항 후보만 한 번 분석 | `oneploom reconstruct --requirements --scope src/payment` |
+| 요구사항 후보만 분석 | `oneploom reconstruct --requirements --scope src/payment` |
 | 전체 목표를 유지하고 이번에는 상세 문서 한 개만 시작 | `oneploom reconstruct --scope src/payment --max-documents 1` |
 | 목록에 있는 계약 문서만 선택 | `oneploom reconstruct --scope src/payment --document "금액 계약.md"` |
 
 **범위 분석은 토큰을 여러 번 사용할 수 있다.** 요구사항을 대조하고, 기존 내용으로 충분한 부분과 근거가 없는 문서를 구분한 뒤 보강할 문서만 순서대로 분석한다. 같은 원문을 여러 요청에 쓸 수 있다. 문서 수는 호출 수나 토큰 상한과 다르다. 한도에 걸리면 중단될 수 있으니 큰 프로젝트는 작은 범위로 먼저 확인한다.
+
+큰 범위는 승인 전에 요구사항의 묶음 수를 안내한다. `--requirements`도 큰 입력은 여러 번 분석한다. 예를 들어 주문과 결제 코드가 한 번에 들어가지 않으면 같은 범위 안에서 순서대로 확인한다. 원문을 한 줄 중간에서 자르지 않는다. 파일 하나가 8 MiB, 준비할 본문 전체가 64 MiB를 넘으면 안내에 따라 긴 생성 파일을 제외하거나 범위를 나눈다.
+
+분할 중에는 터미널에 기록 번호와 현재 묶음이 나온다. 예를 들어 17번이라면 다른 터미널의 같은 프로젝트에서 `oneploom reconstruct --resume 17 --pause`로 현재 묶음 뒤 중지를 요청한다. `--resume 17`로 응답 상태를 확인한 뒤 원래 복원 명령으로 남은 묶음만 진행한다. 응답이 확인된 묶음은 다시 보내지 않는다. 응답 미확인은 아래 재전송 절차를 따른다.
 
 터미널에서는 표시한 코드와 WIKI의 전송 범위, 제외, 모델과 강도를 확인한다. 빈 Enter는 취소다. 채팅에서는 `$oneploom-reconstruct src/payment 복원해 줘`처럼 요청한다. 범위 분석에 처음 동의한 대화에서는 다음에 직접 요청한 범위도 모델과 대상을 안내한 뒤 진행한다. 요구사항만 분석하도록 받은 동의를 상세 문서로 확대하지 않는다.
 

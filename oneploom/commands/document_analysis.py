@@ -6,6 +6,7 @@ import json
 
 from ..errors import Problem
 from ..wiki import commit_notes, detail_review, details
+from . import part_analysis
 
 
 def authorization(ref, goals, steps, limit):
@@ -26,15 +27,7 @@ class Request:
     schema: dict
     prompt: bytes
     job: details.Job | None = None
-
-
-def _usage(calls):
-    # 캐시 입력은 입력의 일부다. 일부 응답에 없는 지표를 0으로 합산하지 않는다.
-    totals = {"requests": len(calls)}
-    for key in ("input_tokens", "cached_input_tokens", "output_tokens"):
-        values = [(usage or {}).get(key) for usage in calls]
-        totals[key] = sum(values) if all(type(n) is int and n >= 0 for n in values) else None
-    return totals
+    groups: list | None = None
 
 
 class Work:
@@ -68,9 +61,8 @@ class Work:
     def _request(self, number):
         # 아직 착수하지 않는 모든 문서의 원문 묶음을 메모리에 복제하지 않는다.
         job = self.requests[number]
-        if job is None:
-            return Request(number, details.ROUTING, details.route_prompt(self.goals, self.sources, self.saved))
-        return Request(number, details.DOCUMENT, job.prompt(self.saved), job)
+        body, groups = part_analysis.prepare(job.sources if job else self.sources, work=self, job=job)
+        return Request(number, details.DOCUMENT if job else details.ROUTING, body, job, groups)
 
     def reference(self, request):
         return details.request_ref(self.entry.input_ref, request.schema, request.prompt)
@@ -103,6 +95,9 @@ class Work:
         if request.job is None:
             self._select(response)
             candidate = response
+        elif request.groups:
+            details.check_document(response, request.job, stored=True)
+            candidate = response
         else:
             candidate = details.check_document(response, request.job)
         count = len(self.requests) - 1 if request.job is None else None
@@ -131,7 +126,7 @@ class Work:
         if len(self.started) > len(self.usage):
             calls.append(None)
         summary = {"coverage": self.coverage, "documents": documents, "remaining": pending,
-                   "run_usage": _usage(calls),
+                   "run_usage": part_analysis.usage(calls),
                    "unconfirmed": uncertain, "started": self.started,
                    "routing_usage": self.steps[0].result["usage"] if self.coverage and self.steps[0].result else None,
                    "unlinked_requirements": missing, "comparison": comparison,

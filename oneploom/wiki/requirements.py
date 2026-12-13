@@ -9,8 +9,12 @@ import re
 from ..errors import Problem
 from . import configuration
 from .documents import is_guidance
-from .screening import MAX_INPUT_BYTES, suspect_text
+from .screening import suspect_text
 from .sections import check_sections, selected_excerpts
+
+
+# 원문과 후보 준비에 사용할 전체 메모리를 제한한다. 파일 하나의 검사와 모델별 요청은 별도로 제한한다.
+MAX_INPUT_BYTES = 64 * 1024 * 1024
 
 
 class Basis(StrEnum):
@@ -153,9 +157,13 @@ class Materials:
             "uncited_sources": [span for number, span in enumerate(self.source_ranges(), 1) if number not in cited],
         }
 
-    def prompt(self, *, recheck=None):
+    def require_code(self):
         if not any(s["root"] == "code" and s["text"].strip() for s in self.sources):
             raise Problem("code_required", "지침과 서식을 제외하면 현재 코드 근거가 없습니다. --scope를 확인하세요.", 3)
+
+    def prompt(self, *, recheck=None, part=False):
+        if not part:
+            self.require_code()
         for source in self.sources:
             for ref in source["references"]:
                 if suspect_text(ref["scope"]) or suspect_text(ref["section"]):
@@ -181,9 +189,14 @@ def _citation(ref, sources, line_cache, *, stored):
     if not isinstance(ref, dict) or ref.keys() != expected:
         raise _invalid()
     index, line = ref["source"], ref["line"]
-    if type(index) is not int or not 1 <= index <= len(sources) or type(line) is not int:
+    if type(index) is not int or type(line) is not int:
         raise _invalid("인용한 자료 번호나 줄 번호가 올바르지 않습니다.")
-    source = sources[index - 1]
+    if isinstance(sources, dict):
+        source = sources.get(index)
+    else:
+        source = sources[index - 1] if 1 <= index <= len(sources) else None
+    if source is None:
+        raise _invalid("인용한 자료 번호나 줄 번호가 올바르지 않습니다.")
     if index not in line_cache:
         line_cache[index] = re.split(r"\r\n?|\n", source["text"])
     lines = line_cache[index]
