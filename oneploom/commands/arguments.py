@@ -63,10 +63,10 @@ def parse_args(argv):
     preview.add_argument("--review", metavar="N", nargs="?", type=int, action="append",
                          help="같은 범위와 원문의 요구사항 후보를 로컬에서 검토. 여러 건이면 표시된 기록 번호로 선택")
     preview.add_argument("--resume", metavar="N", nargs="?", type=int, action="append",
-                         help="이 연결의 미검토·보류 기록 목록 조회. 번호를 주면 저장한 범위로 검토 재개")
+                         help="미검토·보류와 중단된 문서 저장 목록 조회. 번호를 주면 저장한 범위로 검토 재개")
     preview.add_argument("--draft", metavar="N", type=int, action="append",
-                         help="검토 기록 N에서 기존 요구사항 문서의 보강안 확인. 새 분석과 저장 없음")
-    reconstruct.add_argument("--apply", action="store_true", help="--draft N의 보강안을 확인한 뒤 해당 문서에 반영")
+                         help="기록 N의 기존 요구사항 보강안 또는 중단된 저장 상태 확인. 새 분석과 저장 없음")
+    reconstruct.add_argument("--apply", action="store_true", help="--draft N에서 확인한 문서 변경 또는 중단된 결과 기록을 반영")
     reconstruct.add_argument("--retry", action="store_true", help="--requirements에서 응답이 확인되지 않은 분석 한 건의 재전송 동의 요청")
     reconstruct.add_argument("--recheck", metavar="N", type=int, action="append",
                              help="--requirements에서 기록 N과 같은 원문의 누락과 오판을 별도 후보로 검토")

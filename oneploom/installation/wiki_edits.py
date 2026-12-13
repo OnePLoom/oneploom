@@ -2,14 +2,14 @@
 
 from dataclasses import dataclass, replace
 import json
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
 from ..errors import Problem
 from ..plans.models import DecisionRequest, PlanChange, PlanUnit, TaskPlan, VerificationPlan
 from ..plans.review import read_review, save_review
 from ..plans.store import prepare_plan
-from ..platforms.windows.files import FileObservation
+from ..platforms.windows.files import FileObservation, observe_stream, protected_file
 from ..state.database import inspect_database
 from ..wiki.screening import MAX_INPUT_BYTES
 from .edit_records import EditPhase, FileEditJournal, observation
@@ -40,10 +40,51 @@ class DocumentHistory:
         return read_before_image(self.first, self.intent, self.progress)
 
 
-def document_history(store, record):
+@dataclass(frozen=True)
+class InterruptedAmendment:
+    journal: FileEditJournal
+    request: dict
+    intent: dict
+    progress: dict
+
+    def inspect(self):
+        """원문이면 같은 승인으로 재검토하고, 저장·복원된 파일은 결과만 마무리한다."""
+        intent = self.intent
+        phase = EditPhase(self.progress["phase"])
+        before = observation(intent["before"])
+        path = Path(intent["target_root"]) / intent["path"]
+        with protected_file(path, read_shared=True) as stream:
+            actual, _ = observe_stream(stream, path)
+        if (actual.file_id, actual.identity) != (before.file_id, before.identity):
+            raise _source_changed()
+        if phase in (EditPhase.WRITING, EditPhase.RESTORING):
+            read_before_image(self.journal, intent, self.progress)
+            if phase == EditPhase.WRITING and (actual.sha256, actual.size) == (
+                    intent["after_sha256"], intent["after_size"]):
+                return EditPhase.APPLIED
+            if actual != before:
+                backup = ".oneploom/state/" + self.progress["directory"] + "/before"
+                raise Problem("edit_recovery_required",
+                              f"일부 저장 또는 후속 편집일 수 있습니다. 현재 WIKI의 {intent['path']} 파일을 별도로 "
+                              f"보존하고 프로젝트의 {backup} 사본과 비교하세요. 직접 수정한 내용을 덮지 마세요. "
+                              "원래 내용으로 되돌리기로 결정했다면 같은 파일에 원문을 저장한 뒤 "
+                              f"--draft {self.request['analysis_id']}로 다시 확인하세요.", 3)
+            if phase == EditPhase.RESTORING:
+                return EditPhase.RESTORED
+        if actual != before or phase not in (EditPhase.PREPARING, EditPhase.READY, EditPhase.WRITING):
+            raise _source_changed()
+        return None
+
+    def matches(self, request, detail):
+        expected = {**detail, "path": str(PureWindowsPath(detail["path"]))}
+        return request == self.request and all(self.intent.get(k) == v for k, v in expected.items())
+
+
+def document_history(store, record, *, draft=False):
     """처음 승인한 사본부터 마지막 재읽기까지 연속된 경우에만 묶는다."""
     state = store.root / ".oneploom" / "state"
     histories = {}
+    interrupted = None
     with inspect_database(state / "state.db") as db:
         if db.execute("SELECT db_id FROM metadata").fetchone() != (store.db_id,):
             raise _source_changed()
@@ -54,14 +95,23 @@ def document_history(store, record):
             "AND json_extract(t.request_json,'$.analysis_id')=? AND json_extract(t.request_json,'$.analysis_ref')=? "
             "ORDER BY f.rowid", (record.id, record.input_ref))
         for attempt, change, raw_intent, raw_progress, raw_result, request in rows:
+            journal = FileEditJournal(state, store.db_id, attempt, change)
+            intent = json.loads(raw_intent)
+            if interrupted:
+                raise _source_changed()
             if raw_result is None:
-                raise Problem("document_write_pending", "완료를 확인하지 못한 문서 저장이 있습니다. "
-                              "이 작업의 저장 상태를 먼저 확인하세요. 원문과 의견은 보존했습니다.", 3)
+                journal.check_approval(db, store.root, intent)
+                if not draft or change != "requirements" or not intent["before"]:
+                    raise Problem("document_write_pending", "완료를 확인하지 못한 문서 저장이 있습니다. "
+                                  f"oneploom reconstruct --draft {record.id}로 저장 상태부터 확인하세요.", 3)
+                previous = histories.get(PureWindowsPath(intent["path"]))
+                if previous and observation(intent["before"]) != previous.latest:
+                    raise _source_changed()
+                interrupted = InterruptedAmendment(journal, json.loads(request), intent, json.loads(raw_progress))
+                continue
             result = json.loads(raw_result)
             if result["status"] == EditPhase.RESTORED:
                 continue
-            journal = FileEditJournal(state, store.db_id, attempt, change)
-            intent = json.loads(raw_intent)
             journal.check_approval(db, store.root, intent)
             latest = observation(result.get("file"))
             path = PureWindowsPath(intent["path"])
@@ -76,7 +126,7 @@ def document_history(store, record):
                 histories[path] = replace(previous, latest=latest, answers=previous.answers | answers)
             else:
                 raise _source_changed()
-    return histories
+    return histories, interrupted
 
 
 def approve_amendment(store, task, detail, evidence):

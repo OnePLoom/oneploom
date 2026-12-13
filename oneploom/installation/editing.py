@@ -157,6 +157,29 @@ def _cleanup(journal, progress, result, work):
     return {**result, "cleanup": "complete"}
 
 
+def finish_interrupted_edit(journal, outcome):
+    """이미 디스크에 있는 승인본 또는 복원본을 확인한다. 쓰기 핸들로 원문을 열지 않는다."""
+    with _workspace(journal) as (intent, progress, result, work, phase):
+        expected = {EditPhase.WRITING: EditPhase.APPLIED, EditPhase.RESTORING: EditPhase.RESTORED}
+        if result is not None or phase not in expected or outcome != expected[phase] or not intent["before"]:
+            raise Problem("edit_record_conflict", "확인한 저장 단계가 달라졌습니다. 현재 상태를 다시 확인하세요.", 3)
+        before = observation(intent["before"])
+        backup = observation(progress["before"])
+        if (backup.sha256, backup.size) != (before.sha256, before.size):
+            raise Problem("edit_backup_changed", "수정 직전 사본이 달라 저장 완료를 확정하지 않습니다.", 3)
+        path = Path(intent["target_root"]) / intent["path"]
+        with verified_file(work / "before", expected=backup), protected_file(path, read_shared=True) as stream:
+            actual, _ = observe_stream(stream, path)
+            content = ((intent["after_sha256"], intent["after_size"]) if outcome == EditPhase.APPLIED
+                       else (before.sha256, before.size))
+            if ((actual.identity, actual.file_id) != (before.identity, before.file_id)
+                    or (actual.sha256, actual.size) != content):
+                raise Problem("edit_recovery_changed", "확인한 파일이 달라 완료로 기록하지 않았습니다. "
+                              "현재 편집을 보존하고 저장 상태를 다시 확인하세요.", 3)
+            saved = _result(journal, progress, actual, outcome)
+        return _cleanup(journal, progress, saved, work)
+
+
 def _preserve_interrupted(journal, progress, actual, body, recovery):
     """확인한 중단 본문만 로컬 기록에 보존한다. 이 관측 자체가 사용자 동의는 아니다."""
     if actual != observation(recovery["current"]):

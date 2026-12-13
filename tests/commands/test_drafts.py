@@ -3,9 +3,12 @@
 import json
 import os
 import unittest
+from unittest.mock import patch
 
 from oneploom.commands.arguments import parse_args
+from oneploom.commands.prompts import confirm
 from oneploom.errors import Problem
+from oneploom.installation import editing
 from tests.commands.requirements_fixture import RequirementsFixture
 from tests.test_cli import Terminal
 
@@ -97,4 +100,139 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.document.write_bytes(changed)
         self.assertEqual(self.query("--apply", "--input", "-", body=self.approval(plan))["reason"], "draft_changed")
         self.assertEqual(self.document.read_bytes(), changed)
+        self.send.assert_called_once()
+
+    def interrupt(self, where, plan):
+        def stop(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        with patch.object(editing, where, new=stop):
+            response = self.query("--apply", "--input", "-", body=self.approval(plan), code=4)
+        self.assertEqual(response["reason"], "user_cancelled")
+
+    def edits(self):
+        with self.tx() as db:
+            return db.execute("SELECT attempt_id,result_json FROM file_edits").fetchall()
+
+    def test_before_writing_reuses_the_approved_edit_after_checking_the_original_inputs(self):
+        original = self.document.read_bytes()
+        plan = self.prepare()
+        self.interrupt("_prepare_copy", plan)
+        before = self.edits()
+        self.assertEqual(self.document.read_bytes(), original)
+        ready = self.query(code=0)
+        self.assertTrue(ready["retry_write"])
+        self.assertEqual(ready["plan_ref"], plan["plan_ref"])
+        code = self.code.read_bytes()
+        self.code.write_bytes(b"price = 200\n")
+        self.assertEqual(self.query("--apply", "--input", "-", body=self.approval(ready))["reason"],
+                         "resume_source_changed")
+        self.assertEqual(self.document.read_bytes(), original)
+        self.assertEqual(self.edits(), before)
+        self.code.write_bytes(code)
+        self.assertEqual(self.query("--apply", "--input", "-", body=self.approval(ready), code=0)["status"], "applied")
+        self.assertEqual([r[0] for r in self.edits()], [before[0][0]])
+        self.assertEqual(self.document.read_text(encoding="utf8").count("배송비"), 1)
+        self.send.assert_called_once()
+
+    def test_after_writing_only_confirms_the_result_and_never_rewrites_the_document(self):
+        plan = self.prepare()
+        self.interrupt("_result", plan)
+        current = self.document.read_bytes()
+        self.assertEqual(current.count("배송비".encode()), 1)
+        pending = self.edits()
+        self.assertIsNone(pending[0][1])
+        draft = self.args
+        self.args = draft[:3] + ["--resume"]
+        self.assertTrue(self.query(code=0)["records"][0]["write_pending"])
+        self.assertIn("--draft " + self.number, self.query(self.number)["message"])
+        self.args = draft
+        ready = self.query(code=0)
+        self.assertEqual(ready["record_only"], "applied")
+        self.assertNotEqual(ready["plan_ref"], plan["plan_ref"])
+        self.assertEqual(self.query("--apply", "--input", "-", body=self.approval(plan))["reason"], "draft_changed")
+        self.query("--apply", terminal=Terminal("\n"), code=4)
+        self.assertEqual(self.edits(), pending)
+        with patch.object(editing, "_write_body", side_effect=AssertionError("unexpected second write")):
+            done = self.query("--apply", "--input", "-", body=self.approval(ready), code=0)
+        self.assertEqual((done["status"], done["cleanup"]), ("applied", "complete"))
+        self.assertEqual(self.document.read_bytes(), current)
+        self.assertEqual([r[0] for r in self.edits()], [pending[0][0]])
+        self.assertEqual(self.query(code=0)["status"], "unchanged")
+        self.args = draft[:3] + ["--resume"]
+        self.assertFalse(self.query(code=0)["records"][0]["write_pending"])
+        self.send.assert_called_once()
+
+    def test_incomplete_or_new_user_content_is_never_replaced_by_retry(self):
+        plan = self.prepare()
+        self.interrupt("_result", plan)
+        ready = self.query(code=0)
+        pending = self.edits()
+        for changed in (b"# Pay\n\xf0", self.document.read_bytes() + b"team note\n"):
+            self.document.write_bytes(changed)
+            failed = self.query("--apply", "--input", "-", body=self.approval(ready))
+            self.assertEqual(failed["reason"], "edit_recovery_required")
+            self.assertIn(".oneploom/state/edit-", failed["message"])
+            self.assertNotIn("team note", failed["message"])
+            self.assertEqual(self.document.read_bytes(), changed)
+            self.assertEqual(self.edits(), pending)
+        self.send.assert_called_once()
+
+    def test_changed_mapping_and_edits_during_confirmation_do_not_finalize_an_old_result(self):
+        plan = self.prepare()
+        self.interrupt("_result", plan)
+        pending = self.edits()
+        index = self.mapping.read_bytes()
+        self.mapping.write_bytes(index.replace(b'Pay"', b'Billing"'))
+        with patch("oneploom.installation.wiki_edits.InterruptedAmendment.inspect",
+                   side_effect=AssertionError("target no longer selected")):
+            self.assertEqual(self.query()["reason"], "draft_changed")
+        self.mapping.write_bytes(index)
+        ready = self.query(code=0)
+        updated = self.document.read_bytes() + b"team note after preview\n"
+
+        def new_edit(stream, output, message, *, default):
+            self.document.write_bytes(updated)
+            return confirm(stream, output, message, default=default)
+
+        with patch("oneploom.commands.drafts.confirm", side_effect=new_edit):
+            text = self.query("--apply", terminal=Terminal("y\n"))
+        self.assertIn("다시 확인", text)
+        self.assertEqual(ready["record_only"], "applied")
+        self.assertEqual(self.edits(), pending)
+        self.assertEqual(self.document.read_bytes(), updated)
+        self.send.assert_called_once()
+
+    def test_interrupted_restore_remains_discoverable_with_no_open_questions(self):
+        original = self.document.read_bytes()
+        self.prepare()
+        draft = self.args
+        self.args = draft[:3] + ["--resume"]
+        self.query(self.number, terminal=Terminal("확인 1\n정정 4 쿠폰 적용 이후\n저장\n"), code=0)
+        self.args = draft
+        plan = self.query(code=0)
+        self.assertEqual(plan["remaining"], [])
+        write = editing._write_body
+
+        def fail_document(stream, path, content):
+            if path == self.document and content != original:
+                raise OSError("write failed")
+            return write(stream, path, content)
+
+        with patch.object(editing, "_write_body", side_effect=fail_document):
+            self.interrupt("_result", plan)
+        self.assertEqual(self.document.read_bytes(), original)
+        self.args = draft[:3] + ["--resume"]
+        row, = self.query(code=0)["records"]
+        self.assertTrue(row["write_pending"])
+        self.assertEqual(row["remaining"], [])
+        self.args = draft
+        self.assertEqual(self.query(code=0)["record_only"], "restored")
+        with patch.object(editing, "_write_body", side_effect=AssertionError("unexpected write")):
+            text = self.query("--apply", terminal=Terminal("y\n"), code=0)
+        self.assertIn("복원된 것", text)
+        self.assertEqual(self.document.read_bytes(), original)
+        self.assertEqual(json.loads(self.edits()[0][1])["status"], "restored")
+        self.args = draft[:3] + ["--resume"]
+        self.assertEqual(self.query(code=0)["records"], [])
         self.send.assert_called_once()

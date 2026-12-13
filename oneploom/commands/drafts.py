@@ -8,8 +8,9 @@ from pathlib import PureWindowsPath
 import sys
 
 from ..errors import Problem
-from ..installation.editing import apply_file_edit
-from ..installation.wiki_edits import approve_amendment
+from ..installation.edit_records import EditPhase
+from ..installation.editing import apply_file_edit, finish_interrupted_edit
+from ..installation.wiki_edits import approve_amendment, document_history
 from ..platforms.windows.files import observe_stream, protected_file, protected_root
 from ..platforms.windows.ownership import analysis_ownership, directory_ownership
 from ..projects.config import parse_json
@@ -27,6 +28,13 @@ def _changed():
 
 def _display(plan):
     print(f"대상 WIKI 문서: {plan['path']} · {plan['section'] or '문서 본문'}")
+    if plan.get("record_only"):
+        print("확인한 파일은 승인한 완성본입니다." if plan["record_only"] == EditPhase.APPLIED else
+              "확인한 파일은 복원된 원문입니다.")
+        print("파일을 다시 쓰지 않고 확인 결과만 기록합니다.")
+        return
+    if plan.get("retry_write"):
+        print("중단된 저장의 원문을 확인했습니다. 같은 작업에서 저장을 이어갑니다.")
     if plan.get("citation_basis") == "before_application":
         print("원래 후보의 인용은 이 작업의 첫 저장 전 원문 기준입니다.")
     if plan["additions"]:
@@ -49,7 +57,8 @@ def _approval(plan, args):
             raise Problem("confirmation_required", "터미널에서 변경안을 확인하거나 --json --input -로 "
                           "명시적으로 승인한 변경안을 전달하세요.", 3)
         _display(plan)
-        response, yes = confirm(sys.stdin, sys.stdout, "표시된 요구사항만 문서에 추가할까요?", default=False)
+        question = "확인 결과를 기록할까요?" if plan.get("record_only") else "표시된 요구사항만 문서에 추가할까요?"
+        response, yes = confirm(sys.stdin, sys.stdout, question, default=False)
         if not yes:
             raise Problem("user_cancelled", "문서 반영을 취소했습니다. 기존 문서와 검토 의견은 그대로입니다.", 4)
         return {"channel": "terminal", "response": response, "input_ref": plan["plan_ref"]}
@@ -113,10 +122,50 @@ def _prepare(connection, store, inputs, task, result, histories):
     return plan, draft.content, change, detail, choices
 
 
-def run(connection, args, store, inputs, task, result, histories):
+def _completed(plan, outcome, message):
+    if outcome["cleanup"] != "complete":
+        message += " 작업용 사본 정리가 남았습니다. 보존한 원본과 작업 기록을 직접 지우지 마세요."
+    plan.update(status=outcome["status"], cleanup=outcome["cleanup"], message=message)
+    return plan, 0
+
+
+def check_interruption(args, store, task, interrupted, choices):
+    """현재 선택에서 확인 가능한 파일만 대조한다. 원문이 그대로면 일반 변경안 검사를 계속한다."""
+    doc, ref = requirement_target(choices, task.scope)
+    request = interrupted.request
+    if (request.get("review_ref") != task.reference or request.get("section") != ref.section
+            or request.get("scope") != ref.scope or interrupted.intent["role"] != ref.role
+            or PureWindowsPath(interrupted.intent["path"]) != PureWindowsPath(doc.path)):
+        raise _changed()
+    outcome = interrupted.inspect()
+    if outcome is None:
+        return None
+    key = [interrupted.journal.attempt_id, interrupted.intent, interrupted.request, outcome]
+    plan = {"operation": "wiki.reconstruct", "stage": "requirement_draft", "status": "needs_input",
+            "record": task.record.id, "path": doc.path, "section": ref.section,
+            "remaining": task.remaining, "record_only": outcome.value,
+            "plan_ref": sha256(json.dumps(key, sort_keys=True).encode()).hexdigest(),
+            "message": f"파일을 다시 쓰지 않습니다. --draft {task.record.id} --apply로 확인 결과만 기록하세요."}
+    if not args.apply:
+        return plan, 0
+    _approval(plan, args)
+    with analysis_ownership(task.record.source_ref):
+        if store.load(task.record)["feedback"].reference != task.reference:
+            raise _changed()
+        result = finish_interrupted_edit(interrupted.journal, outcome)
+    message = ("문서에 이미 저장된 내용을 확인하고 완료 기록만 복구했습니다." if outcome == EditPhase.APPLIED else
+               f"수정 전 원문으로 복원된 것을 확인했습니다. --draft {task.record.id}로 변경안을 다시 확인하세요.")
+    return _completed(plan, result, message)
+
+
+def run(connection, args, store, inputs, task, result, histories, interrupted):
     root, wiki = store.root, connection.wiki_root
     with protected_root(root), protected_root(wiki):
         plan, content, change, detail, choices = _prepare(connection, store, inputs, task, result, histories)
+    if interrupted:
+        if not plan["additions"] or not interrupted.matches(change["request"], detail):
+            raise _changed()
+        plan["retry_write"] = True
     if not plan["additions"]:
         if args.apply and args.input:
             raise _changed()
@@ -129,17 +178,19 @@ def run(connection, args, store, inputs, task, result, histories):
         inputs.check_current(root, connection, task.scope.features)
         if not inputs.choices and document_choices(wiki, inputs.inventory, ()) != choices:
             raise _changed()
-        journal = approve_amendment(store, change, detail, evidence)
+        if interrupted:
+            if (document_history(store, task.record, draft=True)[1] != interrupted
+                    or store.load(task.record)["feedback"].reference != task.reference):
+                raise _changed()
+            journal = interrupted.journal
+        else:
+            journal = approve_amendment(store, change, detail, evidence)
         outcome = apply_file_edit(journal, content)
-    plan.update(status="applied", cleanup=outcome["cleanup"],
-                message="승인한 요구사항을 문서에 추가하고 다시 읽어 확인했습니다. 전체 복원 완료는 별도입니다.")
-    if outcome["cleanup"] != "complete":
-        plan["message"] += " 작업용 사본 정리가 남았습니다. 보존한 원본과 작업 기록을 직접 지우지 마세요."
-    return plan, 0
+    return _completed(plan, outcome, "승인한 요구사항을 문서에 추가하고 다시 읽어 확인했습니다. 전체 복원 완료는 별도입니다.")
 
 
 def display(plan):
-    if plan["status"] != "applied":
+    if plan["status"] not in ("applied", "restored"):
         _display(plan)
     if plan["remaining"]:
         print(f"보류한 질문은 oneploom reconstruct --resume {plan['record']} 명령으로 확인하세요.")
