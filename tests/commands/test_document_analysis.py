@@ -83,6 +83,7 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         first = self.query(*limit, "--approve-analysis", ref, code=0)
         self.assertEqual(first["details"]["started"], [0, 1])
         self.assertEqual(first["details"]["remaining"], [2])
+        self.assertFalse(first["details"]["comparison"]["missing_links"])
         original = self.args
         self.args = self.args[:3]
         self.assertTrue(self.query("--resume", code=0)["records"][0]["analysis_pending"])
@@ -197,6 +198,7 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         doc, = result["details"]["documents"]
         self.assertEqual([goal["role"] for goal in doc["targets"]], ["architecture", "contract"])
         self.assertEqual(doc["items"][0]["held_for"], [2])
+        self.assertEqual(result["details"]["comparison"], {"missing_links": [], "conflicts": []})
         self.assertEqual(self.send.call_count, 3)
 
     def test_local_corrections_cannot_enter_detail_prompts(self):

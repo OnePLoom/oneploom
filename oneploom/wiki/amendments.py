@@ -79,6 +79,9 @@ def _proposals(result):
     draft = feedback["draft"]
     held = set(draft["deferred"] + draft["pending"] + result["review"]["unresolved_items"])
     held.update(link["item"] for link in draft["compare"])
+    # 앞선 일괄 확인으로 후속 문서가 드러낸 모순을 묵인하지 않는다. 명시한 정정은 따로 대조한다.
+    comparison = result.get("details", {}).get("comparison", {})
+    challenged = {n for row in comparison.get("conflicts", ()) for n in row["related"]}
     additions = {}
     reused = set()
     for answer in feedback["answers"]:
@@ -88,6 +91,9 @@ def _proposals(result):
         decision = answer["decision"]
         original = items[number - 1] if number <= len(items) else None
         if decision == Decision.CONFIRMED:
+            if number in challenged:
+                held.add(number)
+                continue
             if original["basis"] == Basis.DOCUMENTED and not (answer.get("scheduled") or answer.get("conditions")):
                 reused.add(number)
                 continue

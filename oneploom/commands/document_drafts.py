@@ -19,7 +19,8 @@ from ..wiki.registration import (FIRST_DOCUMENT, HEADING, MAP_CHANGE, MAP_PATH, 
 from ..wiki.screening import MAX_INPUT_BYTES
 from ..wiki.selection import Choices, document_choices
 from ..wiki.sources import SourceStatus, check_wiki_destinations
-from . import drafts
+from . import document_analysis, drafts
+from .requirements import PREVIEW_LIMIT
 
 
 def _changed():
@@ -134,7 +135,7 @@ class Preview:
         plan = {"operation": "wiki.reconstruct", "stage": "document_draft", "status": "needs_input",
                 "record": self.task.record.id, "remaining": self.task.remaining, "documents": [],
                 "analysis_remaining": details["remaining"], "unlinked": details["unlinked_requirements"],
-                "blocked": [], "requirements": None}
+                "comparison": details["comparison"], "blocked": [], "requirements": None}
         try:
             plan["requirements"] = self._requirement(result)
         except Problem as error:
@@ -243,5 +244,8 @@ def display(plan):
         print(f"보류 {blocked['unit']} · {blocked['reason']}")
     if plan["analysis_remaining"]:
         print("상세 분석이 남았습니다. 원래 범위 명령으로 남은 문서를 먼저 분석하세요.")
-    if plan["remaining"] or plan["unlinked"] or any(doc["held"] for doc in plan["documents"]):
+    comparison = plan["comparison"]
+    document_analysis.display_comparison(comparison, limit=PREVIEW_LIMIT)
+    if (plan["remaining"] or plan["unlinked"] or any(comparison.values())
+            or any(doc["held"] for doc in plan["documents"])):
         print(f"검토할 요구와 연결 근거 확인 · oneploom reconstruct --review {plan['record']}")
