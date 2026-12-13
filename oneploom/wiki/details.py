@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 
 from ..errors import Problem
+from . import configuration
 from .mapping import Role
 from .requirements import Basis, ITEM_SCHEMA, object_schema, record, review, valid_statement
 
@@ -101,7 +102,7 @@ def _coordinates(saved, numbers):
 def _prompt(instruction, **data):
     if any(s["root"] == "history" for s in data["sources"]):
         instruction += _PAST
-    return (instruction + json.dumps(data, ensure_ascii=False, separators=(",", ":"))).encode()
+    return (instruction + configuration.GUIDANCE + json.dumps(data, ensure_ascii=False, separators=(",", ":"))).encode()
 
 
 def route_prompt(goals, sources, saved):
@@ -179,12 +180,14 @@ def plan(candidate, goals, sources, saved):
         if source["root"] == "history":
             key = (source["commit"], source["file"])
             change_sources.setdefault(key, set()).add(source["source"])
+    settings = configuration.connections(sources)
     jobs = []
     for group, indexes, links in groups.values():
         first = group[0]["target"]
         for item in _coordinates(saved, sorted(links)):
             indexes.update(ref["source"] for ref in item["locations"])
         for index in tuple(indexes):
+            indexes.update(settings.get(index, ()))
             source = sources[index - 1]
             if source["root"] == "history":
                 indexes.update(change_sources[source["commit"], source["file"]])

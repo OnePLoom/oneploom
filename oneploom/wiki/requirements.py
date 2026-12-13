@@ -7,6 +7,7 @@ import json
 import re
 
 from ..errors import Problem
+from . import configuration
 from .documents import is_guidance
 from .screening import MAX_INPUT_BYTES, suspect_text
 from .sections import check_sections, selected_excerpts
@@ -161,14 +162,14 @@ class Materials:
                     raise Problem("sensitive_reference", "문서 연결 정보의 민감한 값을 확인한 뒤 다시 선택하세요.", 3)
         body = json.dumps({"sources": self.sources}, ensure_ascii=False, separators=(",", ":"))
         if recheck is None:
-            return (_TASK + body).encode()
+            return (_TASK + configuration.GUIDANCE + body).encode()
         # 이전 답변과 로컬 검토 의견은 전송하지 않는다. 같은 원문에서 재확인할 위치만 제공한다.
         cited = _cited_sources(recheck)
         missing = [str(part["source"]) for part in self.sources if part["source"] not in cited]
         focus = ("같은 범위를 독립적으로 다시 검토합니다. 호출부와 경계, 예외를 대조해 누락이나 오판을 확인하고 "
                  "범위 전체의 후보를 작성하세요. 이전에 인용하지 않은 구간도 실제 역할을 판별하세요.\n"
                  f"미인용 자료 번호: {', '.join(missing) or '없음'}\n")
-        return (focus + _TASK + body).encode()
+        return (focus + _TASK + configuration.GUIDANCE + body).encode()
 
 
 def _invalid(detail="후보의 분류 또는 근거를 현재 자료와 대조하지 못했습니다."):
