@@ -62,6 +62,29 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query(str(row["id"]))["reason"], "resume_source_changed")
         self.send.assert_called_once()
 
+    def test_retry_of_first_request_keeps_unstarted_document_selection_visible(self):
+        self.send.side_effect = KeyboardInterrupt
+        self.approve(code=4)
+        self.send.side_effect = self.respond
+        retried = self.approve("--retry")
+        self.assertEqual(retried["details"]["remaining"], [0])
+        original = self.args
+        self.args = self.args[:3]
+        row, = self.query("--resume", code=0)["records"]
+        self.assertTrue(row["analysis_pending"])
+        for action in ("--review", "--resume", "--draft"):
+            with self.subTest(action=action):
+                result = self.query(action, "1", code=0)
+                self.assertEqual(result["completion"]["status"], "incomplete")
+                self.assertEqual(result["completion"]["remaining"], [0])
+        self.assertEqual(self.send.call_count, 2)
+        self.args = original
+        continued = self.approve()
+        self.assertEqual(continued["details"]["started"], [0, 1, 2])
+        self.assertEqual(self.send.call_count, 5)
+        self.args = self.args[:3]
+        self.assertFalse(self.query("--resume", code=0)["records"][0]["analysis_pending"])
+
     def test_full_scope_preserves_one_call_consent_and_reuses_original_candidate(self):
         single = self.query("--requirements")
         full = self.query()

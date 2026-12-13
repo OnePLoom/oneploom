@@ -48,6 +48,7 @@ def run(store, entry, groups, schema, send, *, retry, prior=None, work=None, job
         saved = store.reserve_part(part, retry=retry)
         if saved is not None:
             parts.append(saved["candidate"])
+            calls.append(saved["usage"])
             continue
         if sys.stderr and sys.stderr.isatty():
             print(f"기록 {entry.id} · {label} {n}/{total} · 이번 묶음 뒤 일시 정지하려면 다른 터미널에서 "

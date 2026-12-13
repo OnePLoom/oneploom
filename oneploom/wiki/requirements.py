@@ -278,6 +278,9 @@ def _source_checks(candidate, sources, line_cache, *, stored):
 
 def review(candidate, sources, *, stored=False):
     """인용 위치와 연결 대상을 대조한다. 형식 일치로 요구를 채택하지 않는다."""
+    # 모든 묶음이 근거 없음을 보고한 경우도 검증된 수신 결과다. 원문은 미인용으로 남는다.
+    if stored and candidate == {"items": [], "source_checks": []}:
+        return [], []
     if (not isinstance(candidate, dict) or candidate.keys() != SCHEMA["properties"].keys()
             or not isinstance(candidate["items"], list) or not candidate["items"]
             or not isinstance(candidate["source_checks"], list)):

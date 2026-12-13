@@ -47,6 +47,7 @@ class AnalysisRecord:
     attempts: int
     received: bool
     recheck_of: int | None
+    documents_requested: bool = False
 
     def __post_init__(self):
         labels = (self.model_id, self.name) if self.effort is None else (self.model_id, self.name, self.effort)
@@ -62,12 +63,12 @@ class AnalysisRecord:
     def digest(self, text):
         # 같은 DB의 다른 분석에서 가져온 결과나 모델 정보를 현재 후보로 표시하지 않는다.
         bound = [self.input_ref, self.source_ref, self.model_id, self.name, self.effort, self.attempts,
-                 self.recheck_of, text]
+                 self.recheck_of, bool(self.documents_requested), text]
         return sha256(json.dumps(bound).encode()).hexdigest()
 
 
 _RECORD_FIELDS = ("analysis_id,input_ref,source_ref,model_id,model_name,effort,attempts,"
-                  "candidate IS NOT NULL, recheck_of")
+                  "candidate IS NOT NULL, recheck_of,documents_requested")
 _RECORD = f"SELECT {_RECORD_FIELDS} FROM requirement_analyses "
 _RESULT_FIELDS = "candidate,result_sha256,review_revision,feedback,review_ref"
 
@@ -122,7 +123,14 @@ def _unfinished_documents(db, number):
         query += "WHERE analysis_id=? "
     query += ("GROUP BY analysis_id HAVING count(candidate) < count(*) "
               "OR count(candidate) < max(document_count) + 1")
-    return {row[0] for row in db.execute(query, () if number is None else (number,))}
+    params = () if number is None else (number,)
+    # 요구 응답을 저장한 직후 종료되거나 재전송 한 건으로 멈추면 선별 행은 아직 없다.
+    unstarted = ("SELECT analysis_id FROM requirement_analyses AS r WHERE documents_requested=1 "
+                 "AND candidate IS NOT NULL AND NOT EXISTS (SELECT 1 FROM document_analyses AS d "
+                 "WHERE d.analysis_id=r.analysis_id AND d.unit=0)")
+    if number is not None:
+        unstarted += " AND analysis_id=?"
+    return {row[0] for sql in (query, unstarted) for row in db.execute(sql, params)}
 
 
 def _unfinished_writes(db):
@@ -158,7 +166,7 @@ class AnalysisStore:
             columns = {row[1] for row in db.execute("PRAGMA table_info(requirement_analyses)")}
             expected = {"source_ref", "analysis_id", "attempts", "model_id", "model_name", "effort",
                         "review_revision", "feedback", "review_ref", "recheck_of", "workspace",
-                        "pending_scope", "scope_sha256", "review_open"}
+                        "pending_scope", "scope_sha256", "review_open", "documents_requested"}
             if not expected <= columns:
                 raise Problem("analysis_store_missing", "현재 상태 DB에서 복원 기록 구조를 확인하지 못했습니다. "
                               "기존 자료를 보존하고 설치본과 상태 DB를 확인하세요.", 3)
@@ -472,14 +480,15 @@ class AnalysisStore:
             recheck_of = parent.id if parent else None
             if previous is None:
                 cursor = db.execute("INSERT INTO requirement_analyses"
-                                    "(input_ref,source_ref,model_id,model_name,effort,recheck_of) "
-                                    "VALUES(?,?,?,?,?,?) ON CONFLICT(input_ref) DO NOTHING",
-                                    (ref, source_ref, *labels, recheck_of))
+                                    "(input_ref,source_ref,model_id,model_name,effort,recheck_of,documents_requested) "
+                                    "VALUES(?,?,?,?,?,?,?) ON CONFLICT(input_ref) DO NOTHING",
+                                    (ref, source_ref, *labels, recheck_of, full))
             else:
                 cursor = db.execute("UPDATE requirement_analyses SET approved_at=CURRENT_TIMESTAMP, attempts=attempts+1, "
-                                    "model_id=?,model_name=?,effort=? WHERE input_ref=? AND source_ref=? "
+                                    "model_id=?,model_name=?,effort=?,documents_requested=documents_requested OR ? "
+                                    "WHERE input_ref=? AND source_ref=? "
                                     "AND analysis_id=? AND attempts=? AND recheck_of IS ? AND candidate IS NULL",
-                                    (*labels, ref, source_ref, previous.id, previous.attempts, recheck_of))
+                                    (*labels, full, ref, source_ref, previous.id, previous.attempts, recheck_of))
             if cursor.rowcount != 1:
                 raise _pending()
             entry = AnalysisRecord(*db.execute(_RECORD + "WHERE input_ref=?", (ref,)).fetchone())
