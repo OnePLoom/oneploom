@@ -30,6 +30,7 @@ class Choices:
     code_hints: tuple[str, ...]
     unavailable: int
     unknown_features: tuple[str, ...]
+    maps: frozenset[PureWindowsPath] = frozenset()
 
 
 def _code_hints(inventory, features):
@@ -82,7 +83,7 @@ def document_choices(wiki, inventory, features):
         for path, refs in sorted(grouped.items())
     )
     hints = _code_hints(inventory, requested) if requested else ()
-    return Choices(tuple(sorted(known)), documents, hints, len(missing), unknown)
+    return Choices(tuple(sorted(known)), documents, hints, len(missing), unknown, frozenset(maps))
 
 
 def select_documents(choices, paths):

@@ -19,6 +19,7 @@ from ..wiki.completion import assess
 from ..wiki.inspection import inspect_inputs
 from ..wiki.mapping import Role
 from ..wiki.requirements import Materials, SourceRole
+from ..wiki.registration import MAP_PATH
 from ..wiki.resumption import ReviewScope, workspace_key
 from ..wiki.screening import Finding, suspect_text
 from ..wiki.selection import checked_roles, document_choices, select_documents
@@ -340,14 +341,18 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
         if pending:
             pending.scope.check(inventory)
         choices = None
-        if args.choices or args.feature or args.document:
+        # 전체 복원도 기존 문서의 역할과 하위 위치표를 확인한다. 미등록 원문은 선택 범위에서 빼지 않는다.
+        whole_wiki = not (args.feature or args.document)
+        if args.choices or not whole_wiki or (selecting or collecting) and any(
+                e.root == "wiki" and e.path.casefold() == MAP_PATH and e.status == SourceStatus.AVAILABLE
+                for e in inventory.entries):
             choices = document_choices(wiki, inventory, args.feature or ())
         if args.choices:
             return _choices(choices)
         selected = select_documents(choices, args.document or ()) if choices else ()
         if args.inspect or selecting or collecting:
             documents = (selected or choices.documents) if choices else None
-            materials = Materials() if collecting else None
+            materials = Materials(maps=choices.maps if choices else frozenset()) if collecting else None
             if args.review and args.review_id is None and inventory.head:
                 store = store or AnalysisStore.open(root, connection)
                 args.change_limit = _review_history_limit(store, inventory, args)
@@ -368,7 +373,7 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
             checks = inspect_inputs(root, wiki, inventory, documents=documents,
                                     history_limit=args.history if args.inspect else None,
                                     prepare=selecting or collecting, collect=materials.add if materials else None,
-                                    originals=originals)
+                                    originals=originals, include_unregistered=whole_wiki)
             if choices and document_choices(wiki, inventory, args.feature or ()) != choices:
                 raise Problem("source_changed", "점검 도중 문서 선택지가 바뀌었습니다. --choices로 다시 확인하세요.", 3)
             result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0, analysis)

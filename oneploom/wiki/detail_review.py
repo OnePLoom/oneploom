@@ -1,5 +1,6 @@
 """선별 계획과 실제 문서의 연결을 로컬에서 대조한다. 새 분석이나 저장은 시작하지 않는다."""
 
+from .details import Disposition
 from .feedback import conflict_references
 from .mapping import Role
 from .requirements import Basis
@@ -34,6 +35,9 @@ def compare(documents, coverage, result, *, pending):
 
     by_line = conflict_references(requirements)
     missing = set(range(1, len(requirements) + 1))
+    for route in coverage:
+        if route.get("status") == Disposition.COVERED and route.get("owner"):
+            missing.difference_update(route["related"])
     for doc in documents:
         for item in doc["items"]:
             dependencies = held.intersection(item["related"])

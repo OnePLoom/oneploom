@@ -81,7 +81,7 @@ def _check_file(root, entry, document, prepare, collect, history=None):
 
 
 def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None, prepare=False, collect=None,
-                   originals=None):
+                   originals=None, include_unregistered=False):
     """None은 WIKI 전체, 빈 집합은 WIKI 본문 없음이다. 파일의 검사와 수정 허용은 별개다."""
     roots = {"code": root, "wiki": wiki}
     allowed = None if documents is None else {PureWindowsPath(doc.path): doc for doc in documents}
@@ -93,7 +93,7 @@ def inspect_inputs(root, wiki, inventory, *, documents=None, history_limit=None,
         document = None
         if entry.root == "wiki" and allowed is not None:
             document = allowed.get(PureWindowsPath(entry.path))
-            if document is None:
+            if document is None and not include_unregistered:
                 # 중단 시 승인한 새 파일은 이미 생겼지만 아직 위치표에서 찾을 수 없다.
                 history = remaining.get(PureWindowsPath(entry.path))
                 if not history or not history.awaiting_registration:
