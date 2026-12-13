@@ -139,7 +139,7 @@ oneploom reconstruct --inspect --scope src/payment --exclude src/payment/private
 
 `--exclude`는 현재 위치 기준의 경로나 절대 경로를 받는다. 프로젝트와 연결된 WIKI 안에서만 사용할 수 있다. 예를 들어 바로 옆 `wiki` 폴더를 연결했다면 `--exclude ../wiki/drafts`로 초안을 뺄 수 있다. 파일을 직접 선택하거나 Git에서 이미 추적 중이어도 제외 규칙이 우선한다. Git 저장소가 없는 WIKI에서도 `.gitignore`를 적용한다.
 
-`--history`를 생략하면 과거 본문을 읽지 않는다. 본문, 커밋 메시지와 의심값은 출력하지 않는다. 의심 자료, 읽기 실패나 남은 이력이 있으면 안내와 종료 코드 3을 확인한다. 점검은 비밀값이 없다는 보장이나 AI 전송 승인을 뜻하지 않는다. 이 명령으로 WIKI를 변경하지 않는다.
+`--inspect`에서 `--history`를 생략하면 과거 본문을 읽지 않는다. 본문, 커밋 메시지와 의심값은 출력하지 않는다. 의심 자료, 읽기 실패나 남은 이력이 있으면 안내와 종료 코드 3을 확인한다. 점검은 비밀값이 없다는 보장이나 AI 전송 승인을 뜻하지 않는다. 이 명령으로 WIKI를 변경하지 않는다.
 
 `--feature`나 `--document`로 고른 문서에 위치표의 `section`이 있으면 `--inspect`와 `--plan`에서 Markdown 제목을 대조한다. 예를 들어 결제 절 안에 환불 전용 절이 있으면 그 구간을 뺀다. 제목이 없거나 중복되면 위치표와 문서를 확인한 뒤 다시 점검한다. `--summary`를 빼면 선택 구간이나 중복 후보의 줄 번호를 확인할 수 있다. 파일 전체를 공통으로 등록해도 다른 기능 전용 절은 제외한다. 기능별 요구사항과 계약의 직접 연결을 구분하며, 미확인 수는 새로 만들어야 할 문서 수를 뜻하지 않는다.
 
@@ -169,7 +169,9 @@ oneploom reconstruct --plan --scope src/payment --exclude src/payment/private --
 
 | 원하는 작업 | 터미널에서 실행할 명령 |
 | --- | --- |
-| 현재 결제 코드와 WIKI에서 필요한 문서까지 분석 | `oneploom reconstruct --scope src/payment` |
+| 결제 코드, 관련 변경과 WIKI에서 필요한 문서까지 분석 | `oneploom reconstruct --scope src/payment` |
+| 현재 자료로만 상세 복원 | `oneploom reconstruct --scope src/payment --no-history` |
+| 관련 커밋을 최근 5개로 제한 | `oneploom reconstruct --scope src/payment --history 5` |
 | 요구사항 후보만 한 번 분석 | `oneploom reconstruct --requirements --scope src/payment` |
 | 전체 목표를 유지하고 이번에는 상세 문서 한 개만 시작 | `oneploom reconstruct --scope src/payment --max-documents 1` |
 | 목록에 있는 계약 문서만 선택 | `oneploom reconstruct --scope src/payment --document "금액 계약.md"` |
@@ -180,7 +182,15 @@ oneploom reconstruct --plan --scope src/payment --exclude src/payment/private --
 
 같은 명령을 다시 실행하면 유효한 후보를 재사용한다. `--max-documents`를 빼면 남은 대상 전체를 진행한다. `--review 17`처럼 기록 번호로 열면 추가 분석 없이 상세 후보와 남은 범위를 볼 수 있다. 응답을 확인하지 못했다면 먼저 실행 종료와 사용량을 확인한다. 다시 보낼 때만 같은 명령에 `--retry`를 추가해 한 건을 승인한다.
 
-후보와 근거는 프로젝트 로컬에 보관한다. 기존 WIKI를 바꾸려면 아래의 별도 변경안 확인과 승인이 필요하다. 요구사항과 상세 문서를 함께 반영할 수 있다. Git 이력에 근거한 상세 분석과 전체 복원 완료 판정은 개발 중이다.
+후보와 근거는 프로젝트 로컬에 보관한다. 기존 WIKI를 바꾸려면 아래의 별도 변경안 확인과 승인이 필요하다. 요구사항과 상세 문서를 함께 반영할 수 있다. 전체 복원 완료 판정은 개발 중이다.
+
+#### 과거 변경과 선택적인 설명 보강
+
+요구사항은 현재 자료로 대조한다. 상세 분석에는 선택한 추적 파일의 Git 변경 전후 줄도 들어간다. 커밋 제목·본문과 작성자 정보는 기본 전송하지 않는다. 예를 들어 가격이 50원에서 100원으로 변경된 사실을 확인해도 이유를 추측해 문서에 쓰지 않는다. 선택에서 제외한 경로와 그 경로의 과거 본문도 제외된다. 얕은 복제, 개수 제한, 읽을 수 없거나 의심스러운 자료는 결과에서 확인한다.
+
+결정 근거를 더 확인하려면 직접 연 로컬 터미널에서 `oneploom reconstruct --resume 17 --commit-notes`를 실행한다. 17은 예시 기록 번호다. 변경을 확인한 커밋과 필요한 설명 줄을 고른 다음, 다른 주제나 개인정보가 섞이지 않았는지 확인한다. 같은 줄에 섞였다면 그 줄은 선택하지 않는다. Enter는 취소다. 동의하면 고른 설명 줄과 해당 커밋의 허용된 변경 줄로 추가 분석 한 번을 실행한다. 토큰이 들며 한도에 걸릴 수 있다.
+
+설명을 추가하지 않아도 나머지 후보를 검토할 수 있다. 보강 후에는 `oneploom reconstruct --review 17`로 결과를 열고 `oneploom reconstruct --draft 17`로 변경안을 확인한다. 응답이 미확인이면 먼저 실행 종료와 사용량을 확인하고, 다시 보낼 때만 같은 선택에 `--retry`를 사용한다.
 
 자동화에서 `--json`을 쓸 때는 종료 코드와 `required`를 함께 확인한다. `model_id` 또는 `effort`가 필요하면 같은 범위에 선택한 모델과 강도를 지정한다. `model_catalog`이면 일반 터미널에서 기존 설정으로 `oneploom reconstruct --models`를 확인한 뒤 같은 계획 명령을 실행한다. `analysis_consent`이면 원문 전송 동의를 기다린다. 파일만 점검하려면 모델 선택 없이 `--inspect`를 사용한다.
 

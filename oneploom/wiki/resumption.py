@@ -8,6 +8,7 @@ from pathlib import PureWindowsPath
 from ..errors import Problem
 from ..platforms.windows.paths import windows_path
 from .feedback import Decision
+from .history import MAX_HISTORY_LIMIT
 from .requirements import valid_statement
 
 
@@ -25,8 +26,12 @@ class ReviewScope:
     features: tuple[str, ...]
     documents: tuple[str, ...]
     max_documents: int | None
+    change_limit: int | None = None
 
     def __post_init__(self):
+        if self.change_limit is not None and (type(self.change_limit) is not int
+                                              or not 1 <= self.change_limit <= MAX_HISTORY_LIMIT):
+            raise ValueError("invalid history limit")
         if (not self.includes or not isinstance(self.workspace, str) or len(self.workspace) != 64
                 or self.max_documents is not None and (type(self.max_documents) is not int or self.max_documents < 1)):
             raise ValueError("invalid scope")
@@ -47,7 +52,7 @@ class ReviewScope:
                         inventory.includes, inventory.excludes, inventory.wiki_excludes,
                         tuple(sorted(set(args.feature or ()))),
                         tuple(PureWindowsPath(name).as_posix() for name in args.document or ()),
-                        args.max_documents)
+                        args.max_documents, args.change_limit)
         except ValueError:
             # 보관하면 안 되는 이름은 생략해서 범위를 넓히지 않고 원래 범위의 --review만 허용한다.
             return None

@@ -157,6 +157,19 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(again["details"]["started"], [0, 1, 2])
         self.assertEqual(self.send.call_count, 8)
 
+    def test_current_only_chat_permission_cannot_be_exchanged_for_future_history(self):
+        self.args = self.args[:-2] + ["--chat"]
+        ctx = ModelContext("simple-engine", None, "설정", "account", "thread")
+        for name in ("reconstruct", "requirements"):
+            self.enterContext(patch(f"oneploom.commands.{name}.read_model_catalog", return_value=replace(CATALOG, context=ctx)))
+        current = self.query("--no-history")
+        self.assertEqual(self.query("--approve-analysis", current["analysis_ref"])["reason"], "analysis_changed")
+        self.send.assert_not_called()
+        self.approve("--no-history")
+        self.code.write_bytes(b"price = 100\n# next\n")
+        self.assertEqual(self.query("--no-history", code=0)["required"], "continue_analysis")
+        self.assertEqual(self.query()["required"], "analysis_consent")
+
     def test_terminal_cancels_by_default_and_only_prompts_once_for_all_candidates(self):
         cancelled = self.query(terminal=Terminal("\n"), code=4)
         self.assertIn("Enter=취소", cancelled)

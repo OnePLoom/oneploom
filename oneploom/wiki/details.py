@@ -52,6 +52,12 @@ _WRITE = """선택된 문서의 빠진 내용만 한국어 문장으로 정리�
 모순에는 양쪽 인용이 필요합니다. 승인되지 않은 조건은 미확인으로 분리하세요. 경로나 비밀값을 문장에 쓰지 마세요.
 """
 
+_PAST = """history는 선택한 코드에서 바뀐 줄입니다. 같은 commit과 file의 before와 after를 한 쌍으로 대조하세요.
+현재 요구와 분리해 의미 있는 변경·번복을 observed로 적고 양쪽이 있으면 모두 인용하세요. 줄은 first부터 셉니다.
+과거에 있던 코드가 현재도 유효하거나 출시됐다고 단정하지 마세요. 변경 이유는 직접 기록이 있어야 합니다.
+변경 자체는 관련 구조·계약 문서에서 다루고, 코드 변경만으로 결정이나 논의 문서를 만들지 마세요.
+"""
+
 
 def _invalid():
     return Problem("invalid_document_candidate", "문서 대상·근거·요구 번호를 선택한 범위에서 확인하지 못했습니다.", 3)
@@ -92,6 +98,8 @@ def _coordinates(saved, numbers):
 
 
 def _prompt(instruction, **data):
+    if any(s["root"] == "history" for s in data["sources"]):
+        instruction += _PAST
     return (instruction + json.dumps(data, ensure_ascii=False, separators=(",", ":"))).encode()
 
 
@@ -164,11 +172,21 @@ def plan(candidate, goals, sources, saved):
             indexes.add(owner)
         links.update(related)
 
+    # 선별에서 한쪽만 골라도 동일 커밋·파일의 양쪽을 대조할 수 있게 한다.
+    change_sources = {}
+    for source in sources:
+        if source["root"] == "history":
+            key = (source["commit"], source["file"])
+            change_sources.setdefault(key, set()).add(source["source"])
     jobs = []
     for group, indexes, links in groups.values():
         first = group[0]["target"]
         for item in _coordinates(saved, sorted(links)):
             indexes.update(ref["source"] for ref in item["locations"])
+        for index in tuple(indexes):
+            source = sources[index - 1]
+            if source["root"] == "history":
+                indexes.update(change_sources[source["commit"], source["file"]])
         parts = [sources[n - 1] for n in sorted(indexes)]
         jobs.append(Job(first, coverage[first - 1]["path"], group, parts, sorted(links)))
     return coverage, jobs
@@ -237,6 +255,8 @@ def check_document(candidate, job, *, stored=False):
     checked, _ = review(raw, job.sources, stored=stored)
     for item, related in zip(checked, links):
         item["related"] = related
+        if item["basis"] == Basis.OBSERVED and any(ref["root"] == "history" for ref in item["evidence"]):
+            item["basis"] = "historical"
     if stored:
         return checked
     compact = record(candidate | {"source_checks": []}, None)

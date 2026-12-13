@@ -219,6 +219,22 @@ class AnalysisStore:
             rows = db.execute(_RECORD + "WHERE source_ref=? ORDER BY analysis_id DESC", (source_ref,))
             return [AnalysisRecord(*row) for row in rows]
 
+    def history_options(self, scope):
+        """같은 연결과 범위에서 저장된 번호와 선택만 읽는다. 본문과 사용자 답변은 열지 않는다."""
+        query = ("SELECT analysis_id,json_extract(candidate,'$.scope') FROM requirement_analyses "
+                 "WHERE json_valid(candidate) AND json_extract(candidate,'$.scope.workspace')=? "
+                 "ORDER BY analysis_id DESC")
+        options = {}
+        with self._read() as db:
+            for number, raw in db.execute(query, (scope.workspace,)):
+                try:
+                    saved = ReviewScope.restore(parse_json(raw))
+                except (TypeError, ValueError, KeyError, RecursionError) as error:
+                    raise _invalid() from error
+                if replace(saved, change_limit=None, max_documents=None) == scope:
+                    options.setdefault(saved.change_limit, []).append(number)
+        return options
+
     def latest_batch(self, scope, choice):
         """착수량을 빼고 같은 연결·범위에 저장한 마지막 문서 묶음만 찾아본다."""
         if scope is None:

@@ -94,7 +94,7 @@ class Preview:
         return plan
 
     def _detail(self, job, routing):
-        supported = detail_changes.supported_targets(job, routing, self.inputs.materials.sources)
+        supported = detail_changes.supported_targets(job, routing, self.inputs.detail_sources)
         held_roles = [g["role"] for g in job["targets"] if g not in supported]
         if supported:
             job = {**job, "targets": supported}

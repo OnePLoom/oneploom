@@ -14,6 +14,7 @@ from ..installation.wiki_edits import InterruptedAmendment, document_history
 from ..platforms.windows.files import directory_identity, protected_root
 from ..projects.loading import load_connection
 from ..wiki.analysis_store import AnalysisStore
+from ..wiki.changes import collect_changes
 from ..wiki.inspection import inspect_inputs
 from ..wiki.mapping import Role
 from ..wiki.requirements import Materials
@@ -21,7 +22,7 @@ from ..wiki.resumption import ReviewScope, workspace_key
 from ..wiki.screening import Finding, suspect_text
 from ..wiki.selection import checked_roles, document_choices, select_documents
 from ..wiki.sources import SourceStatus, collect_sources
-from . import document_drafts, drafts, reconstruction_plan, requirements
+from . import commit_notes, document_drafts, drafts, reconstruction_plan, requirements
 
 
 _NOTICE = ("AI 복원은 토큰을 사용하며 한도에 도달하면 중단될 수 있습니다. "
@@ -169,12 +170,12 @@ def _inspection(args, inventory, checks, unavailable, analysis):
     return result, 3 if pending else 0
 
 
-def _from_record(root, connection, args):
-    store = AnalysisStore.open(root, connection)
+def _from_record(root, connection, args, *, session=None, analysis=None):
+    store = session.store if session else AnalysisStore.open(root, connection)
     wiki = connection.wiki_root
     with protected_root(root), protected_root(wiki):
         key = workspace_key(store, directory_identity(root), directory_identity(wiki))
-        tasks = store.reviews(key, args.review_id, pending_only=bool(args.resume))
+        tasks = store.reviews(key, args.review_id, pending_only=bool(args.resume and not args.commit_notes))
     if args.review_id is None:
         # 1건이어도 조회를 저장 동의나 사용자의 답변으로 취급하지 않는다.
         records = [{"id": task.record.id, "recheck_of": task.record.recheck_of,
@@ -205,15 +206,18 @@ def _from_record(root, connection, args):
     selected.scope = scope.includes
     selected.exclude = scope.excludes + tuple(str(wiki / name) for name in scope.wiki_excludes)
     selected.max_documents = scope.max_documents
-    if args.resume and task.remaining and not args.json and sys.stdin.isatty():
+    selected.change_limit = scope.change_limit
+    if args.resume and not args.commit_notes and task.remaining and not args.json and sys.stdin.isatty():
         selected.edit = True
-    return _collect(root, connection, selected, store=store, pending=task)
+    return _collect(root, connection, selected, store=store, pending=task, analysis=analysis, session=session)
 
 
 def run(root, args):
-    if args.resume or args.draft or (args.review and not args.scope):
+    if args.commit_notes and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise Problem("terminal_required", "커밋 설명은 직접 연 로컬 터미널에서만 선택하세요. 출력 리디렉션은 지원하지 않습니다.", 3)
+    if not args.commit_notes and (args.resume or args.draft or (args.review and not args.scope)):
         return _from_record(root, load_connection(root), args)
-    selecting = args.plan or args.analyze
+    selecting = args.plan or args.analyze or args.commit_notes
     collecting = args.analyze or args.review is not None
     if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting or collecting):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
@@ -265,9 +269,11 @@ def run(root, args):
         raise Problem("feature_scope_required", "기능 이름만으로 코드 범위를 넓히지 않습니다. "
                       "--choices --feature 이름으로 후보를 확인하고 --scope에 경로를 지정하세요.", 3)
     session = None
-    if args.analyze:
+    if args.analyze or args.commit_notes:
         store = store or AnalysisStore.open(root, connection)
         session = requirements.AnalysisSession(installation, options, catalog.context, store, chat)
+    if args.commit_notes:
+        return _from_record(root, connection, args, session=session, analysis=analysis)
     return _collect(root, connection, args, store=store, analysis=analysis, session=session)
 
 
@@ -279,8 +285,37 @@ def _previous_documents(store, inventory, args, pending):
         for task in store.reviews(scope["workspace"], args.review_id, pending_only=False):
             if task.scope.features == scope["features"] and task.scope.documents == scope["documents"]:
                 task.scope.check(inventory)
+                args.change_limit = task.scope.change_limit
                 return document_history(store, task.record)
     return {}, None
+
+
+def _review_history_limit(store, inventory, args):
+    """번호 없는 조회에서도 저장한 이력 선택을 복원한다. 다른 선택을 임의로 합치지 않는다."""
+    scope = ReviewScope.capture(store, inventory, args)
+    if not scope:
+        return None
+    options = store.history_options(ReviewScope(**scope))
+    if len(options) > 1:
+        numbers = ", ".join(str(number) for group in options.values() for number in group)
+        raise Problem("review_history_choice", f"이력 범위가 서로 다른 기록이 있습니다({numbers}). "
+                      "oneploom reconstruct --review 뒤에 기록 번호 하나를 지정하세요.", 3)
+    return next(iter(options), None)
+
+
+def _change_summary(changes, *, compact=False):
+    result = changes.summary()
+    if compact:
+        result["commits"] = len(result["commits"])
+    guidance = []
+    if changes.more:
+        guidance.append(f"최근 {changes.limit}개 밖의 변경은 제외했습니다. 이전 이력도 필요하면 --history 제한을 늘리거나 빼세요.")
+    if changes.shallow:
+        guidance.append("얕은 복제입니다. 더 오래된 변경이 필요하면 로컬 Git 이력을 확인하세요.")
+    guidance.extend(_GUIDANCE[reason] for reason in result["findings"])
+    if guidance:
+        result["action"] = " ".join(guidance)
+    return result
 
 
 def _collect(root, connection, args, *, store, analysis=None, session=None, pending=None):
@@ -302,6 +337,15 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
         if args.inspect or selecting or collecting:
             documents = (selected or choices.documents) if choices else None
             materials = Materials() if collecting else None
+            if args.review and args.review_id is None and inventory.head:
+                store = store or AnalysisStore.open(root, connection)
+                args.change_limit = _review_history_limit(store, inventory, args)
+            if args.recheck:
+                # 상세 복원의 요구사항을 재검토할 때 원래 기록의 범위만 로컬에서 대조한다.
+                key = workspace_key(store, inventory.project_identity, inventory.wiki_identity)
+                tasks = store.reviews(key, args.recheck, pending_only=False)
+                if tasks:
+                    args.change_limit = tasks[0].scope.change_limit
             if pending or args.review is not None and args.review_id is not None:
                 store = store or AnalysisStore.open(root, connection)
                 originals, interrupted = _previous_documents(store, inventory, args, pending)
@@ -310,12 +354,23 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
                                                           choices or document_choices(wiki, inventory, ()))
                     if completion:
                         return completion
-            checks = inspect_inputs(root, wiki, inventory, documents=documents, history_limit=args.history,
+            checks = inspect_inputs(root, wiki, inventory, documents=documents,
+                                    history_limit=args.history if args.inspect else None,
                                     prepare=selecting or collecting, collect=materials.add if materials else None,
                                     originals=originals)
             if choices and document_choices(wiki, inventory, args.feature or ()) != choices:
                 raise Problem("source_changed", "점검 도중 문서 선택지가 바뀌었습니다. --choices로 다시 확인하세요.", 3)
             result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0, analysis)
+            changes = None
+            if not code and args.change_limit and (not selected or any(
+                    ref.role != Role.REQUIREMENTS for doc in selected for ref in doc.references)):
+                changes = collect_changes(root, inventory, checks, args.change_limit,
+                                          materials.size if materials else sum(f.selected_bytes for f in checks.files))
+                if changes and not args.recheck:
+                    result["changes"] = _change_summary(changes, compact=args.summary)
+                if args.plan and args.history:
+                    commits = result.get("changes", {}).get("commits", [])
+                    result["history"] = {"limit": args.history, "commits": len(commits) if isinstance(commits, list) else commits}
             if choices:
                 roles = checked_roles(documents, checks, args.feature or ())
                 result["wiki_references"] = _reference_summary(roles, summary=args.summary)
@@ -324,10 +379,15 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
     if selecting or collecting or args.feature or args.document or args.max_documents:
         result["targets"] = _targets(args, choices, selected)
     if collecting and code == 0:
-        inputs = requirements.Inputs(inventory, checks, choices, materials, len(originals))
+        inputs = requirements.Inputs(inventory, checks, choices, materials, len(originals), changes)
         store = store or AnalysisStore.open(root, connection)
         if args.review is not None or pending:
             response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)
+            if args.commit_notes and code == 0:
+                added = commit_notes.run(args, connection, session, analysis, inputs, pending, response)
+                message = added["message"]
+                response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)
+                response["message"] = message
             if args.draft and code == 0:
                 handler = document_drafts if "details" in response else drafts
                 return handler.run(connection, args, store, inputs, pending, response, originals, interrupted)
@@ -335,6 +395,8 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
             response, code = requirements.run(connection, args, result, inputs, session)
         if response["stage"] == "requirements":
             response["targets"] = result["targets"]
+            if changes and not args.recheck:
+                response["changes"] = result["changes"]
         return response, code
     if not args.summary and not (args.inspect or selecting or collecting):
         result.update(project_root=str(root), wiki_root=str(connection.wiki_root))

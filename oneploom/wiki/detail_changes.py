@@ -108,7 +108,8 @@ def owner(project, wiki, choices, job, routing, *, selected):
 
 
 def _line(item):
-    label = "구현 관찰" if item["basis"] == Basis.OBSERVED else "문서 근거"
+    label = {Basis.OBSERVED: "구현 관찰", Basis.DOCUMENTED: "문서 근거",
+             "historical": "과거 변경", "commit_note": "당시 설명"}[item["basis"]]
     sources = dict.fromkeys(f"{ref['root']}/{ref['path']}:{ref['line']}" for ref in item["evidence"])
     if not all(map(valid_statement, sources)):
         raise _unclear()
@@ -131,8 +132,8 @@ def propose(target, items, current):
     additions, held, reused = [], [], []
     historical = any(ref.role in _HISTORICAL for ref in target.references)
     for number, item in enumerate(items, 1):
-        if (item["held"] or item["basis"] not in (Basis.OBSERVED, Basis.DOCUMENTED)
-                or historical and item["basis"] != Basis.DOCUMENTED):
+        if (item["held"] or item["basis"] not in (Basis.OBSERVED, Basis.DOCUMENTED, "historical", "commit_note")
+                or historical and item["basis"] not in (Basis.DOCUMENTED, "commit_note")):
             held.append({"item": number, "related": item["held_for"]})
             continue
         markdown = _line(item)
