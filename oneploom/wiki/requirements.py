@@ -3,10 +3,10 @@
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 import json
-from pathlib import PureWindowsPath
 import re
 
 from ..errors import Problem
+from .documents import is_guidance
 from .screening import MAX_INPUT_BYTES, suspect_text
 
 
@@ -62,14 +62,6 @@ related는 관련된 items 번호(1부터), reason은 관계나 남은 문제를
 """
 
 
-def _instruction(entry):
-    parts = PureWindowsPath(entry.path.casefold()).parts
-    return (parts[-1] in ("agents.md", "agents.override.md", "skill.md", "pull_request_template.md")
-            or any(name in (".agents", ".codex", "issue_template", "pull_request_template") for name in parts)
-            or ("templates" in parts and parts[-1].endswith((".md", ".mdx")))
-            or (entry.root == "wiki" and parts[-1] == "map.json"))
-
-
 def _cited_sources(saved):
     numbers = {ref["source"] for item in saved["items"] for ref in item["evidence"]}
     numbers.update(check["evidence"]["source"] for check in saved["source_checks"])
@@ -83,7 +75,7 @@ class Materials:
     omitted: set = field(default_factory=set, repr=False)
 
     def add(self, entry, part):
-        if _instruction(entry):
+        if is_guidance(entry.path) or (entry.root == "wiki" and entry.path.casefold() == "map.json"):
             self.omitted.add((entry.root, entry.path))
             return
         if not part.text.strip():

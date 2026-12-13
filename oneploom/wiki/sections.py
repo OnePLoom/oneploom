@@ -5,6 +5,7 @@ import io
 from pathlib import PureWindowsPath
 import re
 
+from .documents import MARKDOWN_SUFFIXES
 from .screening import Finding
 from .selection import Reference
 
@@ -133,7 +134,7 @@ def check_sections(document, body):
     wanted = set(by_title)
     if not wanted and not document.excluded_sections:
         return None
-    if PureWindowsPath(document.path).suffix.casefold() not in (".md", ".markdown"):
+    if PureWindowsPath(document.path).suffix.casefold() not in MARKDOWN_SUFFIXES:
         return SectionCheck(0, finding=Finding.SECTION_FORMAT)
     found = {}
     stack = []

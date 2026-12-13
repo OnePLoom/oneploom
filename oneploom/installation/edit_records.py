@@ -17,6 +17,7 @@ from ..platforms.windows.ownership import directory_ownership
 from ..projects.connection import resolve_connection
 from ..projects.exclusion import protected_state_exclusion
 from ..state.database import SCHEMA_VERSION, transaction
+from ..wiki.documents import check_document_target
 
 
 @unique
@@ -74,6 +75,36 @@ def _edit_target(db, root, target, operation):
     return kind, folder, identity, connection[2]
 
 
+def _file_intent(db, root, scope, operation, change_id):
+    """생성·수정과 중단 재개에서 같은 승인 항목을 해석한다."""
+    kind, folder, identity, project_identity = _edit_target(db, root, scope["target"], operation)
+    change = next((item for item in scope["changes"] if item["id"] == change_id), None)
+    if not change or change["action"] not in ("create", "modify") or change["target"] != "file":
+        raise Problem("invalid_edit_request", "프로젝트 파일의 생성 또는 수정 계획이 필요합니다.", 2)
+    details = change["details"]
+    expected = {"path", "before", "after_sha256", "after_size"}
+    if kind == "wiki":
+        expected.add("role")
+    if set(details) != expected:
+        raise Problem("invalid_edit_request", "파일 경로, 수정 전후의 관측과 WIKI 문서의 역할을 확인하세요.", 2)
+    relative = _relative(details["path"])
+    if kind == "wiki":
+        check_document_target(root, folder, relative, details["role"])
+    creating = change["action"] == "create"
+    if creating and details["before"] is not None:
+        raise Problem("invalid_edit_request", "생성 계획은 기존 파일이 없는 범위만 지정해야 합니다.", 2)
+    before = None if creating else observation(details["before"])
+    observation({"identity": "0" * 64, "file_id": "0" * 64,
+                 "sha256": details["after_sha256"], "size": details["after_size"]})
+    intent = {"project_root": str(root), "project_identity": project_identity,
+              "target": kind, "target_root": str(folder), "target_identity": identity,
+              "path": str(relative), "before": asdict(before) if before else None,
+              "after_sha256": details["after_sha256"], "after_size": details["after_size"]}
+    if kind == "wiki":
+        intent["role"] = details["role"]
+    return change["unit_id"], intent
+
+
 @dataclass(frozen=True)
 class FileEditJournal:
     """같은 승인 계획의 파일 하나. 파일 성공을 설치 단위 전체의 성공으로 확정하지 않는다."""
@@ -107,26 +138,8 @@ class FileEditJournal:
             scope = json.loads(current.scope_json)["plans"][0]
             if scope["request"].get("operation") != review.operation:
                 raise Problem("invalid_edit_request", "변경 계획과 요청의 작업 종류가 다릅니다.", 2)
-            kind, folder, identity, project_identity = _edit_target(db, root, scope["target"], review.operation)
-            change = db.execute("SELECT unit_id,action,target,details_json FROM changes WHERE plan_id=? AND change_id=?",
-                                (ref.plan_id, change_id)).fetchone()
-            if change is None or change[1] not in ("create", "modify") or change[2] != "file":
-                raise Problem("invalid_edit_request", "프로젝트 파일의 생성 또는 수정 계획이 필요합니다.", 2)
-            details = json.loads(change[3])
-            if set(details) != {"path", "before", "after_sha256", "after_size"}:
-                raise Problem("invalid_edit_request", "파일 변경에는 원래 관측과 완성할 본문의 해시/크기가 필요합니다.", 2)
-            creating = change[1] == "create"
-            if creating and details["before"] is not None:
-                raise Problem("invalid_edit_request", "생성 계획은 기존 파일이 없는 범위만 지정해야 합니다.", 2)
-            before = None if creating else observation(details["before"])
-            # 완성본 해시/크기도 같은 관측 값 검사로 검증한다.
-            observation({"identity": "0" * 64, "file_id": "0" * 64,
-                         "sha256": details["after_sha256"], "size": details["after_size"]})
-            relative = _relative(details["path"])
-            intent = {"project_root": str(root), "project_identity": project_identity,
-                      "target": kind, "target_root": str(folder), "target_identity": identity,
-                      "path": str(relative), "before": asdict(before) if before else None,
-                      "after_sha256": details["after_sha256"], "after_size": details["after_size"]}
+            unit_id, intent = _file_intent(db, root, scope, review.operation, change_id)
+            creating = intent["before"] is None
             rows = db.execute("SELECT f.attempt_id,f.intent_json,f.result_json FROM file_edits f JOIN attempts a ON a.id=f.attempt_id "
                               "WHERE a.plan_id=? AND f.change_id=? ORDER BY a.sequence DESC", (ref.plan_id, change_id)).fetchall()
             retry = False
@@ -140,7 +153,7 @@ class FileEditJournal:
                 db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE id=? AND state='prepared'",
                            (datetime.now(timezone.utc).isoformat(), rows[0][0]))
             existing = db.execute("SELECT id,state FROM attempts WHERE plan_id=? AND unit_id=? AND kind='apply' AND state='prepared'",
-                                  (ref.plan_id, change[0])).fetchall()
+                                  (ref.plan_id, unit_id)).fetchall()
             if existing:
                 if len(existing) != 1 or existing[0][1] != "prepared":
                     raise Problem("edit_attempt_conflict", "같은 단위의 적용 상태를 먼저 확인해 주세요.", 3)
@@ -151,9 +164,9 @@ class FileEditJournal:
                 now = datetime.now(timezone.utc).isoformat()
                 db.execute("INSERT INTO attempts(id,task_id,plan_id,unit_id,kind,sequence,input_json,state,reason,created_at) "
                            "VALUES(?,?,?,?,'apply',?,?,'prepared','프로젝트 자산 저장',?)",
-                           (attempt_id, ref.task_id, ref.plan_id, change[0], sequence,
+                           (attempt_id, ref.task_id, ref.plan_id, unit_id, sequence,
                             json_object({"scope_hash": review.sha256, "decision_id": decision_id}), now))
-            db.execute("INSERT INTO attempt_changes VALUES(?,?,?,?)", (attempt_id, ref.plan_id, change[0], change_id))
+            db.execute("INSERT INTO attempt_changes VALUES(?,?,?,?)", (attempt_id, ref.plan_id, unit_id, change_id))
             progress = {"phase": EditPhase.PREPARING.value}
             if not creating:
                 progress["directory"] = "edit-" + str(uuid4())
@@ -163,7 +176,7 @@ class FileEditJournal:
                 order = db.execute("SELECT coalesce(max(write_order),0)+1 FROM attempt_files WHERE task_id=?", (ref.task_id,)).fetchone()[0]
                 db.execute("INSERT INTO attempt_files(attempt_id,change_id,slot,task_id,write_order,root,path,before_presence,"
                            "after_presence,after_sha256,observation) VALUES(?,?,'target',?,?,?,?,'missing','file',?,'pending')",
-                           (attempt_id, change_id, ref.task_id, order, kind, str(relative), intent["after_sha256"]))
+                           (attempt_id, change_id, ref.task_id, order, intent["target"], intent["path"], intent["after_sha256"]))
         return cls(state_root, review.db_id, attempt_id, change_id)
 
     def record(self):
@@ -174,7 +187,7 @@ class FileEditJournal:
                 raise Problem("edit_record_missing", "파일 저장 기록이 없습니다. 신규 파일로 처리하지 않습니다.", 3)
             return tuple(json.loads(v) if v is not None else None for v in row)
 
-    def check_current(self, root):
+    def check_current(self, root, intent):
         """재개 때도 현용 계획/승인/프로젝트를 확인한다. 취소된 허가를 되살리지 않는다."""
         if self.state_root != root / ".oneploom" / "state":
             raise Problem("edit_state_mismatch", "이 프로젝트의 현용 상태 위치가 아닙니다.", 3)
@@ -194,12 +207,10 @@ class FileEditJournal:
                     or decision[4] != incoming.get("scope_hash") or current.sha256 != decision[4]):
                 raise Problem("edit_not_approved", "기존 저장 계획의 확인이 취소되거나 달라졌습니다. 현재 범위를 확인해 주세요.", 3)
             scope = json.loads(current.scope_json)["plans"][0]
-            kind, folder, identity, project_identity = _edit_target(db, root, scope["target"], operation)
-            intent = json.loads(db.execute("SELECT intent_json FROM file_edits WHERE attempt_id=? AND change_id=?",
-                                          (self.attempt_id, self.change_id)).fetchone()[0])
-            if (intent["project_root"], intent["project_identity"], intent["target"],
-                    intent["target_root"], intent["target_identity"]) != (str(root), project_identity, kind, str(folder), identity):
-                raise Problem("edit_connection_changed", "중단 기록과 현재 파일 대상이 다릅니다. 새 연결에 옛 변경을 적용하지 않습니다.", 3)
+            _, approved = _file_intent(db, root, scope, operation, self.change_id)
+            if intent != approved:
+                raise Problem("edit_record_conflict", "승인한 경로, 역할 또는 수정 전후 정보가 중단 기록과 다릅니다. "
+                              "기존 파일을 보존하고 변경 계획을 다시 확인하세요.", 3)
 
     def save(self, progress, *, result=None, backup=None):
         """파일 입출력 사이의 짧은 COMMIT. 완료 관측은 실제 재읽기 뒤에만 전달한다."""

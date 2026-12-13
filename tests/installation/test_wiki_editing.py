@@ -22,13 +22,14 @@ class WikiFileEditingTests(test_editing.FileEditingTests):
 
     def setUp(self):
         super().setUp()
-        self.target = self.wiki / "AGENTS.md"
+        self.target = self.wiki / "REQUIREMENTS.md"
         self.target.write_bytes(self.original)
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=? WHERE singleton=1", (str(self.wiki),))
 
     def test_wiki_write_preserves_code_and_records_wiki_relative_location(self):
-        code_file = self.root / "AGENTS.md"
+        code_file = self.root / self.target.name
+        code_file.write_bytes(b"original in project")
         code_before = code_file.read_bytes()
         journal = self.prepare_edit()
         editing.apply_file_edit(journal, self.content)
@@ -36,21 +37,59 @@ class WikiFileEditingTests(test_editing.FileEditingTests):
         self.assertEqual(code_file.read_bytes(), code_before)
         with self.tx() as db:
             self.assertEqual(db.execute("SELECT root,path FROM attempt_files WHERE attempt_id=?",
-                                        (journal.attempt_id,)).fetchall(), [("wiki", "AGENTS.md")])
+                                        (journal.attempt_id,)).fetchall(), [("wiki", "REQUIREMENTS.md")])
         self.assertFalse((self.wiki / ".oneploom").exists())
 
     def test_changed_wiki_connection_preserves_both_locations(self):
         journal = self.prepare_edit()
         other = self.base / "다른 WIKI"
         other.mkdir()
-        (other / "AGENTS.md").write_bytes(b"other user content")
+        (other / self.target.name).write_bytes(b"other user content")
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1 WHERE singleton=1", (str(other),))
         with self.assertRaises(Problem) as caught:
             editing.apply_file_edit(journal, self.content)
         self.assertEqual(caught.exception.reason, "edit_connection_changed")
         self.assertEqual(self.target.read_bytes(), self.original)
-        self.assertEqual((other / "AGENTS.md").read_bytes(), b"other user content")
+        self.assertEqual((other / self.target.name).read_bytes(), b"other user content")
+
+    def test_reconstruction_cannot_change_code_instructions_config_or_templates(self):
+        for path in ("example.py", "map.json", "config.toml", "AGENTS.md", "agents.OVERRIDE.md",
+                     "sub/Skill.md", ".agents/example.md", ".codex/note.md", "templates/rule.md",
+                     "folder./rule.md", "aux.md", "guide.md "):
+            with self.subTest(path=path), self.assertRaises(Problem) as caught:
+                self.prepare_edit(path=path)
+            self.assertEqual(caught.exception.reason, "invalid_wiki_document")
+        for role in (None, "instructions"):
+            with self.subTest(role=role), self.assertRaises(Problem):
+                self.prepare_edit(role=role)
+        with self.tx() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM file_edits").fetchone(), (0,))
+        self.assertEqual(self.target.read_bytes(), self.original)
+
+    def test_internal_wiki_cannot_target_a_skill_directory_itself(self):
+        self.wiki = self.root / ".agents" / "skills" / "example"
+        self.wiki.mkdir(parents=True)
+        self.target = self.wiki / "guide.md"
+        self.target.write_bytes(self.original)
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET wiki_path=? WHERE singleton=1", (str(self.wiki),))
+        with self.assertRaises(Problem) as caught:
+            self.prepare_edit()
+        self.assertEqual(caught.exception.reason, "invalid_wiki_document")
+        self.target.write_bytes(b"manually edited")
+        self.assertEqual(self.target.read_bytes(), b"manually edited")
+
+    def test_reopened_edit_must_match_reviewed_role_path_and_content(self):
+        journal = self.prepare_edit()
+        intent, progress, _ = journal.record()
+        self.assertEqual(intent["role"], "requirements")
+        for field, other in (("role", "contract"), ("path", "elsewhere.md"), ("after_size", 1)):
+            with self.subTest(field=field), patch.object(FileEditJournal, "record",
+                    return_value=({**intent, field: other}, progress, None)), self.assertRaises(Problem):
+                editing.apply_file_edit(journal, self.content)
+        self.assertEqual(self.target.read_bytes(), self.original)
+        self.assertFalse((self.wiki / "elsewhere.md").exists())
 
     def test_replaced_wiki_directory_is_not_the_old_approved_target(self):
         journal = self.prepare_edit()
@@ -84,7 +123,7 @@ class WikiFileEditingTests(test_editing.FileEditingTests):
                         {"project_id": "project-a", "project_root": str(self.root),
                          "wiki_root": str(wiki), "wiki_identity": directory_identity(wiki)},
                         {"operation": self.operation}, "새 기능 문서 생성", {}, {})
-        change = PlanChange("document", 0, "create", {"path": "features/cart.md", "before": None,
+        change = PlanChange("document", 0, "create", {"path": "features/cart.md", "role": "contract", "before": None,
                             "after_sha256": hashlib.sha256(self.content).hexdigest(), "after_size": len(self.content)})
         unit = PlanUnit("cart", "required", "not_required", "not_required", {}, (change,))
         with self.tx(write=True) as db:
