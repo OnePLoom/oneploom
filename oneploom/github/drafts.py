@@ -1,10 +1,13 @@
 """요청 범위와 저장소의 실제 양식을 확인하고 공개할 본문만 준비한다."""
 
+from itertools import batched
 import re
 from urllib.parse import unquote
 
 from ..commands.inputs import read_json
 from ..errors import Problem
+from ..projects.loading import load_connection
+from . import branches, client
 
 
 def read_request(source, stream):
@@ -56,14 +59,48 @@ _SENSITIVE = re.compile(r"(?i)(?:file:/{2}|(?<!\w)[a-z]:[\\/]|/(?:home|users|mnt
                         r"https?://[^\s/]+@|\b(?:password|access_token|api_key)\s*[:=]\s*\S+)")
 
 
+_COMMIT = re.compile(r"\b[a-f0-9]{7,40}\b", re.ASCII)
+
+
+def _text(draft):
+    return unquote(draft["title"] + "\n" + draft["body"]).casefold().replace("\\", "/")
+
+
 def _references_private_target(text, target):
     # GitHub의 저장소 이름에는 점이 들어갈 수 있다. 문장 끝과 clone 주소의 .git은 구분한다.
     name = re.escape(target["repo"].split("/")[1].casefold())
     if re.search(r"(?<![a-z0-9_.-])" + name + r"(?:\.git)?(?![a-z0-9_-]|\.[a-z0-9_-])", text):
         return True
     commits = (target.get("sha", ""), target.get("base_sha", ""))
-    return any(sha.startswith(short) for short in re.findall(r"\b[a-f0-9]{7,40}\b", text, re.ASCII)
-               for sha in commits)
+    return any(sha.startswith(short) for short in _COMMIT.findall(text) for sha in commits)
+
+
+def check_companion(root, role, name, draft):
+    """한 곳만 게시해도 연결된 다른 저장소의 참조를 그대로 내보내지 않는다."""
+    text = _text(draft)
+    revisions = set(_COMMIT.findall(text))
+    try:
+        directory = root if role == "wiki" else load_connection(root).wiki_root
+        if role == "code" and branches.shares_root(root, directory):
+            return
+        git, peer = branches.checkout(directory)
+    except Problem as error:
+        rest = re.sub(re.escape(name.casefold()) + r"(?![\w.-])", "", text)
+        if revisions or re.search(r"github\.com[/:][\w.-]+/[\w.-]+|[\w.-]+/[\w.-]+#\d+", rest):
+            raise Problem("pr_peer_unknown", "연결된 저장소를 확인할 수 없습니다. 외부 참조를 제외하거나 "
+                          "연결과 공개 범위를 먼저 확인하세요.", 3) from error
+        return
+    if peer.casefold() == name.casefold():
+        return
+    referenced = _references_private_target(text, {"repo": peer})
+    if revisions and not referenced:
+        # 축약 ID는 로컬 객체로만 대조한다. 본문이나 후보 ID를 GitHub에 보내지 않는다.
+        # Windows 명령행 길이를 넘지 않도록 나눠 확인한다.
+        referenced = any(git.run("rev-parse", *("--disambiguate=" + rev for rev in group)).stdout
+                         for group in batched(revisions, 128))
+    if referenced and not client.is_public(peer):
+        raise Problem("pr_private", "연결된 비공개 저장소의 참조를 제목과 본문에서 제거하세요. "
+                      "저장소 사이의 연결은 로컬에 보관합니다.", 3)
 
 
 def link_issue(targets, contents, issue):
@@ -73,14 +110,14 @@ def link_issue(targets, contents, issue):
             if issue["url"] not in content["body"]:
                 content["body"] += "\n\n관련 이슈 " + issue["url"]
         elif issue["visibility"] != "PUBLIC":
-            text = unquote(content["title"] + "\n" + content["body"]).casefold()
+            text = _text(content)
             if _references_private_target(text, issue):
                 raise Problem("pr_private", "다른 비공개 저장소의 이슈는 로컬에서만 연결하세요.", 3)
 
 
 def check_content(targets, drafts):
     for role, draft in drafts.items():
-        text = unquote(draft["title"] + "\n" + draft["body"]).casefold().replace("\\", "/")
+        text = _text(draft)
         if _SENSITIVE.search(text):
             raise Problem("pr_sensitive", "제출할 내용에 로컬 경로나 비밀값 의심 항목이 있습니다. 제거한 뒤 다시 확인하세요.", 3)
         if len(targets) > 1 and re.search(r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s*:?\s*(?:\S*#\d+|https?://)", text):

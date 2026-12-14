@@ -67,6 +67,22 @@ class TemplateTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows 작업 사본과 로컬 DB")
 class IssueTests(ConnectRequestFixture, unittest.TestCase):
+    def test_issue_cannot_reference_private_companion(self):
+        with self.tx(write=True) as db:
+            db.execute("INSERT INTO git_settings VALUES(1,1)")
+            db_id = db.execute("SELECT db_id FROM metadata").fetchone()[0]
+        base = SimpleNamespace(state_path=self.path, review=SimpleNamespace(db_id=db_id))
+        info = {"viewer": {"login": "author"}, "repository": dict(REPO, issues={"nodes": []})}
+        peer = {"repository": {"nameWithOwner": "team/notes", "visibility": "PRIVATE"}}
+        data = dict(REQUEST, body="## Goal\nhttps://github.com/team/notes/issues/1")
+        with patch.object(client, "graphql", side_effect=[info, peer]) as query, \
+                patch.object(issues.drafts, "load_connection", return_value=SimpleNamespace(wiki_root=self.wiki)), \
+                patch.object(issues.branches, "checkout", side_effect=[(None, "team/code"), (None, "team/notes")]):
+            with self.assertRaises(Problem) as error:
+                issues.run(self.root, base, SimpleNamespace(input="-", apply=None), StringIO(json.dumps(data)))
+            self.assertEqual(error.exception.reason, "pr_private")
+            self.assertNotIn(issues.CREATE, [call.args[0] for call in query.call_args_list])
+
     def test_real_database_guards_against_delayed_or_lost_response(self):
         with self.tx(write=True) as db:
             db.execute("INSERT INTO git_settings VALUES(1,1)")

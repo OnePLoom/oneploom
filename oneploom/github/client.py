@@ -72,6 +72,18 @@ mutation($input:CreatePullRequestInput!) {
 """
 
 
+def is_public(name):
+    """본문이 실제로 참조하는 연결 저장소의 공개 여부만 확인한다."""
+    owner, repo = name.split("/")
+    data = graphql("""
+        query($owner:String!, $name:String!) {
+          repository(owner:$owner, name:$name) { nameWithOwner visibility }
+        }
+    """, {"owner": owner, "name": repo})
+    remote = data.get("repository") or {}
+    return (remote.get("nameWithOwner") or "").casefold() == name.casefold() and remote.get("visibility") == "PUBLIC"
+
+
 def repository(name, *, number=None, head=None, base=None):
     owner, repo = name.split("/")
     variables = {"owner": owner, "name": repo}

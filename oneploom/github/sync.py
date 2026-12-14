@@ -35,8 +35,7 @@ def _prepare(root, request):
     paths = _directories(root, items)
     if request["wiki"] == "same":
         wiki = load_connection(root).wiki_root
-        if not wiki.is_relative_to(root) or any((path / ".git").exists() for path in
-                                                (wiki, *wiki.parents) if path != root and path.is_relative_to(root)):
+        if not branches.shares_root(root, wiki):
             raise Problem("pr_wiki_scope", "같은 저장소의 WIKI인지 확인하고 별도 저장소이면 게시 범위를 지정하세요.", 3)
     targets, existing, contents, templates = {}, {}, {}, {}
     for role in ("code", "wiki"):
@@ -61,6 +60,9 @@ def _prepare(root, request):
             raise Problem("pr_issue_closed", "닫힌 이슈를 새 작업에 연결하지 않습니다. 대상 번호를 확인하세요.", 3)
         drafts.link_issue(targets, contents, issue)
     drafts.check_content(targets, contents)
+    if len(targets) == 1 and contents and request["wiki"] != "same":
+        role, draft = next(iter(contents.items()))
+        drafts.check_companion(root, role, targets[role]["repo"], draft)
     # 조회 중에 바뀔 수 있는 CI 결과는 게시 승인 범위와 구분한다.
     snapshot = [targets, contents, templates, issue, item, {k: pr["number"] for k, pr in existing.items()}]
     digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()

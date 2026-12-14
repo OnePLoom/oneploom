@@ -12,6 +12,16 @@ _REMOTE = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github
                      r"([A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?", re.IGNORECASE)
 
 
+def shares_root(root, wiki):
+    if not wiki.is_relative_to(root):
+        return False
+    while wiki != root:
+        if (wiki / ".git").exists():
+            return False
+        wiki = wiki.parent
+    return True
+
+
 def checkout(directory):
     git = GitQuery(directory)
     top = git.run("rev-parse", "--show-toplevel").stdout.decode("utf-8").strip()
