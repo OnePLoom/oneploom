@@ -86,7 +86,7 @@ def _names(raw):
         raise Problem("source_list_invalid", "파일 목록을 정확하게 해석하지 못했습니다. 일부 파일만 분석 대상으로 사용하지 않습니다.", 3) from error
 
 
-def _private(relative):
+def private_source_reason(relative):
     parts = tuple(part.casefold() for part in relative.parts)
     if any(part in _PRIVATE_NAMES for part in parts):
         return "private_directory"
@@ -102,7 +102,7 @@ def _private(relative):
 def _entry(root, kind, relative, *, explicit=False, excluded=None):
     try:
         windows_path(relative.as_posix(), relative=True)
-        reason = _private(relative) or excluded
+        reason = private_source_reason(relative) or excluded
         if reason:
             return SourceEntry(kind, relative.as_posix(), SourceStatus.EXCLUDED, reason, None, explicit)
         path = root / relative
@@ -172,7 +172,7 @@ def _local_entries(root, excludes):
         for name, info in entries:
             path = directory / name
             relative = path.relative_to(root)
-            reason = _private(relative)
+            reason = private_source_reason(relative)
             if any(path.is_relative_to(scope) for scope in excludes):
                 reason = reason or "user_excluded"
             if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -214,7 +214,7 @@ def _unversioned_wiki(query, root, excludes):
 def check_wiki_destinations(root, wiki, inventory, names):
     """목록에 아직 없는 파일에도 사용자 제외와 Git 제외를 적용한다."""
     omitted = [root / name for name in inventory.excludes] + [wiki / name for name in inventory.wiki_excludes]
-    if any(_private(Path(name)) for name in names) or any(
+    if any(private_source_reason(Path(name)) for name in names) or any(
             (wiki / name).is_relative_to(base) for base in omitted for name in names):
         raise Problem("wiki_target_excluded", "복원 대상이 제외 범위에 있습니다. 경로와 --exclude를 확인하세요.", 3)
     query = GitQuery(wiki)

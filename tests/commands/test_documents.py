@@ -27,6 +27,14 @@ class DocumentParsingTests(unittest.TestCase):
         self.assertEqual(args.role, ["index", "requirements"])
         self.assertEqual(args.scope, ["A", "B"])
 
+    def test_review_requires_explicit_paths_and_one_unambiguous_selection(self):
+        path = ["--code-path", "src"]
+        for options in (["--changes"], path, [*path, "--changes", "--record", "a" * 64],
+                        [*path, "--record", ""], [*path, "--record", "a" * 64, "--record", "b" * 64],
+                        [*path, "--changes", "--scope", "A", "--scope", "B"]):
+            with self.subTest(options=options), self.assertRaises(Problem):
+                parse_args(["docs", "--role", "requirements", *options])
+
     def test_invalid_input_json_does_not_echo_argument_text(self):
         with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
             self.assertEqual(main(["docs", "--role", "PRIVATE_VALUE", "--json"]), 2)

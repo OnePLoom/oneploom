@@ -97,7 +97,10 @@ class DatabaseInitializationTests(unittest.TestCase):
         with self.tx() as db:
             objects = db.execute("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'view')").fetchall()
             tables = {name for kind, name in objects if kind == "table"}
-            self.assertEqual(len(tables), 48)
+            self.assertEqual(len(tables), 49)
+            self.assertIn("document_reviews", tables)
+            self.assertEqual([row[1] for row in db.execute("PRAGMA table_info(document_reviews)")],
+                             ["selection", "context_hash", "head_oid", "pending_hash", "documents_hash"])
             self.assertTrue({"requirement_analyses", "document_analyses", "reconstruction_parts", "reconstruction_chats"} <= tables)
             self.assertTrue({"command_cleanup_observations", "handoff_cleanup", "handoff_cleanup_observations"} <= tables)
             self.assertTrue({"backup_repairs", "repair_candidates", "repair_observations", "file_edits"} <= tables)
@@ -130,7 +133,7 @@ class DatabaseInitializationTests(unittest.TestCase):
         failures = (FileNotFoundError("missing resource"), PermissionError("denied resource"),
                     UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid resource"))
         for name in ("schema.sql", "connection.sql", "plan_decisions.sql", "repair.sql", "registration.sql",
-                     "file_edits.sql", "harness.sql", "handoff_cleanup.sql", "reconstruction.sql"):
+                     "file_edits.sql", "harness.sql", "handoff_cleanup.sql", "reconstruction.sql", "document_reviews.sql"):
             for failure in failures:
                 with self.subTest(name=name, failure=type(failure).__name__):
                     def unavailable(path, *args, **kwargs):
@@ -146,7 +149,7 @@ class DatabaseInitializationTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[2]
         # 현재 작업 폴더에 같은 이름의 잘못된 SQL이 있어도 제품 정의만 읽어야 한다.
         for name in ("schema.sql", "connection.sql", "plan_decisions.sql", "repair.sql", "registration.sql",
-                     "file_edits.sql", "harness.sql", "handoff_cleanup.sql", "reconstruction.sql"):
+                     "file_edits.sql", "harness.sql", "handoff_cleanup.sql", "reconstruction.sql", "document_reviews.sql"):
             (self.root / name).write_text("INVALID SQL;", encoding="utf-8")
         script = """
 import sys

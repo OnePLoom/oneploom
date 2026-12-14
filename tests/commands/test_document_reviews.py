@@ -1,0 +1,128 @@
+"""문서를 검토한 범위만 다시 비교한다. Git 변경과 원문을 건드리지 않는다."""
+
+from contextlib import redirect_stdout, redirect_stderr
+import io
+import json
+import os
+import subprocess
+import unittest
+
+from oneploom.cli import main
+from tests.projects.fixtures import ConnectRequestFixture
+
+
+@unittest.skipUnless(os.name == "nt", "Windows Git의 작업 사본과 실제 프로젝트 DB")
+class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.rule = self.old / "rule.md"
+        self.rule.write_text("기존 원문\n", encoding="utf8")
+        self.write_json(self.old / "map.json", {"entries": [
+            {"role": "requirements", "scope": scope, "root": "wiki", "path": self.rule.name, "section": scope}
+            for scope in ("common", "core", "other")
+        ]})
+        self.src = self.root / "src"
+        self.src.mkdir()
+        self.source = self.src / "이름 포함.txt"
+        self.source.write_bytes(b"initial\n")
+        self.git("add", "src")
+        self.git("commit", "-m", "initial")
+
+    def git(self, *arguments):
+        return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                               "-c", "commit.gpgsign=false", *arguments], cwd=self.root, capture_output=True,
+                              check=True).stdout
+
+    def query(self, *, token=None, scope="core", path="src", expected=0):
+        action = ["--changes"] if token is None else ["--record", token]
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+            code = main(["docs", "--project", str(self.root), "--role", "requirements", "--scope", scope,
+                         "--code-path", path, "--json", *action])
+        result = json.loads(output.getvalue())
+        self.assertEqual(code, expected, result)
+        self.assertNotIn("기존 원문", output.getvalue())
+        return result if expected else result["review"]
+
+    def record(self):
+        review = self.query()
+        self.assertTrue(self.query(token=review["review_token"])["recorded"])
+        return review
+
+    def test_manual_commits_partial_stage_and_private_files(self):
+        first = self.record()
+        self.assertEqual(first["baseline"], "missing")
+        self.source.write_bytes(b"updated\n")
+        self.git("commit", "-am", "related")
+        (self.root / "other.txt").write_bytes(b"other\n")
+        self.git("add", "other.txt")
+        self.git("commit", "-m", "unrelated")
+        name = "src/" + self.source.name
+        clean = self.query()
+        self.assertEqual((clean["since"], clean["committed"]), (first["head"], [name]))
+        self.assertFalse(clean["pending_changed"])
+        self.source.write_bytes(b"staged\n")
+        self.git("add", "src")
+        self.source.write_bytes(b"updated\n")
+        new = self.src / "new.txt"
+        new.write_bytes(b"new\n")
+        (self.src / ".env").write_bytes(b"PRIVATE_VALUE")
+        index = self.git("ls-files", "-s", "-z")
+        pending = self.query()
+        self.assertEqual((pending["staged"], pending["unstaged"], pending["untracked"]),
+                         ([name], [name], ["src/new.txt"]))
+        self.assertTrue(pending["pending_changed"])
+        new.write_bytes(b"latest\n")
+        self.assertEqual(self.query(token=pending["review_token"], expected=3)["reason"], "document_review_changed")
+        self.record()
+        self.assertFalse(self.query()["pending_changed"])
+        self.assertEqual(self.git("ls-files", "-s", "-z"), index)
+        self.assertEqual(self.source.read_bytes(), b"updated\n")
+        self.assertEqual(self.query(scope="other")["baseline"], "missing")
+
+    def test_edited_wiki_changed_connection_and_lost_ancestry_are_not_accepted(self):
+        self.record()
+        previous = self.query()
+        self.rule.write_text("사용자 수정\n", encoding="utf8")
+        self.assertEqual(self.query(token=previous["review_token"], expected=3)["reason"], "document_review_changed")
+        self.assertTrue(self.query()["documents_changed"])
+        self.assertEqual(self.rule.read_text(encoding="utf8"), "사용자 수정\n")
+        self.git("switch", "-c", "new-context")
+        self.assertEqual(self.query()["baseline"], "invalidated")
+        self.git("switch", "-")
+        self.git("commit", "--amend", "-m", "rewritten")
+        rewritten = self.query()
+        self.assertEqual((rewritten["baseline"], rewritten["committed"]), ("invalidated", None))
+        self.record()
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET revision=revision+1")
+        self.assertEqual(self.query()["baseline"], "invalidated")
+
+    def test_excluded_paths_and_missing_documents_never_advance_the_baseline(self):
+        (self.root / ".gitignore").write_text("/.oneploom/\n/src/\n", encoding="utf8")
+        for path in ("../outside", ".oneploom", "src/.env", "src"):
+            with self.subTest(path=path):
+                self.assertEqual(self.query(path=path, expected=2)["reason"], "invalid_document_scope")
+        self.rule.unlink()
+        incomplete = self.query(expected=3)
+        self.assertNotIn("review", incomplete)
+        with self.tx() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM document_reviews").fetchone()[0], 0)
+
+    def test_changed_mapping_and_private_target_block_stale_record(self):
+        current = self.query()
+        mapping = self.old / "map.json"
+        data = json.loads(mapping.read_text(encoding="utf8"))
+        data["entries"][1]["section"] = "revised"
+        self.write_json(mapping, data)
+        self.assertEqual(self.query(token=current["review_token"], expected=3)["reason"], "document_review_changed")
+        data["entries"][1]["path"] = ".env"
+        (self.old / ".env").write_bytes(b"PRIVATE_VALUE")
+        self.write_json(mapping, data)
+        self.assertEqual(self.query(expected=3)["reason"], "invalid_document_scope")
+
+    def test_missing_table_does_not_initialize_or_overwrite_existing_state(self):
+        with self.tx(write=True) as db:
+            db.execute("DROP TABLE document_reviews")
+        before = self.path.read_bytes()
+        self.assertEqual(self.query(expected=3)["reason"], "document_review_unavailable")
+        self.assertEqual(self.path.read_bytes(), before)

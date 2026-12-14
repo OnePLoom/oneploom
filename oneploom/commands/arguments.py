@@ -1,6 +1,7 @@
 """프로젝트 명령의 입력 문법. 실행 환경과 운영 DB를 불러오지 않는다."""
 
 import argparse
+import re
 
 from ..errors import Problem
 from .._version import __version__
@@ -42,13 +43,17 @@ def parse_args(argv):
     mode.add_argument("--cancel", action="store_true", help="저장된 미확인 연결 계획을 확인하고 취소")
     connection.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     connection.set_defaults(select=False)
-    documents = commands.add_parser("docs", help="연결된 WIKI에서 역할별 원문 위치 조회", allow_abbrev=False,
-                                    epilog="위치만 조회합니다. 본문과 절의 실제 내용은 Codex의 파일 도구로 확인합니다.")
+    documents = commands.add_parser("docs", help="WIKI 원문 위치 조회와 검토 범위의 변경 대조", allow_abbrev=False,
+                                    epilog="기본은 위치 조회입니다. 원문과 절의 의미는 직접 확인합니다.")
     documents.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
     query = documents.add_mutually_exclusive_group(required=True)
     query.add_argument("--role", action="append", choices=[role.value for role in Role], help="찾을 문서 역할. 반복 지정 가능")
     query.add_argument("--list", action="store_true", help="지원 역할과 등록 범위 조회")
     documents.add_argument("--scope", action="append", metavar="NAME", help="공통 자료에 더할 정확한 기능/흐름 이름")
+    review = documents.add_mutually_exclusive_group()
+    review.add_argument("--changes", action="store_true", help="마지막으로 확인한 범위와 현재 코드·문서 대조")
+    review.add_argument("--record", action="append", metavar="TOKEN", help="검토를 마친 --changes 결과의 비교 기준만 갱신")
+    documents.add_argument("--code-path", action="append", metavar="PATH", help="대조할 프로젝트 상대 경로. 반복 지정 가능")
     documents.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     documents.set_defaults(select=False)
     reconstruct = commands.add_parser("reconstruct", help="범위별 WIKI 복원과 후보 검토", allow_abbrev=False)
@@ -145,8 +150,16 @@ def parse_args(argv):
             parser.error("init input requires apply")
         if args.command == "resume" and args.session is not None and not args.session.strip():
             parser.error("session")
-        if args.command == "docs" and args.list and args.scope:
-            parser.error("list does not filter")
+        if args.command == "docs":
+            comparing = args.changes or args.record is not None
+            if (args.list and (args.scope or comparing)) or comparing != bool(args.code_path):
+                parser.error("document query")
+            if comparing and len(args.scope or ()) > 1:
+                parser.error("one reviewed scope at a time")
+            if args.record is not None:
+                if len(args.record) != 1 or not re.fullmatch(r"[0-9a-f]{64}", args.record[0]):
+                    parser.error("record")
+                args.record = args.record[0]
         if args.command == "reconstruct":
             modes = (args.models, args.choices, args.preview, args.inspect, args.plan, args.requirements,
                      args.review, args.resume, args.draft, args.set_chat_model)
