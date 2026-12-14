@@ -7,7 +7,7 @@ from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 
 
-def reserve(root, installation, targets):
+def reserve(root, installation, targets, issue):
     encoded = json.dumps(targets, sort_keys=True, separators=(",", ":"))
     with transaction(installation.state_path, db_id=installation.review.db_id,
                      schema_version=SCHEMA_VERSION, write=True) as db:
@@ -15,7 +15,12 @@ def reserve(root, installation, targets):
         if db.execute("SELECT enabled FROM git_settings WHERE singleton=1").fetchone() != (1,):
             raise Problem("git_disabled", "이 작업 사본의 Git 자동화가 꺼져 있습니다.", 3)
         db.execute("INSERT INTO pr_work(targets) VALUES(?) ON CONFLICT(targets) DO NOTHING", (encoded,))
-        return db.execute("SELECT id FROM pr_work WHERE targets=?", (encoded,)).fetchone()[0]
+        work, previous = db.execute("SELECT id,issue_ref FROM pr_work WHERE targets=?", (encoded,)).fetchone()
+        if previous and json.loads(previous) != issue:
+            raise Problem("pr_issue_changed", "같은 제출 버전에 연결된 기존 이슈를 확인하세요.", 3)
+        if issue and not previous:
+            db.execute("UPDATE pr_work SET issue_ref=? WHERE id=?", (json.dumps(issue), work))
+        return work
 
 
 def connect(installation, work, role, number):
@@ -30,18 +35,19 @@ def connect(installation, work, role, number):
 
 def read(installation, work):
     with transaction(installation.state_path, db_id=installation.review.db_id, schema_version=SCHEMA_VERSION) as db:
-        row = db.execute("SELECT targets,code_number,wiki_number FROM pr_work WHERE id=?", (work,)).fetchone()
+        row = db.execute("SELECT targets,code_number,wiki_number,issue_ref FROM pr_work WHERE id=?", (work,)).fetchone()
     if not row:
         raise Problem("pr_work_missing", "이 작업 사본의 PR 작업 번호를 확인하세요.", 3)
-    return json.loads(row[0]), {"code": row[1], "wiki": row[2]}
+    return json.loads(row[0]), {"code": row[1], "wiki": row[2]}, json.loads(row[3]) if row[3] else None
 
 
 def recent(installation):
     """대화가 종료돼도 로컬에 남은 작업을 브랜치와 번호로 찾는다."""
     with inspect_database(installation.state_path) as db:
-        rows = db.execute("SELECT id,targets,code_number,wiki_number FROM pr_work ORDER BY id DESC LIMIT 10")
+        rows = db.execute("SELECT id,targets,code_number,wiki_number,issue_ref FROM pr_work ORDER BY id DESC LIMIT 10")
         return [{"work": work, "heads": {role: t["head"] for role, t in json.loads(targets).items()},
-                 "code": code, "wiki": wiki} for work, targets, code, wiki in rows]
+                 "code": code, "wiki": wiki, "issue": json.loads(issue)["url"] if issue else None}
+                for work, targets, code, wiki, issue in rows]
 
 
 def issue_number(installation, key):

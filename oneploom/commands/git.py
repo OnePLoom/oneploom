@@ -80,6 +80,8 @@ def _status(root, base, enabled):
         message += "\n스킬이 보이지 않으면 Codex를 다시 열어 주세요. 끄려면 oneploom git off를 사용하세요."
         for item in recent:
             message += f"\n작업 {item['work']}  " + ", ".join(item["heads"].values())
+            if item["issue"]:
+                message += "  " + item["issue"]
         if recent:
             message += "\noneploom git pr --check 번호로 실제 상태를 확인하세요."
     return {"operation": "git", "status": "ready", "installed": ready, "enabled": enabled and ready,

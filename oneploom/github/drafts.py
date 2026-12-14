@@ -10,9 +10,15 @@ from ..errors import Problem
 def read_request(source, stream):
     try:
         request = read_json(source, stream)
-        if not isinstance(request, dict) or set(request) != {"code", "wiki"}:
+        if not isinstance(request, dict) or set(request) - {"issue"} != {"code", "wiki"}:
             raise ValueError
         for role, item in request.items():
+            if role == "issue":
+                if (not isinstance(item, dict) or set(item) != {"role", "number", "repo"}
+                        or item["role"] not in ("code", "wiki") or not isinstance(item["repo"], str)
+                        or type(item["number"]) is not int or not 0 < item["number"] < 2**31):
+                    raise ValueError
+                continue
             if role == "wiki" and item in ("same", "local", "unchanged"):
                 continue
             if role == "code" and item == "unchanged" and isinstance(request["wiki"], dict):
@@ -55,9 +61,21 @@ def _references_private_target(text, target):
     name = re.escape(target["repo"].split("/")[1].casefold())
     if re.search(r"(?<![a-z0-9_.-])" + name + r"(?:\.git)?(?![a-z0-9_-]|\.[a-z0-9_-])", text):
         return True
-    commits = (target["sha"], target["base_sha"])
+    commits = (target.get("sha", ""), target.get("base_sha", ""))
     return any(sha.startswith(short) for short in re.findall(r"\b[a-f0-9]{7,40}\b", text, re.ASCII)
                for sha in commits)
+
+
+def link_issue(targets, contents, issue):
+    for role, content in contents.items():
+        target = targets[role]
+        if target["id"] == issue["repo_id"] or target["visibility"] == issue["visibility"] == "PUBLIC":
+            if issue["url"] not in content["body"]:
+                content["body"] += "\n\n관련 이슈 " + issue["url"]
+        elif issue["visibility"] != "PUBLIC":
+            text = unquote(content["title"] + "\n" + content["body"]).casefold()
+            if _references_private_target(text, issue):
+                raise Problem("pr_private", "다른 비공개 저장소의 이슈는 로컬에서만 연결하세요.", 3)
 
 
 def check_content(targets, drafts):

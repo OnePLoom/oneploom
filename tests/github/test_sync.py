@@ -39,6 +39,17 @@ class GitHubTests(unittest.TestCase):
         supplied = dict(data, body="## 근거\n확인", template="change.md")
         self.assertEqual(drafts.draft(supplied, templates)["body"], supplied["body"])
 
+    def test_public_links_once_and_unrelated_private_references_are_blocked(self):
+        contents = {"code": {"title": "작업", "body": "기준"}}
+        issue = {"repo": "team/docs", "repo_id": "docs", "url": "https://github.com/team/docs/issues/8",
+                 "visibility": "PUBLIC"}
+        targets = {"code": target("code")}
+        drafts.link_issue(targets, contents, issue)
+        drafts.link_issue(targets, contents, issue)
+        self.assertEqual(contents["code"]["body"].count(issue["url"]), 1)
+        with self.assertRaises(Problem):
+            drafts.link_issue(targets, contents, dict(issue, visibility="PRIVATE"))
+
     def test_no_disclosure_or_early_close(self):
         pair = {"code": target("code"), "wiki": target("private-notes")}
         pair["wiki"]["sha"] = "abcd1234" * 5
@@ -179,3 +190,28 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual((code, result["status"]), (3, "incomplete"))
         self.assertEqual(result["pulls"]["wiki"]["state"], "unconfirmed")
         self.assertEqual(self.created, ["code"])
+
+    def test_issue_change_invalidates_plan_and_private_link_stays_local(self):
+        self.request["issue"] = {"role": "wiki", "repo": "team/wiki", "number": 8}
+        issue = {"number": 8, "id": "i", "state": "OPEN", "url": "https://github.com/team/wiki/issues/8",
+                 "title": "요구 확인", "body": "기준 검토"}
+        repo = {"id": "wiki", "visibility": "PRIVATE", "issue": issue}
+        self.pulls["wiki"] = pull(target("wiki"))
+        with patch.object(sync.issues, "lookup", return_value=repo):
+            preview, _ = self.run_request()
+            self.assertNotIn("team/wiki", preview["create"]["code"]["body"])
+            issue["body"] = "다른 기준"
+            with self.assertRaises(Problem) as error:
+                self.run_request(apply=preview["plan"])
+            self.assertEqual(error.exception.reason, "pr_plan_changed")
+            self.assertFalse(self.created)
+            current, _ = self.run_request()
+            result, _ = self.run_request(apply=current["plan"])
+            self.assertEqual(result["issue"]["url"], issue["url"])
+            self.assertEqual(sync.records.recent(self.base_plan)[0]["issue"], issue["url"])
+            self.pulls["code"].update(state="MERGED", mergeCommit={"oid": "new-code"})
+            self.assertEqual(self.run_request(check=result["work"])[0]["status"], "partial")
+            self.pulls["wiki"].update(state="MERGED", mergeCommit={"oid": "new-wiki"})
+            self.assertEqual(self.run_request(check=result["work"])[0]["status"], "merged")
+            repo["visibility"] = "PUBLIC"
+            self.assertEqual(self.run_request(check=result["work"])[0]["status"], "incomplete")
