@@ -46,6 +46,8 @@ def redirected_registry(key):
 
 
 class RegistrationFixture:
+    estimated_test_ms = 22_500
+
     def setUp(self):
         super().setUp()
         temp = tempfile.TemporaryDirectory(prefix="oneploom-command-")

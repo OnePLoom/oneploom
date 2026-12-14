@@ -19,6 +19,8 @@ from tests.state.test_initialization import task_plan
 
 
 class ConnectionFixture:
+    estimated_test_ms = 1_600
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="oneploom-connect-plan-")
         self.addCleanup(temp.cleanup)
