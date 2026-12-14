@@ -53,14 +53,14 @@ class GitHubTests(unittest.TestCase):
     def test_no_disclosure_or_early_close(self):
         pair = {"code": target("code"), "wiki": target("private-notes")}
         pair["wiki"]["sha"] = "abcd1234" * 5
-        drafts.check_content(pair, {"code": {"body": "https://github.com/team/code/issues/1", "title": "title"}})
-        drafts.check_content(pair, {"code": {"body": "private-notes.example", "title": "abcd1239"}})
+        drafts.check_pulls(None, pair, {"code": {"body": "https://github.com/team/code/issues/1", "title": "title"}})
+        drafts.check_pulls(None, pair, {"code": {"body": "private-notes.example", "title": "다른 주소"}})
         for text in ("https://github.com/team/private-notes", "Private%2Dnotes", "Fixes #12",
                      "https://github.com/team/private-notes.git", "기존 private-notes.", "private-notes에서",
                      "ABCD123", "관련 변경 abcd1234", "기준 " + pair["wiki"]["base_sha"],
                      ".oneploom/state/state.db", "file:///local", "password=value"):
             with self.subTest(text=text), self.assertRaises(Problem):
-                drafts.check_content(pair, {"code": {"body": text, "title": "title"}})
+                drafts.check_pulls(None, pair, {"code": {"body": text, "title": "title"}})
         with self.assertRaises(Problem):
             drafts.read_request("-", StringIO('{"code":{},"code":"unchanged","wiki":"local"}'))
 
@@ -78,6 +78,25 @@ class GitHubTests(unittest.TestCase):
         rows[-1] = dict(active, headRefOid="new")
         with self.assertRaises(Problem):
             branches.find_pull(repo, side)
+
+    def test_pair_checks_older_private_revisions_locally(self):
+        pair = {"code": target("code"), "wiki": target("private-notes")}
+        pair["wiki"]["sha"] = "abcd1234" * 5
+        wiki = SimpleNamespace(wiki_root="linked")
+        with patch.object(drafts, "load_connection", return_value=wiki), \
+                patch.object(drafts, "GitQuery") as query, patch.object(client, "graphql") as remote:
+            git = query.return_value
+            git.run.return_value.stdout = b""
+            drafts.check_pulls("project", pair, {"code": {"body": "다른 변경", "title": "abcd1239"}})
+            query.assert_called_once_with(wiki.wiki_root)
+            prior = "bcdef012" * 5
+            git.run.return_value.stdout = prior.encode()
+            for ref in (prior, prior[:8]):
+                with self.subTest(ref=ref), self.assertRaises(Problem) as error:
+                    drafts.check_pulls("project", pair, {"code": {"body": ref, "title": "근거"}})
+                self.assertEqual(error.exception.reason, "pr_private")
+                git.run.assert_called_with("rev-parse", "--disambiguate=" + ref)
+            remote.assert_not_called()
 
     def test_single_wiki_submission_only_checks_matching_code_references(self):
         git = unittest.mock.Mock()
