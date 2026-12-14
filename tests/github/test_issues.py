@@ -50,7 +50,7 @@ class TemplateTests(unittest.TestCase):
 
         def membership(*items):
             return {"viewer": {"login": "user"}, "project": project,
-                    "issue": {"projectItems": {"nodes": items, "pageInfo": {"hasNextPage": False}}}}
+                    "issue": {"projectItems": {"nodes": list(items), "pageInfo": {"hasNextPage": False}}}}
 
         with patch.object(client, "graphql", return_value=membership()) as query:
             plan = boards.attach(repo, "p", None)[0]["plan"]
@@ -63,6 +63,24 @@ class TemplateTests(unittest.TestCase):
             with self.assertRaises(Problem):
                 boards.attach(repo, "p", plan)
             self.assertEqual(sum(c.args[0] == boards.ADD for c in query.call_args_list), 1)
+
+        added = {"addProjectV2ItemById": {"item": item}}
+        missing_page = membership(item)
+        missing_page["issue"]["projectItems"]["pageInfo"]["hasNextPage"] = True
+        for after in (dict(membership(), issue=None), membership(dict(item, project=None)), missing_page,
+                      membership(dict(item, id="other")), membership(dict(item, isArchived=True)), membership()):
+            with self.subTest(after=after), patch.object(
+                    client, "graphql", side_effect=[membership(), added, after, membership(item)]) as query:
+                with self.assertRaises(Problem) as error:
+                    boards.attach(repo, "p", plan)
+                self.assertEqual(error.exception.reason, "project_pending")
+                self.assertEqual(boards.attach(repo, "p", plan)[0]["status"], "existing")
+                self.assertEqual(sum(c.args[0] == boards.ADD for c in query.call_args_list), 1)
+
+        for lost in ({"addProjectV2ItemById": None}, Problem("github_unavailable", "응답 유실")):
+            with patch.object(client, "graphql", side_effect=[membership(), lost, membership(item)]) as query:
+                self.assertEqual(boards.attach(repo, "p", plan)[0]["status"], "existing")
+                self.assertEqual([c.args[0] for c in query.call_args_list], [boards.MEMBERSHIP, boards.ADD, boards.MEMBERSHIP])
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 작업 사본과 로컬 DB")
