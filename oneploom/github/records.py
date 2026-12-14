@@ -7,7 +7,7 @@ from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 
 
-def reserve(root, installation, targets, issue):
+def reserve(root, installation, targets, issue, existing):
     encoded = json.dumps(targets, sort_keys=True, separators=(",", ":"))
     with transaction(installation.state_path, db_id=installation.review.db_id,
                      schema_version=SCHEMA_VERSION, write=True) as db:
@@ -15,7 +15,13 @@ def reserve(root, installation, targets, issue):
         if db.execute("SELECT enabled FROM git_settings WHERE singleton=1").fetchone() != (1,):
             raise Problem("git_disabled", "이 작업 사본의 Git 자동화가 꺼져 있습니다.", 3)
         db.execute("INSERT INTO pr_work(targets) VALUES(?) ON CONFLICT(targets) DO NOTHING", (encoded,))
-        work, previous = db.execute("SELECT id,issue_ref FROM pr_work WHERE targets=?", (encoded,)).fetchone()
+        work, previous, code, wiki = db.execute(
+            "SELECT id,issue_ref,code_number,wiki_number FROM pr_work WHERE targets=?", (encoded,)
+        ).fetchone()
+        for role, number in (("code", code), ("wiki", wiki)):
+            if number and existing.get(role, {}).get("number") != number:
+                raise Problem("pr_number_changed", "저장한 PR 번호와 현재 조회 결과가 다릅니다. "
+                              f"추가 게시 전에 oneploom git pr --check {work}로 확인하세요.", 3)
         if previous and json.loads(previous) != issue:
             raise Problem("pr_issue_changed", "같은 제출 버전에 연결된 기존 이슈를 확인하세요.", 3)
         if issue and not previous:
