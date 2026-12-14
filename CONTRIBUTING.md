@@ -1,5 +1,13 @@
 # 개발과 검토
 
+## Codex에서 기여하기
+
+저장소를 열고 원하는 단계까지 대화로 요청한다. 예를 들어 “이 오류를 보고할 이슈 초안만 작성해 줘”, “지금 스테이징한 변경만 커밋해 줘”, “이슈부터 PR 제출까지 진행해 줘”처럼 말할 수 있다. 저장소 스킬을 직접 선택하려면 `/skills`에서 [loom-code](.agents/skills/loom-code/SKILL.md)를 찾거나 `$loom-code 이 브랜치의 PR 본문만 써 줘`처럼 입력한다.
+
+초안은 대화에 남고 커밋은 로컬에 남는다. PR 제출은 GitHub에 게시하는 작업이다. 원본에 쓸 수 없다면 본인 포크의 작업 브랜치에서 원본으로 PR을 보낸다. 병합은 관리자가 검토한 뒤 진행한다. WIKI 쪽 절차는 [WIKI 기여 안내](https://github.com/OnePLoom/oneploom-wiki/blob/main/CONTRIBUTING.md)를 따른다.
+
+이 스킬은 개발 원본에서만 제공한다. 제품 설치나 `oneploom git on`이 필요하지 않다. 저장소를 신뢰하지 않거나 스킬을 사용할 수 없을 때도 아래 양식과 검사 절차를 이용할 수 있다. GitHub CLI를 사용할 수 없으면 작성안을 GitHub의 New issue나 New pull request에 옮긴다.
+
 ## 브랜치와 변경 단위
 
 코드와 개발 WIKI에 같은 운영 기준을 적용한다. main을 장기 기준으로 두고 작업별 브랜치를 사용한다. 고정 dev는 두지 않는다. 보통 main에서 분기해 작은 논리 단위로 여러 커밋을 쌓고, 관련 검증과 PR 검토를 거쳐 main에 반영한다. 한 커밋마다 PR을 만들거나 main에 병합할 필요는 없다.
