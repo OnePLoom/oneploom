@@ -16,7 +16,7 @@ from ..plans.models import DecisionRequest, PlanChange, PlanDecision, PlanReview
 from ..plans.review import read_review, save_review
 from ..plans.store import prepare_plan, read_current_decision
 from ..plans.validation import validate_decisions
-from ..platforms.windows.files import protected_directory, read_observed_file
+from ..platforms.windows.files import observe_stream, protected_directory, protected_file, read_observed_file
 from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.security import private_directory
 from ..projects.exclusion import protected_state_exclusion
@@ -39,8 +39,13 @@ class Installation:
         return json.loads(self.review.scope_json)["plans"][0]
 
 
-def _read(path):
+def _read(path, *, reference=False):
     try:
+        if reference:
+            # 제외 규칙처럼 설치가 이미 읽기 보호 중인 근거도 있다.
+            # 비교에는 관측값만 필요하다. 다른 읽기만 허용하고 쓰기와 삭제는 계속 막는다.
+            with protected_file(path, read_shared=True) as stream:
+                return observe_stream(stream, path)
         return read_observed_file(path)
     except Problem as error:
         if error.reason == "file_not_found":
@@ -159,7 +164,7 @@ def prepare(root, *, reviewed=None, explainers=False):
         if extension:
             reviewed = None
         for source, expected in (reviewed.sources.items() if reviewed else ()):
-            before[source] = _read(root / source)
+            before[source] = _read(root / source, reference=source not in reviewed.candidates)
             actual = before[source][0]
             if (asdict(actual) if actual else None) != expected:
                 raise Problem("harness_inputs_changed", "분석한 원문이 계획 저장 전에 달라졌습니다. init으로 현재 파일을 다시 확인해 주세요.", 3)
@@ -199,7 +204,7 @@ def prepare(root, *, reviewed=None, explainers=False):
 
 def _check_preserved(root, preserved):
     for name, expected in preserved.items():
-        actual, _ = _read(root / name)
+        actual, _ = _read(root / name, reference=True)
         if (asdict(actual) if actual else None) != expected:
             raise Problem("harness_inputs_changed", f"확인 뒤 {name}이 달라졌습니다. 현재 파일을 보존합니다. "
                           "적용 전이면 준비할 때와 같은 옵션으로 init --cancel 후 새 계획을 확인하세요. "

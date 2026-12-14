@@ -1,11 +1,23 @@
 import json
+import shlex
 import unittest
 
+from oneploom.commands.arguments import parse_args
 from oneploom.errors import Problem
 from oneploom.harness import bundle
 
 
 class BundleTests(unittest.TestCase):
+    def test_document_skill_records_the_same_selection_it_compares(self):
+        body = bundle.assets()[".agents/skills/oneploom-docs/SKILL.md"].decode()
+        commands = [parse_args(shlex.split(line.replace("TOKEN", "a" * 64))[1:])
+                    for line in body.splitlines() if line.startswith("oneploom docs --role ")]
+        compare, record = commands
+        self.assertTrue(compare.changes)
+        self.assertEqual(record.record, "a" * 64)
+        self.assertEqual((compare.role, compare.scope, compare.code_path),
+                         (record.role, record.scope, record.code_path))
+
     def test_restore_skill_explains_changes_and_separates_viewing_from_sending(self):
         body = bundle.assets()[".agents/skills/oneploom-reconstruct/SKILL.md"].decode()
         for instruction in ("--scope PATH --chat --json", "mode: documents", "continuation", "held_for", "analysis_pending",
