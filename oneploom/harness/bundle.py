@@ -8,7 +8,7 @@ from ..errors import Problem
 from ..projects.config import parse_json
 
 
-SKILLS = ("docs", "verify", "retry", "runbook", "followup", "reconstruct")
+SKILLS = ("docs", "write-tests", "verify", "retry", "runbook", "followup", "reconstruct")
 EXPLAINER = ".agents/skills/oneploom-explain/SKILL.md"
 BEGIN = "<!-- oneploom:begin -->"
 END = "<!-- oneploom:end -->"
