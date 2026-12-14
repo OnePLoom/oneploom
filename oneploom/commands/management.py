@@ -25,7 +25,7 @@ def parse_args(argv):
     command = commands.add_parser("command", help="현재 사용자 계정의 시작 명령 관리", allow_abbrev=False)
     actions = command.add_subparsers(dest="operation")
     for name, help_text in (("install", "명령 설치 또는 정상 등록 재사용"), ("repair", "손상된 명령을 새 환경으로 복구"), ("remove", "시작 명령 제거. 프로젝트와 WIKI는 보존")):
-        action = actions.add_parser(name, help=help_text, allow_abbrev=False)
+        action = actions.add_parser(name, help=help_text, description=help_text, allow_abbrev=False)
         mode = action.add_mutually_exclusive_group()
         mode.add_argument("--preview", action="store_true", help="기록을 만들지 않는 현재 상태 확인")
         mode.add_argument("--prepare", action="store_true", help="확인할 계획과 참조 저장")

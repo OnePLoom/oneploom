@@ -125,10 +125,15 @@ def parse_args(argv):
     followup.add_argument("mode", choices=("status", "mark", "pre-compact", "post-compact", "session-start"))
     followup.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
     followup.set_defaults(select=False, json=True)
-    projects = commands.add_parser("projects", help="등록된 프로젝트 조회", allow_abbrev=False)
+    projects = commands.add_parser("projects", help="현재 Windows 계정의 프로젝트 목록 관리", allow_abbrev=False)
     actions = projects.add_subparsers(dest="action")
     listing = actions.add_parser("list", help="등록 목록 조회", allow_abbrev=False)
     listing.add_argument("--json", action="store_true", help="JSON으로 반환")
+    for name, description in (("add", "준비한 작업 사본을 목록에 등록"),
+                              ("remove", "목록에서만 제거. 프로젝트, WIKI와 시작 명령은 유지")):
+        action = actions.add_parser(name, help=description, description=description, allow_abbrev=False)
+        action.add_argument("--project", action="append", required=True, metavar="PATH", help="프로젝트 루트 경로")
+        action.add_argument("--json", action="store_true", help="JSON으로 반환")
     tokens = list(argv) if argv else ["start"]
     forwarded = []
     if "--" in tokens:
@@ -142,7 +147,7 @@ def parse_args(argv):
     if args.command == "projects" and args.action is None:
         projects.print_help()
         return None
-    if args.command in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct", "git"):
+    if hasattr(args, "project"):
         if args.project is not None:
             if len(args.project) != 1 or not args.project[0].strip():
                 parser.error("project")

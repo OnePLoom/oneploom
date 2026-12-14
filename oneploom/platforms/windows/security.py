@@ -106,37 +106,48 @@ def _access_text(api, kernel, descriptor):
         _free(kernel, text)
 
 
-def _check_access(api, kernel, handle, expected, *, inherited=False):
+def _owner_and_dacl(api, kernel, handle):
     descriptor = ctypes.c_void_p()
     error = api.GetSecurityInfo(handle, win32.SE_FILE_OBJECT,
                                 win32.OWNER_SECURITY_INFORMATION | win32.DACL_SECURITY_INFORMATION,
                                 None, None, None, None, ctypes.byref(descriptor))
     if error != win32.ERROR_SUCCESS:
         raise Problem("state_protection_failed",
-                      f"새 상태 폴더의 소유자와 접근 권한을 조회하지 못했습니다. Windows 오류: {error}.", 3)
+                      f"파일 또는 폴더의 소유자와 접근 권한을 조회하지 못했습니다. Windows 오류: {error}.", 3)
     try:
-        # 직접 생성한 단순 정책의 정규화 표현을 비교한다. 임의 ACL의 의미 동등성 검사가 아니다.
-        actual = _access_text(api, kernel, descriptor)
-        if inherited:
-            # 명시/자동 상속의 표식은 허용 계정과 접근 mask를 바꾸지 않는다.
-            # 새 자식의 단순 ACE 두 표현만 허용하며 보호/거부/조건부 ACE는 완화하지 않는다.
-            actual = actual.replace("D:AI(", "D:(").replace(";OICIID;", ";OICI;").replace(";ID;", ";;")
-        actual_owner, _, actual_dacl = actual.partition("D:")
-        expected_owner, _, expected_dacl = expected.partition("D:")
-        # 자식의 기본 소유자는 관리자 실행 등에서 부모와 다를 수 있다.
-        # 기존 정책의 SYSTEM/Administrators만 인정하며 DACL은 그대로 비교한다.
-        owner_matches = (actual_owner == expected_owner
-                         or (inherited and actual_owner in ("O:SY", "O:BA")))
-        if not owner_matches or actual_dacl != expected_dacl:
-            changed = []
-            if not owner_matches:
-                changed.append("소유자")
-            if actual_dacl != expected_dacl:
-                changed.append("접근 규칙")
-            raise Problem("state_protection_changed",
-                          f"상태 파일 또는 폴더의 {'와 '.join(changed)}가 준비한 내용과 다릅니다. 자료를 보존합니다.", 3)
+        return _access_text(api, kernel, descriptor)
     finally:
         _free(kernel, descriptor)
+
+
+def file_access(stream):
+    """현재 열린 파일의 소유자와 접근 규칙을 비교하기 위한 값. 저장하거나 출력하지 않는다."""
+    import msvcrt
+
+    return _owner_and_dacl(security_api(), file_api(), msvcrt.get_osfhandle(stream.fileno()))
+
+
+def _check_access(api, kernel, handle, expected, *, inherited=False):
+    # 직접 생성한 단순 정책의 정규화 표현을 비교한다. 임의 ACL의 의미 동등성 검사가 아니다.
+    actual = _owner_and_dacl(api, kernel, handle)
+    if inherited:
+        # 명시/자동 상속의 표식은 허용 계정과 접근 mask를 바꾸지 않는다.
+        # 새 자식의 단순 ACE 두 표현만 허용하며 보호/거부/조건부 ACE는 완화하지 않는다.
+        actual = actual.replace("D:AI(", "D:(").replace(";OICIID;", ";OICI;").replace(";ID;", ";;")
+    actual_owner, _, actual_dacl = actual.partition("D:")
+    expected_owner, _, expected_dacl = expected.partition("D:")
+    # 자식의 기본 소유자는 관리자 실행 등에서 부모와 다를 수 있다.
+    # 기존 정책의 SYSTEM/Administrators만 인정하며 DACL은 그대로 비교한다.
+    owner_matches = (actual_owner == expected_owner
+                     or (inherited and actual_owner in ("O:SY", "O:BA")))
+    if not owner_matches or actual_dacl != expected_dacl:
+        changed = []
+        if not owner_matches:
+            changed.append("소유자")
+        if actual_dacl != expected_dacl:
+            changed.append("접근 규칙")
+        raise Problem("state_protection_changed",
+                      f"상태 파일 또는 폴더의 {'와 '.join(changed)}가 준비한 내용과 다릅니다. 자료를 보존합니다.", 3)
 
 
 def check_private_child(path: Path, *, directory=False):
