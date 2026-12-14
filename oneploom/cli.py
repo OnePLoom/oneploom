@@ -18,6 +18,7 @@ from .codex.options import parse_options
 from .projects.connect import resume_connection
 from .projects.discovery import read_catalog, resolve_project
 from .projects.loading import load_connection
+from .platforms.windows.files import protected_root
 from .platforms.windows.paths import catalog_path
 
 
@@ -58,7 +59,8 @@ def main(argv=None):
             if args.command == "connect":
                 result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
             elif args.command == "git":
-                result, code = git.run(root, args, sys.stdin, sys.stdout)
+                with protected_root(root):
+                    result, code = git.run(root, args, sys.stdin, sys.stdout)
             elif args.command == "docs":
                 result, code = documents.run(root, args)
             elif args.command == "init":
