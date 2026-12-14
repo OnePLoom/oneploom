@@ -9,7 +9,7 @@ from ..projects.config import parse_json
 
 
 SKILLS = ("docs", "write-tests", "verify", "retry", "runbook", "followup", "reconstruct")
-GIT_SKILLS = {role: f".agents/skills/oneploom-{role}/SKILL.md" for role in ("commit", "pr")}
+GIT_SKILLS = {role: f".agents/skills/oneploom-{role}/SKILL.md" for role in ("issue", "commit", "pr")}
 EXPLAINER = ".agents/skills/oneploom-explain/SKILL.md"
 BEGIN = "<!-- oneploom:begin -->"
 END = "<!-- oneploom:end -->"

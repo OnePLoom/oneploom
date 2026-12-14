@@ -17,7 +17,7 @@ from tests.projects.fixtures import ConnectRequestFixture
 class GitArgumentsTests(unittest.TestCase):
     def test_cli_separates_lookup_from_mutation(self):
         from oneploom.commands.arguments import parse_args
-        for args in (["pr"], ["commit"], ["commit", "--check", "1"], ["off", "--apply", "a" * 64], ["pr", "--check", "1", "--input", "-"],
+        for args in (["pr"], ["issue"], ["commit"], ["commit", "--check", "1"], ["off", "--apply", "a" * 64], ["pr", "--check", "1", "--input", "-"],
                      ["pr", "--check", "1", "--apply", "a" * 64], ["status", "--input", "-"]):
             with self.subTest(args=args), self.assertRaises(Problem):
                 parse_args(["git", *args])
@@ -40,7 +40,8 @@ class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
         path = self.root / bundle.GIT_SKILLS["pr"]
         content = path.read_bytes()
         self.invoke("git", "off")
-        self.assertEqual(self.invoke("git", "pr", "--input", "-", code=3)["reason"], "git_disabled")
+        for role in bundle.GIT_SKILLS:
+            self.assertEqual(self.invoke("git", role, "--input", "-", code=3)["reason"], "git_disabled")
         self.assertNotIn("[y/n", self.invoke("init", terminal=""))
         self.assertEqual(path.read_bytes(), content)
         self.invoke("git", "on", terminal="y\n")

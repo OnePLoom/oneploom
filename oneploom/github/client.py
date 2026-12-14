@@ -1,4 +1,4 @@
-"""인증된 GitHub CLI로 고정된 조회와 PR 생성만 요청한다."""
+"""인증된 GitHub CLI로 선택한 작업에 필요한 GraphQL 요청만 보낸다."""
 
 import json
 import os
@@ -32,7 +32,7 @@ def graphql(query, variables):
         return result["data"]
     except (subprocess.SubprocessError, OSError, ValueError, AttributeError) as error:
         raise Problem("github_unavailable", "GitHub 응답을 확인하지 못했습니다. gh auth status와 저장소 권한, "
-                      "연결을 확인한 뒤 먼저 PR 상태를 조회하세요.", 3) from error
+                      "연결을 확인한 뒤 요청한 작업의 실제 결과부터 조회하세요.", 3) from error
 
 
 FIELDS = """

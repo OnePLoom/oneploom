@@ -40,3 +40,9 @@ CREATE TABLE pr_work (
     code_number INTEGER CHECK (code_number > 0),
     wiki_number INTEGER CHECK (wiki_number > 0)
 );
+
+-- 본문과 인증 정보는 보관하지 않는다. 번호가 비어 있으면 원격 결과 확인이 먼저다.
+CREATE TABLE issue_requests (
+    fingerprint TEXT NOT NULL PRIMARY KEY CHECK (length(fingerprint) = 64),
+    number INTEGER CHECK (number > 0)
+);
