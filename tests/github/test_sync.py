@@ -253,6 +253,18 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(self.run_request(check=original["work"])[0]["status"], "merged")
         self.assertEqual(self.created, ["code", "wiki"])
 
+    def test_missing_list_entry_cannot_replace_a_known_number(self):
+        plan = self.run_request()[0]["plan"]
+        interrupted = self.run_request(apply=plan)[0]
+        self.assertEqual(interrupted["reason"], "response_lost")
+        del self.pulls["code"]
+        preview = self.run_request()[0]
+        with self.assertRaises(Problem) as error:
+            self.run_request(apply=preview["plan"])
+        self.assertEqual(error.exception.reason, "pr_number_changed")
+        self.assertEqual(self.created, ["code", "wiki"])
+        self.assertEqual(sync.records.read(self.base_plan, interrupted["work"])[1]["code"], 3)
+
     def test_no_extra_pull_for_local_or_unchanged_wiki(self):
         for mode in ("unchanged", "local"):
             self.request["wiki"] = mode

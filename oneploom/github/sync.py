@@ -165,7 +165,7 @@ def _check(root, base, work):
 
 
 def _publish(root, base, targets, contents, existing, issue):
-    work = records.reserve(root, base, targets, issue)
+    work = records.reserve(root, base, targets, issue, existing)
     results = dict(existing)
     failure = None
     try:
