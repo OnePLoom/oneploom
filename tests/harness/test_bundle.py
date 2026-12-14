@@ -8,11 +8,15 @@ from oneploom.harness import bundle
 
 
 class BundleTests(unittest.TestCase):
-    def test_document_skill_records_the_same_selection_it_compares(self):
+    def test_document_skill_separates_lookup_from_comparison_and_recording(self):
         body = bundle.assets()[".agents/skills/oneploom-docs/SKILL.md"].decode()
         commands = [parse_args(shlex.split(line.replace("TOKEN", "a" * 64))[1:])
                     for line in body.splitlines() if line.startswith("oneploom docs --role ")]
-        compare, record = commands
+        lookup, compare, record = commands
+        self.assertTrue(lookup.scope)
+        self.assertFalse(lookup.code_path)
+        self.assertFalse(lookup.changes)
+        self.assertIsNone(lookup.record)
         self.assertTrue(compare.code_path)
         self.assertIsNone(compare.record)
         self.assertEqual(record.record, "a" * 64)
