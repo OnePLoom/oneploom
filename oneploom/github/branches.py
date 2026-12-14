@@ -59,7 +59,7 @@ def prepare(directory, request):
     return target, repo
 
 
-def find_pull(repo, target):
+def _candidates(repo, target):
     pulls = repo["pulls"]
     if pulls["pageInfo"]["hasNextPage"]:
         raise Problem("pr_ambiguous", "같은 브랜치 조합의 이력이 많습니다. 기존 PR과 작업 브랜치를 확인하세요.", 3)
@@ -72,6 +72,12 @@ def find_pull(repo, target):
             if not source or pull["headRefOid"] != target["sha"]:
                 raise Problem("pr_version_unknown", "기존 PR의 제출 저장소와 커밋을 확인한 뒤 다시 시도하세요.", 3)
             candidates.append(pull)
+    return candidates
+
+
+def find_pull(repo, target):
+    """새 게시를 준비할 때는 열린 PR만 재사용한다."""
+    candidates = _candidates(repo, target)
     opened = [pr for pr in candidates if pr["state"] == "OPEN"]
     if len(opened) == 1:
         return opened[0]
@@ -87,10 +93,14 @@ def observe(target, number):
         pr = repo["pullRequest"]
     else:
         repo = client.repository(name, head=target["head"], base=target["base"])
-        pr = find_pull(repo, target)
+        # 번호를 받기 전에 응답이 끊겼다면 이후 병합되거나 닫힌 결과도 조회한다.
+        candidates = _candidates(repo, target)
+        if len(candidates) > 1:
+            raise Problem("pr_ambiguous", "같은 버전의 PR이 여러 개입니다. 실제 번호와 병합 결과를 확인하세요.", 3)
+        pr = candidates[0] if candidates else None
     if repo["id"] != target["id"] or repo["visibility"] != target["visibility"]:
         raise Problem("pr_identity", "저장소 또는 공개 범위가 달라졌습니다. 연결을 다시 검토하세요.", 3)
-    if not pr:
+    if not pr or (number and pr["number"] != number):
         return {"state": "unconfirmed"}
     return review(target, pr)
 
@@ -98,7 +108,10 @@ def observe(target, number):
 def review(target, pr):
     """현재 PR 전체의 결과와 사용자가 검토한 버전의 결과를 구분한다."""
     merged = pr["state"] == "MERGED"
-    commit = pr["commits"]["nodes"][-1]["commit"]
+    nodes = pr["commits"]["nodes"]
+    if not nodes:
+        return {"state": "unconfirmed", "number": pr["number"]}
+    commit = nodes[-1]["commit"]
     same = (pr["headRefOid"] == commit["oid"] == target["sha"]
             and pr["headRefName"] == target["head"] and pr["baseRefName"] == target["base"]
             and (merged or pr["baseRefOid"] == target["base_sha"])

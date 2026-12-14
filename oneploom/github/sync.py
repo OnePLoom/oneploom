@@ -30,7 +30,40 @@ def _issue(root, reference):
     return identity, item
 
 
-def _prepare(root, request):
+def _observe(root, role, target, number):
+    directory = root if role == "code" else load_connection(root).wiki_root
+    _, repo = branches.checkout(directory)
+    if repo.casefold() != target["repo"].casefold():
+        raise Problem("pr_remote_changed", "원격 저장소가 변경됐습니다. 작업 사본과 WIKI 연결을 확인하세요.", 3)
+    return branches.observe(target, number)
+
+
+def _resume(root, base, work, targets, existing):
+    """재개할 한쪽의 버전과, 이미 게시한 반대쪽의 현재 결과를 같은 작업에 연결한다."""
+    previous, numbers, issue = records.read(base, work)
+    pending = next(iter(targets))
+    other = "wiki" if pending == "code" else "code"
+    if (set(previous) != {"code", "wiki"} or previous[pending] != targets[pending]
+            or (numbers[pending] and existing.get(pending, {}).get("number") != numbers[pending])):
+        raise Problem("pr_resume_changed", "기존 작업과 남은 PR의 대상 또는 버전이 다릅니다. "
+                      "저장한 작업과 현재 브랜치를 다시 대조하세요.", 3)
+    observed = _observe(root, other, previous[other], numbers[other])
+    if observed["state"] not in ("open", "merged"):
+        raise Problem("pr_resume_unconfirmed", "먼저 제출한 PR을 확인할 수 없습니다. 기존 PR의 버전과 상태를 확인하세요.", 3)
+    targets[other] = previous[other]
+    existing[other] = observed
+    return issue
+
+
+def _with_related(body, targets, pulls):
+    if pulls and all(target["visibility"] == "PUBLIC" for target in targets.values()):
+        url = next(iter(pulls.values()))["url"]
+        if url not in body:
+            return body + "\n\n관련 PR " + url
+    return body
+
+
+def _prepare(root, base, request):
     items = {role: data for role, data in request.items() if role != "issue" and isinstance(data, dict)}
     paths = _directories(root, items)
     if request["wiki"] == "same":
@@ -53,18 +86,26 @@ def _prepare(root, request):
         else:
             contents[role] = drafts.draft(items[role], repo)
             templates[role] = repo["pullRequestTemplates"]
+    reference = request.get("issue")
+    if "resume" in request:
+        reference = _resume(root, base, request["resume"], targets, existing)
     issue = item = None
-    if "issue" in request:
-        issue, item = _issue(root, request["issue"])
+    if reference:
+        issue, item = _issue(root, reference)
+        if "resume" in request and issue != reference:
+            raise Problem("pr_issue_changed", "기존 이슈의 연결과 공개 범위를 다시 확인하세요.", 3)
         if item["state"] != "OPEN":
             raise Problem("pr_issue_closed", "닫힌 이슈를 새 작업에 연결하지 않습니다. 대상 번호를 확인하세요.", 3)
         drafts.link_issue(targets, contents, issue)
+    for draft in contents.values():
+        draft["body"] = _with_related(draft["body"], targets, existing)
     drafts.check_content(targets, contents)
     if len(targets) == 1 and contents and request["wiki"] != "same":
         role, draft = next(iter(contents.items()))
         drafts.check_companion(root, role, targets[role]["repo"], draft)
     # 조회 중에 바뀔 수 있는 CI 결과는 게시 승인 범위와 구분한다.
-    snapshot = [targets, contents, templates, issue, item, {k: pr["number"] for k, pr in existing.items()}]
+    snapshot = [targets, contents, templates, issue, item, request.get("resume"),
+                {k: (pr["number"], pr["state"], pr["merge_sha"]) for k, pr in existing.items()}]
     digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
     return targets, contents, existing, issue, digest
 
@@ -93,6 +134,8 @@ def _report(work, results, issue, *, interrupted=None):
                      f"검토 {pr.get('review') or '미확인'}")
     if interrupted:
         lines.append(str(interrupted))
+    if "unconfirmed" in states and states.intersection({"merged", "open"}):
+        lines.append(f"누락된 PR이 확인되면 기존 작업 {work}에서 해당 저장소만 이어서 요청하세요.")
     lines.append("상태 확인  " + next_step)
     result = {"operation": "git.pr", "status": status, "work": work, "pulls": results, "issue": issue,
               "message": "\n".join(lines)}
@@ -107,11 +150,7 @@ def _check(root, base, work):
     failure = None
     for role, target in targets.items():
         try:
-            directory = root if role == "code" else load_connection(root).wiki_root
-            _, repo = branches.checkout(directory)
-            if repo.casefold() != target["repo"].casefold():
-                raise Problem("pr_remote_changed", "원격 저장소가 변경됐습니다. 작업 사본과 WIKI 연결을 확인하세요.", 3)
-            results[role] = branches.observe(target, numbers[role])
+            results[role] = _observe(root, role, target, numbers[role])
         except Problem as error:
             results[role] = {"state": "unconfirmed", "reason": error.reason}
             failure = error
@@ -134,12 +173,8 @@ def _publish(root, base, targets, contents, existing, issue):
             records.connect(base, work, role, pr["number"])
         for role, data in contents.items():
             target = targets[role]
-            body = data["body"]
-            # 공개 PR을 새로 만들 때만 본문에 상대 링크를 추가한다. 기존 본문은 편집하지 않는다.
-            if results and all(item["visibility"] == "PUBLIC" for item in targets.values()):
-                related = next(iter(results.values()))["url"]
-                if related not in body:
-                    body += "\n\n관련 PR " + related
+            # 두 곳을 새로 게시하는 경우 첫 PR 주소는 생성 응답을 받은 뒤에만 알 수 있다.
+            body = _with_related(data["body"], targets, results)
             number = client.create(target, data["title"], body)
             records.connect(base, work, role, number)
             results[role] = branches.observe(target, number)
@@ -160,10 +195,14 @@ def synchronize(root, base, args, stream):
         return _check(root, base, args.check)
     request = drafts.read_request(args.input, stream)
     if args.apply is None:
-        targets, contents, existing, issue, digest = _prepare(root, request)
+        targets, contents, existing, issue, digest = _prepare(root, base, request)
         lines = ["검토할 PR 범위입니다. 원격 변경은 없습니다."]
         if issue:
             lines.append("연결할 이슈  " + issue["url"])
+        if "resume" in request:
+            lines.append(f"이어서 처리할 작업  {request['resume']}")
+        if len(contents) == 2 and all(target["visibility"] == "PUBLIC" for target in targets.values()):
+            lines.append("두 번째 PR 본문에는 먼저 생성한 공개 PR 링크를 추가합니다.")
         for role, target in targets.items():
             action = "재사용" if role in existing else "생성"
             lines.append(f"{action}  {target['repo']}  {target['head']} → {target['base']}  {target['sha']}")
@@ -174,7 +213,7 @@ def synchronize(root, base, args, stream):
                 "create": contents,
                 "reuse": existing, "message": "\n".join(lines)}, 0
     with directory_ownership(root), protected_state_exclusion(root):
-        targets, contents, existing, issue, digest = _prepare(root, request)
+        targets, contents, existing, issue, digest = _prepare(root, base, request)
         if args.apply != digest:
             raise Problem("pr_plan_changed", "요청, 양식 또는 원격 상태가 바뀌었습니다. --apply 없이 다시 대조하세요.", 3)
         return _publish(root, base, targets, contents, existing, issue)

@@ -106,6 +106,26 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(result["state"], "merged")
         self.assertEqual(branches.review(side, dict(merged, headRefOid="new"))["state"], "changed")
 
+    def test_reconciliation_does_not_guess_between_matching_pull_requests(self):
+        side = target("code")
+        closed = pull(side, "CLOSED")
+        rows = [closed]
+        repo = dict(side, pulls={"nodes": rows, "pageInfo": {"hasNextPage": False}})
+        with patch.object(client, "repository", return_value=repo):
+            self.assertEqual(branches.observe(side, None)["state"], "closed")
+            rows.append(dict(pull(side), number=4))
+            with self.assertRaises(Problem) as error:
+                branches.observe(side, None)
+            self.assertEqual(error.exception.reason, "pr_ambiguous")
+        self.assertEqual(branches.review(side, dict(closed, commits={"nodes": []}))["state"], "unconfirmed")
+
+    def test_resume_needs_one_remaining_repository_and_the_original_work(self):
+        request = {"code": {"repo": "team/code", "base": "main", "title": "제안"}, "wiki": "unchanged", "resume": 1}
+        for override in ({"resume": True}, {"resume": 0}, {"resume": -1}, {"wiki": "local"},
+                         {"wiki": dict(request["code"])}, {"issue": {"role": "code", "number": 1, "repo": "team/code"}}):
+            with self.subTest(override=override), self.assertRaises(Problem):
+                drafts.read_request("-", StringIO(json.dumps(request | override)))
+
     def test_bad_remote_version_and_empty_branch_stop_before_writing(self):
         git = unittest.mock.Mock()
         git.run.return_value = SimpleNamespace(stdout=b"head\n", returncode=0)
@@ -185,6 +205,53 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertNotIn("사용자 입력", rows[0][0])
         self.assertEqual(rows[0][1:], (3, 3))
+
+    def test_lost_number_is_observed_after_merge_without_writing_on_check(self):
+        plan = self.run_request()[0]["plan"]
+        work = self.run_request(apply=plan)[0]["work"]
+        self.assertEqual(self.run_request(check=work)[0]["status"], "review")
+        for role, status in (("code", "partial"), ("wiki", "merged")):
+            self.pulls[role].update(state="MERGED", mergeCommit={"oid": role})
+            result = self.run_request(check=work)[0]
+            self.assertEqual(result["status"], status)
+        self.assertEqual(result["pulls"]["wiki"]["number"], 3)
+        self.assertEqual(sync.records.read(self.base_plan, work)[1]["wiki"], None)
+        with self.assertRaises(Problem) as error:
+            self.run_request()
+        self.assertEqual(error.exception.reason, "pr_history")
+        self.assertEqual(self.created, ["code", "wiki"])
+
+    def test_missing_side_after_first_merge_keeps_the_pair_and_rechecks_versions(self):
+        def publish(side, title, body):
+            role = side["id"]
+            self.created.append(role)
+            self.pulls[role] = pull(side)
+            return 3
+
+        self.create = publish
+        plan = self.run_request()[0]["plan"]
+        with patch.object(branches, "observe", return_value={"state": "merged", "number": 3}):
+            original = self.run_request(apply=plan)[0]
+        self.pulls["code"].update(state="MERGED", mergeCommit={"oid": "first"})
+        self.request.update(code="unchanged", resume=original["work"])
+        resume = self.run_request()[0]
+        self.assertEqual(list(resume["create"]), ["wiki"])
+        self.assertEqual(resume["reuse"]["code"]["state"], "merged")
+        self.assertNotIn("team/code", resume["create"]["wiki"]["body"])
+        self.pulls["code"]["headRefOid"] = "changed"
+        with self.assertRaises(Problem) as error:
+            self.run_request(apply=resume["plan"])
+        self.assertEqual(error.exception.reason, "pr_resume_unconfirmed")
+        self.pulls["code"]["headRefOid"] = target("code")["sha"]
+        with patch.object(self, "prepare_branch", return_value=(dict(target("wiki"), sha="changed"), self.repository("wiki"))):
+            with self.assertRaises(Problem) as error:
+                self.run_request(apply=resume["plan"])
+            self.assertEqual(error.exception.reason, "pr_resume_changed")
+        result = self.run_request(apply=resume["plan"])[0]
+        self.assertEqual((result["work"], result["status"]), (original["work"], "partial"))
+        self.pulls["wiki"].update(state="MERGED", mergeCommit={"oid": "second"})
+        self.assertEqual(self.run_request(check=original["work"])[0]["status"], "merged")
+        self.assertEqual(self.created, ["code", "wiki"])
 
     def test_no_extra_pull_for_local_or_unchanged_wiki(self):
         for mode in ("unchanged", "local"):
