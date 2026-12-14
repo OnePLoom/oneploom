@@ -2,7 +2,7 @@
 
 from ..errors import Problem
 from ..harness import bundle, installation
-from ..github import records, sync
+from ..github import issues, records, sync
 from ..platforms.windows.ownership import directory_ownership
 from ..projects import commits
 from ..projects.exclusion import protected_state_exclusion
@@ -51,7 +51,7 @@ def _activate(root, base, *, approval=None, terminal=None):
 
 
 def offer(root, stream, output):
-    print("\n선택 기능  Git 자동화\n\n  Codex에서 브랜치 준비, 선택 커밋, push와 PR을 요청할 수 있습니다.\n"
+    print("\n선택 기능  Git 자동화\n\n  Codex에서 이슈, 기존 Project 등록, 브랜치 준비, 선택 커밋, push와 PR을 요청할 수 있습니다.\n"
           "  팀과 공유하는 .agents/skills 아래 Git 스킬을 추가합니다. 기존 스킬은 유지합니다.\n"
           "  이 작업 사본에서만 켜집니다. 커밋이나 원격 변경을 실행하지 않습니다.\n"
           "  나중에 oneploom git on으로 추가할 수 있습니다.", file=output)
@@ -109,6 +109,8 @@ def run(root, args, stream, output):
         raise Problem("git_disabled", "이 작업 사본의 Git 자동화가 꺼져 있습니다. 원하면 oneploom git on으로 켜세요.", 3)
     if args.action not in installation.available_git_skills(root, installation.read_installation(root, git=True)):
         raise Problem("git_skill_unavailable", "선택한 Git 스킬이 없거나 팀에서 수정했습니다. 기존 절차를 확인하세요.", 3)
+    if args.action == "issue":
+        return issues.run(root, base, args, stream)
     if args.action == "commit":
         with directory_ownership(root), protected_state_exclusion(root):
             return commits.commit(root, base.state_path.parent, args, stream)

@@ -42,3 +42,25 @@ def recent(installation):
         rows = db.execute("SELECT id,targets,code_number,wiki_number FROM pr_work ORDER BY id DESC LIMIT 10")
         return [{"work": work, "heads": {role: t["head"] for role, t in json.loads(targets).items()},
                  "code": code, "wiki": wiki} for work, targets, code, wiki in rows]
+
+
+def issue_number(installation, key):
+    """없음과 원격 등록 응답을 기다리는 (None,)을 구분한다."""
+    with transaction(installation.state_path, db_id=installation.review.db_id, schema_version=SCHEMA_VERSION) as db:
+        return db.execute("SELECT number FROM issue_requests WHERE fingerprint=?", (key,)).fetchone()
+
+
+def reserve_issue(installation, key):
+    with transaction(installation.state_path, db_id=installation.review.db_id,
+                     schema_version=SCHEMA_VERSION, write=True) as db:
+        if db.execute("SELECT enabled FROM git_settings WHERE singleton=1").fetchone() != (1,):
+            raise Problem("git_disabled", "이 작업 사본의 Git 자동화가 꺼져 있습니다.", 3)
+        result = db.execute("INSERT INTO issue_requests(fingerprint) VALUES(?) ON CONFLICT DO NOTHING", (key,))
+        if not result.rowcount:
+            raise Problem("issue_pending", "이전 이슈 생성 요청의 결과를 먼저 확인하세요.", 3)
+
+
+def save_issue(installation, key, number):
+    with transaction(installation.state_path, db_id=installation.review.db_id,
+                     schema_version=SCHEMA_VERSION, write=True) as db:
+        db.execute("UPDATE issue_requests SET number=? WHERE fingerprint=? AND number IS NULL", (number, key))
