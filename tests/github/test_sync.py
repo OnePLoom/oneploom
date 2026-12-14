@@ -41,8 +41,12 @@ class GitHubTests(unittest.TestCase):
 
     def test_no_disclosure_or_early_close(self):
         pair = {"code": target("code"), "wiki": target("private-notes")}
+        pair["wiki"]["sha"] = "abcd1234" * 5
         drafts.check_content(pair, {"code": {"body": "https://github.com/team/code/issues/1", "title": "title"}})
+        drafts.check_content(pair, {"code": {"body": "private-notes.example", "title": "abcd1239"}})
         for text in ("https://github.com/team/private-notes", "Private%2Dnotes", "Fixes #12",
+                     "https://github.com/team/private-notes.git", "기존 private-notes.", "private-notes에서",
+                     "ABCD123", "관련 변경 abcd1234", "기준 " + pair["wiki"]["base_sha"],
                      ".oneploom/state/state.db", "file:///local", "password=value"):
             with self.subTest(text=text), self.assertRaises(Problem):
                 drafts.check_content(pair, {"code": {"body": text, "title": "title"}})
