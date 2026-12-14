@@ -21,14 +21,19 @@ def run(root, args):
                if incomplete else "등록한 문서 위치를 조회했습니다. 원문 본문과 요청한 절은 파일 도구로 확인하세요.")
     stage = "locate"
     if "review" in located:
+        review = located["review"]
         if args.record is not None:
             stage = "record"
-            message = "선택 범위의 비교 기준만 저장했습니다. 코드와 WIKI는 수정하지 않았습니다."
+            message = ("선택 범위의 비교 기준만 저장했습니다. 코드와 WIKI는 수정하지 않았습니다."
+                       if review["recorded"] else "선택 범위의 차이가 없어 기존 기준을 유지했습니다.")
         else:
             stage = "changes"
-            message = ("이전 기준으로 비교할 수 없습니다. 선택한 코드와 원문부터 대조하세요."
-                       if located["review"]["baseline"] != "comparable"
-                       else "선택 범위의 변경을 확인하세요. 문서 반영 여부는 원문과 대조해 판단하세요.")
+            if review["baseline"] != "comparable":
+                message = "이전 기준으로 비교할 수 없습니다. 선택한 코드와 원문부터 대조하세요."
+            elif review["needs_review"]:
+                message = "선택 범위의 변경을 확인하세요. 문서 반영 여부는 원문과 대조해 판단하세요."
+            else:
+                message = "선택 범위의 차이가 없습니다. 기존 검토를 재사용하고 새 요청에 필요한 원문만 확인하세요."
     return {"operation": "docs", "stage": stage, "status": "needs_input" if incomplete else "ready",
             "message": message, "roots": {"code": str(root), "wiki": str(connection.wiki_root)},
             **located}, 3 if incomplete else 0
@@ -46,7 +51,8 @@ def print_result(result):
             print("문서 또는 연결이 변경됐습니다.")
         if review["pending_changed"]:
             print("커밋 전 변경 상태가 달라졌습니다.")
-        print(f"검토 후 같은 범위에 사용할 비교 값: --record {review['review_token']}")
+        if review["needs_review"]:
+            print(f"검토 후 같은 범위에 사용할 비교 값: --record {review['review_token']}")
     for key, label in (("roles", "지원 역할"), ("registered_roles", "등록 역할"), ("scopes", "등록 범위")):
         if key in result:
             print(f"{label}: {', '.join(result[key]) or '없음'}")

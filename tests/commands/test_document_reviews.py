@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import unittest
+from unittest.mock import patch
 
 from oneploom.cli import main
 from tests.projects.fixtures import ConnectRequestFixture
@@ -34,7 +35,7 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
                               check=True).stdout
 
     def query(self, *, token=None, scope="core", path="src", expected=0):
-        action = ["--changes"] if token is None else ["--record", token]
+        action = [] if token is None else ["--record", token]
         with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
             code = main(["docs", "--project", str(self.root), "--role", "requirements", "--scope", scope,
                          "--code-path", path, "--json", *action])
@@ -51,6 +52,7 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
     def test_manual_commits_partial_stage_and_private_files(self):
         first = self.record()
         self.assertEqual(first["baseline"], "missing")
+        self.assertTrue(first["needs_review"])
         self.source.write_bytes(b"updated\n")
         self.git("commit", "-am", "related")
         (self.root / "other.txt").write_bytes(b"other\n")
@@ -58,6 +60,7 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
         self.git("commit", "-m", "unrelated")
         name = "src/" + self.source.name
         clean = self.query()
+        self.assertTrue(clean["needs_review"])
         self.assertEqual((clean["since"], clean["committed"]), (first["head"], [name]))
         self.assertFalse(clean["pending_changed"])
         self.source.write_bytes(b"staged\n")
@@ -71,20 +74,44 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual((pending["staged"], pending["unstaged"], pending["untracked"]),
                          ([name], [name], ["src/new.txt"]))
         self.assertTrue(pending["pending_changed"])
+        self.assertTrue(pending["needs_review"])
         new.write_bytes(b"latest\n")
         self.assertEqual(self.query(token=pending["review_token"], expected=3)["reason"], "document_review_changed")
         self.record()
-        self.assertFalse(self.query()["pending_changed"])
+        unchanged = self.query()
+        self.assertFalse(unchanged["pending_changed"])
+        self.assertFalse(unchanged["needs_review"])
         self.assertEqual(self.git("ls-files", "-s", "-z"), index)
         self.assertEqual(self.source.read_bytes(), b"updated\n")
         self.assertEqual(self.query(scope="other")["baseline"], "missing")
+
+    def test_unrelated_commit_reuses_review_without_writing_or_hiding_later_changes(self):
+        first = self.record()
+        before = self.path.read_bytes()
+        (self.root / "other.txt").write_bytes(b"other\n")
+        self.git("add", "other.txt")
+        self.git("commit", "-m", "unrelated")
+        with patch("oneploom.wiki.reviews.transaction", side_effect=AssertionError("unexpected write")):
+            same = self.query()
+            self.assertNotEqual(first["head"], same["head"])
+            self.assertFalse(same["needs_review"])
+            self.assertFalse(self.query(token=same["review_token"])["recorded"])
+        self.assertEqual(self.path.read_bytes(), before)
+        self.source.write_bytes(b"changed\n")
+        self.git("commit", "-am", "related")
+        changed = self.query()
+        self.assertEqual(changed["since"], first["head"])
+        self.assertTrue(changed["needs_review"])
+        self.assertEqual(self.query(token=same["review_token"], expected=3)["reason"], "document_review_changed")
 
     def test_edited_wiki_changed_connection_and_lost_ancestry_are_not_accepted(self):
         self.record()
         previous = self.query()
         self.rule.write_text("사용자 수정\n", encoding="utf8")
         self.assertEqual(self.query(token=previous["review_token"], expected=3)["reason"], "document_review_changed")
-        self.assertTrue(self.query()["documents_changed"])
+        edited = self.query()
+        self.assertTrue(edited["documents_changed"])
+        self.assertTrue(edited["needs_review"])
         self.assertEqual(self.rule.read_text(encoding="utf8"), "사용자 수정\n")
         self.git("switch", "-c", "new-context")
         self.assertEqual(self.query()["baseline"], "invalidated")
@@ -92,6 +119,7 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
         self.git("commit", "--amend", "-m", "rewritten")
         rewritten = self.query()
         self.assertEqual((rewritten["baseline"], rewritten["committed"]), ("invalidated", None))
+        self.assertTrue(rewritten["needs_review"])
         self.record()
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET revision=revision+1")

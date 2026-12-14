@@ -27,7 +27,7 @@ def _changed():
 def _previous(db, selection):
     if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='document_reviews'").fetchone():
         raise Problem("document_review_unavailable", "이 프로젝트 DB에는 문서 검토 기준이 없습니다. "
-                      "기존 자료를 보존하고 --changes와 --record 없이 원문 위치를 조회해 직접 대조하세요.", 3)
+                      "기존 자료를 보존하고 역할과 범위만 지정해 원문 위치를 조회한 뒤 직접 대조하세요.", 3)
     return db.execute("SELECT context_hash, head_oid, pending_hash, documents_hash "
                       "FROM document_reviews WHERE selection=?", (selection,)).fetchone()
 
@@ -69,21 +69,26 @@ def review_documents(root, connection, entries, *, roles, scope, paths, record):
     same_context = previous is not None and previous[0] == context
     committed = changes.committed(previous[1], work.head) if same_context else None
     comparable = committed is not None
+    pending_changed = previous[2] != current[2] if comparable else None
+    documents_changed = previous[3] != current[3] if comparable else None
+    # 다른 경로의 커밋으로 HEAD만 바뀌거나 이미 검토한 편집이 그대로면 재검토하지 않는다.
+    needs_review = not comparable or bool(committed) or pending_changed or documents_changed
     token = _digest(db_id, selection, previous, current, committed)
     if record is not None:
         if token != record:
             raise _changed()
+        if not needs_review:
+            return {"recorded": False, "head": previous[1]}
         with protected_state_exclusion(root), transaction(
                 database, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as db:
             saved = read_settings(db, root=root, project_id=settings.project_id)
             if saved != settings or _previous(db, selection) != previous:
                 raise _changed()
-            if previous != current:
-                db.execute("INSERT INTO document_reviews(selection,context_hash,head_oid,pending_hash,documents_hash) "
-                           "VALUES(?,?,?,?,?) ON CONFLICT(selection) DO UPDATE SET "
-                           "context_hash=excluded.context_hash, head_oid=excluded.head_oid, "
-                           "pending_hash=excluded.pending_hash, documents_hash=excluded.documents_hash",
-                           (selection, *current))
+            db.execute("INSERT INTO document_reviews(selection,context_hash,head_oid,pending_hash,documents_hash) "
+                       "VALUES(?,?,?,?,?) ON CONFLICT(selection) DO UPDATE SET "
+                       "context_hash=excluded.context_hash, head_oid=excluded.head_oid, "
+                       "pending_hash=excluded.pending_hash, documents_hash=excluded.documents_hash",
+                       (selection, *current))
             if _previous(db, selection) != current:
                 raise _changed()
         return {"recorded": True, "head": work.head}
@@ -91,9 +96,9 @@ def review_documents(root, connection, entries, *, roles, scope, paths, record):
     baseline = "comparable" if comparable else "invalidated"
     return {
         "baseline": "missing" if previous is None else baseline,
+        "needs_review": needs_review,
         "since": previous[1] if comparable else None, "head": work.head,
         "committed": committed, "staged": work.staged, "unstaged": work.unstaged, "untracked": work.untracked,
-        "pending_changed": previous[2] != current[2] if comparable else None,
-        "documents_changed": previous[3] != current[3] if comparable else None,
+        "pending_changed": pending_changed, "documents_changed": documents_changed,
         "review_token": token,
     }
