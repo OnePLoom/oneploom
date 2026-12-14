@@ -113,6 +113,14 @@ def parse_args(argv):
     mode.add_argument("--cancel", action="store_true", help="파일 적용 전의 계획을 확인하고 취소")
     initialize.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     initialize.set_defaults(select=False)
+    git = commands.add_parser("git", help="작업 사본의 Git 자동화와 GitHub PR 관리", allow_abbrev=False)
+    git.add_argument("action", choices=("on", "off", "status", "pr"))
+    git.add_argument("--project", action="append", metavar="PATH")
+    git.add_argument("--json", action="store_true")
+    git.add_argument("--input", metavar="FILE", help="PR 요청 JSON 파일 또는 표준 입력(-)")
+    git.add_argument("--apply", metavar="SHA256", help="방금 검토한 계획의 식별값으로 적용")
+    git.add_argument("--check", type=int, metavar="ID", help="저장한 PR 작업의 실제 상태 확인")
+    git.set_defaults(select=False)
     followup = commands.add_parser("followup", help="프로젝트 복구 표시와 Codex 이벤트 처리", allow_abbrev=False)
     followup.add_argument("mode", choices=("status", "mark", "pre-compact", "post-compact", "session-start"))
     followup.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
@@ -134,7 +142,7 @@ def parse_args(argv):
     if args.command == "projects" and args.action is None:
         projects.print_help()
         return None
-    if args.command in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct"):
+    if args.command in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct", "git"):
         if args.project is not None:
             if len(args.project) != 1 or not args.project[0].strip():
                 parser.error("project")
@@ -145,6 +153,15 @@ def parse_args(argv):
             if len(args.codex) != 1 or not args.codex[0].strip():
                 parser.error("codex")
             args.codex = args.codex[0]
+        if args.command == "git":
+            if args.action == "pr":
+                if (args.input is None) == (args.check is None) or (args.check is not None and
+                        (args.apply is not None or not 0 < args.check < 2**63)):
+                    parser.error("PR input or work number")
+            elif args.input is not None or args.check is not None or (args.apply is not None and args.action != "on"):
+                parser.error("git options")
+            if args.apply is not None and not re.fullmatch("[a-f0-9]{64}", args.apply):
+                parser.error("plan hash")
         if args.command == "connect" and args.apply and args.input is None:
             parser.error("apply requires input")
         if args.command == "init" and (args.apply != (args.input is not None)):

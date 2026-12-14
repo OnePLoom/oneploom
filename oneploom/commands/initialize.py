@@ -165,6 +165,15 @@ def run(root, args, stream, output, *, connected=False):
     if scope["request"].get("explainers"):
         message += (" 설명 스킬을 준비했습니다. Codex에서 $oneploom-explain 뒤에 주제와 독자를 알려 주세요. "
                     "WIKI 문서는 요청할 때만 작성합니다.")
+    if not scope["request"].get("extension") and not args.json and not args.apply and stream.isatty():
+        from .git import offer
+        try:
+            selection, _ = offer(root, stream, output)
+            message += " " + selection["message"]
+        except Problem as error:
+            # 선택 기능 하나가 기본 하네스의 적용과 대화 시작을 무효화하지 않는다.
+            result["git"] = {"status": "incomplete", "reason": error.reason}
+            message += f" Git 자동화는 미완료입니다. {error} oneploom git on으로 다시 확인하세요."
     return result | {"status": "ready", "message": message.strip()}, 0
 
 

@@ -53,7 +53,7 @@ def _read(path, *, reference=False):
         raise
 
 
-def inspect_assets(root, *, explainers=False, extension=False):
+def inspect_assets(root, *, explainers=False, extension=False, git=False):
     """신규 배포 자산과 기존 파일을 분리한다. 폴더 이름/본문 일치로 소유를 얻지 않는다."""
     templates = {} if extension else bundle.assets()
     before = {name: _read(root / name) for name in templates}
@@ -76,6 +76,18 @@ def inspect_assets(root, *, explainers=False, extension=False):
         else:
             raise Problem("explainer_conflict", "설명 스킬 경로에 기존 파일이 있습니다. 원본을 보존했습니다. "
                           "기존 스킬을 확인하거나 --explainers 없이 기본 설치를 진행하세요.", 3)
+    if git:
+        name = bundle.PR_SKILL
+        before[name] = _read(root / name)
+        observed, body = before[name]
+        desired = bundle.assets(git=True)[name]
+        if observed is None:
+            candidates[name] = desired
+        elif body.replace(b"\r\n", b"\n") == desired.replace(b"\r\n", b"\n"):
+            preserved[name] = asdict(observed)
+        else:
+            raise Problem("pr_skill_conflict", f"{name}에 기존 스킬이 있습니다. 원본을 보존했습니다. "
+                          "팀의 기존 절차를 사용하거나 스킬 내용을 확인해 주세요.", 3)
     if extension:
         docs = ".agents/skills/oneploom-docs/SKILL.md"
         existing, _ = _read(root / docs)
@@ -98,8 +110,8 @@ def inspect_assets(root, *, explainers=False, extension=False):
     return before, candidates, preserved
 
 
-def read_installation(root, *, explainers=False):
-    """기본 설치와 나중에 추가한 설명 확장 계획을 구별한다."""
+def read_installation(root, *, explainers=False, git=False):
+    """기본 설치와 각 선택 기능의 추가 계획을 구별한다."""
     path = find_state_database(root)
     if path is None:
         raise Problem("connection_setup_required", "먼저 connect로 이 작업 사본의 WIKI 연결을 준비해 주세요.", 3)
@@ -109,13 +121,16 @@ def read_installation(root, *, explainers=False):
                           "FROM harness_installations h JOIN tasks t ON t.id=h.task_id WHERE NOT EXISTS ("
                           "SELECT 1 FROM plan_decisions d WHERE d.plan_id=h.plan_id AND d.decision='cancelled' "
                           "AND NOT EXISTS (SELECT 1 FROM plan_decisions n WHERE n.previous_id=d.id))").fetchall()
-        base = [(task, done) for task, done, name in rows if name is None]
-        extra = [(task, done) for task, done, name in rows if name == "explainers"]
+        plans = {name: (task, done) for task, done, name in rows}
         if not rows:
             return None
-        if len(base) != 1 or len(extra) > 1 or len(base) + len(extra) != len(rows):
+        if None not in plans or len(rows) != len(plans) or set(plans) - {None, "explainers", "git"}:
             raise Problem("harness_plans_ambiguous", "설치 기준이 여러 개입니다. 현재 기록을 확인해 주세요.", 3)
-        task, completed = extra[0] if explainers and extra else base[0]
+        if git and "git" not in plans:
+            if not plans[None][1]:
+                raise Problem("harness_plan_pending", "먼저 oneploom init으로 기본 하네스 준비를 마쳐 주세요.", 3)
+            return None
+        task, completed = plans["git"] if git else plans.get("explainers" if explainers else None, plans[None])
         review = read_review(db, [task], operation="project.install")
         if json.loads(review.scope_json)["plans"][0]["request"].get("component") != "harness":
             raise Problem("harness_plan_mismatch", "기록이 프로젝트 하네스 준비를 가리키지 않습니다.", 3)
@@ -148,19 +163,21 @@ def preview(root, *, explainers=False):
             "message": "최초 통합은 Codex가 기존 규칙을 분석한 뒤 변경 후보를 만듭니다. init으로 분석과 적용 전 검토를 진행해 주세요."}
 
 
-def prepare(root, *, reviewed=None, explainers=False):
+def prepare(root, *, reviewed=None, explainers=False, git=False):
     if find_state_database(root) is None:
         raise Problem("connection_setup_required", "먼저 init을 대화형으로 실행하거나 connect로 WIKI 연결을 준비해 주세요.", 3)
     with directory_ownership(root), protected_state_exclusion(root):
-        existing = read_installation(root, explainers=explainers)
+        existing = read_installation(root, explainers=explainers, git=git)
         if existing:
             return existing
-        extension = explainers and read_installation(root) is not None
+        extension = (git or explainers) and read_installation(root) is not None
+        if git and (not extension or explainers):
+            raise Problem("harness_required", "기본 설치를 마친 뒤 oneploom git on으로 추가해 주세요.", 3)
         if not extension and reviewed is None:
             raise Problem("harness_analysis_required", "최초 통합의 Codex 분석이 필요합니다. init 또는 init --prepare로 후보를 먼저 확인해 주세요.", 3)
         load_connection(root)
         path = find_state_database(root)
-        before, candidates, preserved = inspect_assets(root, explainers=explainers, extension=extension)
+        before, candidates, preserved = inspect_assets(root, explainers=explainers, extension=extension, git=git)
         if extension:
             reviewed = None
         for source, expected in (reviewed.sources.items() if reviewed else ()):
@@ -189,9 +206,10 @@ def prepare(root, *, reviewed=None, explainers=False):
         if explainers:
             request["explainers"] = True
         if extension:
-            request["extension"] = "explainers"
+            request["extension"] = "git" if git else "explainers"
         task = TaskPlan(identifiers[0], identifiers[1], {"project_id": project_id, "project_root": str(root)},
-                        request, "설명 스킬 추가" if extension else "조건부 하네스 자산 준비", context, {})
+                        request, "PR 스킬 추가" if git else "설명 스킬 추가" if extension else "조건부 하네스 자산 준비",
+                        context, {})
         checks = VerificationPlan(identifiers[2], "파일 적용/재읽기. 호스트 신뢰와 AI 사용은 별도 확인", {}, {}, ())
         unit = PlanUnit("harness", "required", "not_required", "not_required",
                         {"scope": "파일 생성/보존/재읽기", "pending": "Codex 프로젝트/훅 신뢰와 실제 사용"}, changes)
@@ -202,34 +220,37 @@ def prepare(root, *, reviewed=None, explainers=False):
         return Installation(path, review, False)
 
 
-def _check_preserved(root, preserved):
+def _check_preserved(root, preserved, *, git=False):
     for name, expected in preserved.items():
         actual, _ = _read(root / name, reference=True)
         if (asdict(actual) if actual else None) != expected:
+            cancel_command = "oneploom git off" if git else "준비할 때와 같은 옵션으로 init --cancel"
             raise Problem("harness_inputs_changed", f"확인 뒤 {name}이 달라졌습니다. 현재 파일을 보존합니다. "
-                          "적용 전이면 준비할 때와 같은 옵션으로 init --cancel 후 새 계획을 확인하세요. "
+                          f"적용 전이면 {cancel_command} 후 새 계획을 확인하세요. "
                           "적용 중이었다면 변경된 파일과 보존 기록을 먼저 대조해 주세요.", 3)
 
 
-def cancel(root, reference, *, evidence, explainers=False):
+def cancel(root, reference, *, evidence, explainers=False, git=False):
     """파일 적용 전의 계획만 취소한다. 원문과 이전 계획/확인 이력은 그대로 둔다."""
     with directory_ownership(root), protected_state_exclusion(root):
-        current = read_installation(root, explainers=explainers)
+        current = read_installation(root, explainers=explainers, git=git)
         if current is None or current.reference() != reference:
-            raise Problem("harness_plan_changed", "현재 미완료 계획이 아닙니다. init --cancel로 상태를 다시 확인해 주세요.", 3)
+            check = "oneploom git status" if git else "init --cancel"
+            raise Problem("harness_plan_changed", f"현재 미완료 계획이 아닙니다. {check}로 상태를 다시 확인해 주세요.", 3)
         with transaction(current.state_path, db_id=current.review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
             ref, = current.review.plans
             if current.completed or db.execute("SELECT 1 FROM attempts WHERE plan_id=? AND kind='apply'",
                                                (ref.plan_id,)).fetchone():
+                command = "oneploom git on" if git else "같은 init"
                 raise Problem("harness_apply_started", "이미 파일 적용을 시작한 계획은 취소로 없애지 않습니다. "
-                              "같은 init으로 남은 적용/복구 상태를 확인해 주세요.", 3)
+                              f"{command}으로 남은 적용/복구 상태를 확인해 주세요.", 3)
             save_review(db, current.review, [DecisionRequest(str(uuid4()), ref.task_id, ref.plan_id, ref.decision_id)],
                         decision=PlanDecision.CANCELLED, evidence=evidence)
 
 
-def recovery_reference(root, *, explainers=False):
+def recovery_reference(root, *, explainers=False, git=False):
     """현재 설치의 미완료 쓰기 하나를 조회한다. 본문을 출력하거나 자동 덮어쓰지 않는다."""
-    current = read_installation(root, explainers=explainers)
+    current = read_installation(root, explainers=explainers, git=git)
     if current is None or current.completed:
         raise Problem("harness_recovery_missing", "복구할 미완료 설치가 없습니다.", 3)
     with inspect_database(current.state_path) as db:
@@ -248,23 +269,23 @@ def recovery_reference(root, *, explainers=False):
     raise Problem("harness_recovery_missing", "확인할 중단 쓰기 기록이 없습니다. 현재 설치 상태를 확인해 주세요.", 3)
 
 
-def apply(root, reference, *, evidence=None, recovery=None, progress=None, explainers=False):
+def apply(root, reference, *, evidence=None, recovery=None, progress=None, explainers=False, git=False):
     """새 선택은 증거를 받아 저장하고, 이미 승인한 같은 범위는 중복 질문 없이 재개한다."""
     with directory_ownership(root), protected_state_exclusion(root):
-        current = read_installation(root, explainers=explainers)
+        current = read_installation(root, explainers=explainers, git=git)
         if current is None or reference != current.reference():
             raise Problem("harness_plan_changed", "현재 하네스 준비의 plan_ref가 아닙니다. init --preview로 다시 확인해 주세요.", 3)
         scope = current.scope()
         if current.completed:
             return {"status": "ready", "reused": True}
-        if recovery is not None and (evidence is None or recovery != recovery_reference(root, explainers=explainers)):
+        if recovery is not None and (evidence is None or recovery != recovery_reference(root, explainers=explainers, git=git)):
             raise Problem("edit_recovery_changed", "복구 확인의 파일 관측과 현재 상태가 다릅니다. 현재 내용을 다시 확인해 주세요.", 3)
-        _check_preserved(root, scope["change"]["context"]["preserved"])
+        _check_preserved(root, scope["change"]["context"]["preserved"], git=git)
         with transaction(current.state_path, db_id=current.review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
             ref, = current.review.plans
             if not db.execute("SELECT 1 FROM attempts WHERE plan_id=? AND kind='apply'", (ref.plan_id,)).fetchone():
                 # 첫 쓰기 전에 전체 원문을 확인한다. 뒤쪽 파일의 변경을 앞쪽 파일 저장 후 발견하지 않는다.
-                _check_preserved(root, {c["details"]["path"]: c["details"]["before"] for c in scope["changes"]})
+                _check_preserved(root, {c["details"]["path"]: c["details"]["before"] for c in scope["changes"]}, git=git)
             decision = read_current_decision(db, ref.plan_id)
             approved = decision and decision[3] == PlanDecision.APPROVED and decision[4] == current.review.sha256
             if evidence is not None:
@@ -295,7 +316,7 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None, expla
         if progress is not None:
             progress("하네스 파일 준비", len(scope["changes"]), len(scope["changes"]), finished=True)
             progress("하네스 적용 확인")
-        _check_preserved(root, scope["change"]["context"]["preserved"])
+        _check_preserved(root, scope["change"]["context"]["preserved"], git=git)
         # 본문은 AI가 필요할 때 작성한다. 설치는 Git 제외된 복구 폴더만 준비한다.
         if not scope["request"].get("extension"):
             folder = root / ".oneploom/followup"
@@ -314,3 +335,19 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None, expla
         if progress is not None:
             progress("하네스 적용 확인", finished=True)
         return {"status": "ready", "reused": False}
+
+
+def check_pr_skill(root):
+    """공유 파일이 바뀌어도 자동 복원하거나 우리 절차와 함께 실행하지 않는다."""
+    current = read_installation(root, git=True)
+    actual, _ = _read(root / bundle.PR_SKILL, reference=True)
+    if current and current.completed and actual:
+        scope = current.scope()
+        saved = scope["change"]["context"]["preserved"].get(bundle.PR_SKILL)
+        expected = saved["sha256"] if saved else next(
+            item["details"]["after_sha256"] for item in scope["changes"]
+            if item["details"]["path"] == bundle.PR_SKILL)
+        if actual.sha256 == expected:
+            return
+    raise Problem("pr_skill_changed", "PR 스킬이 없거나 팀에서 변경했습니다. 기존 파일과 팀 절차를 확인하세요. "
+                  "선택을 해제하려면 oneploom git off를 사용하세요.", 3)

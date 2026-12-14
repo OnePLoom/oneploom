@@ -1,0 +1,75 @@
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from oneploom.cli import main
+from oneploom.errors import Problem
+from oneploom.harness import bundle, installation
+from tests.harness.fixtures import prepare, reviewed
+from tests.harness.test_commands import Terminal
+from tests.projects.fixtures import ConnectRequestFixture
+
+
+class GitArgumentsTests(unittest.TestCase):
+    def test_cli_separates_lookup_from_mutation(self):
+        from oneploom.commands.arguments import parse_args
+        for args in (["pr"], ["off", "--apply", "a" * 64], ["pr", "--check", "1", "--input", "-"],
+                     ["pr", "--check", "1", "--apply", "a" * 64], ["status", "--input", "-"]):
+            with self.subTest(args=args), self.assertRaises(Problem):
+                parse_args(["git", *args])
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 작업 사본의 Git 선택")
+class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
+    def invoke(self, *options, code=0, terminal=None):
+        output = StringIO()
+        stream = StringIO() if terminal is None else Terminal(terminal)
+        with patch("sys.stdin", stream), redirect_stdout(output), patch.object(Path, "cwd", return_value=self.root):
+            result = main([*options, *(["--json"] if terminal is None else [])])
+        self.assertEqual(result, code, output.getvalue())
+        return json.loads(output.getvalue()) if terminal is None else output.getvalue()
+
+    def test_first_install_then_disable_keeps_shared_file(self):
+        with patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed):
+            self.invoke("init", terminal="y\nY\n")
+        self.assertTrue(self.invoke("git", "status")["enabled"])
+        path = self.root / bundle.PR_SKILL
+        content = path.read_bytes()
+        self.invoke("git", "off")
+        self.assertEqual(self.invoke("git", "pr", "--input", "-", code=3)["reason"], "git_disabled")
+        self.assertNotIn("[y/n", self.invoke("init", terminal=""))
+        self.assertEqual(path.read_bytes(), content)
+        self.invoke("git", "on", terminal="y\n")
+        self.assertTrue(self.invoke("git", "status")["enabled"])
+
+    def test_existing_team_file_does_not_grant_consent_and_reuses_without_analysis(self):
+        path = self.root / bundle.PR_SKILL
+        path.parent.mkdir(parents=True)
+        path.write_bytes(bundle.assets(git=True)[bundle.PR_SKILL].replace(b"\n", b"\r\n"))
+        with patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed):
+            self.invoke("init", terminal="yes\n\n")
+        self.assertFalse(self.invoke("git", "status")["enabled"])
+        before = (self.root / "AGENTS.md").read_bytes(), path.read_bytes()
+        plan = self.invoke("git", "on", code=3)
+        self.assertEqual(plan["changes"], [])
+        self.invoke("git", "on", "--apply", plan["plan"])
+        self.assertEqual(before, ((self.root / "AGENTS.md").read_bytes(), path.read_bytes()))
+        self.assertTrue(self.invoke("git", "status")["enabled"])
+
+    def test_user_edit_between_plan_and_apply_is_preserved(self):
+        base = prepare(self.root)
+        installation.apply(self.root, base.reference(), evidence={"channel": "terminal", "response": "y"})
+        plan = self.invoke("git", "on", code=3)
+        self.assertEqual(plan["changes"], [bundle.PR_SKILL])
+        path = self.root / bundle.PR_SKILL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"existing")
+        self.assertEqual(self.invoke("git", "on", "--apply", plan["plan"], code=3)["reason"], "harness_inputs_changed")
+        self.assertFalse(self.invoke("git", "status")["enabled"])
+        self.invoke("git", "off")
+        self.assertEqual(self.invoke("git", "on", code=3)["reason"], "pr_skill_conflict")
+        self.assertEqual(path.read_bytes(), b"existing")
