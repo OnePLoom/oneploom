@@ -1,5 +1,6 @@
 """고정 분석 응답과 실제 Windows 명령, 작업 사본, 승인 기록을 함께 검사한다."""
 
+from functools import cache
 import contextlib
 import io
 import json
@@ -7,14 +8,22 @@ from unittest.mock import patch
 
 from oneploom.cli import main
 from oneploom.codex.analysis import Policy
+from oneploom.projects import git
 from tests.commands.test_reconstruction_plan import CATALOG
 from tests.projects.fixtures import ConnectionFixture
 from tests.test_cli import Terminal
 
 
 class RequirementsFixture(ConnectionFixture):
+    estimated_test_ms = 8_000
+
     def setUp(self):
         super().setUp()
+        # 한 사례 안에서만 폴더별 Git 실행 환경을 재사용한다. 파일과 제외 규칙은 매번 조회한다.
+        environment = cache(git._git_environment)
+        for module in ("git", "discovery", "exclusion"):
+            self.enterContext(patch(f"oneploom.projects.{module}._git_environment", environment))
+
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
         (self.root / ".gitignore").write_text("/.oneploom/\n")

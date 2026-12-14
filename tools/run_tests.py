@@ -1,13 +1,17 @@
 """로컬과 CI에서 같은 Windows 전체 검사와 성공 기준을 사용한다."""
 
+from collections import Counter
 from pathlib import Path
 import argparse
-import hashlib
 import json
 import platform
 import subprocess
 import sys
 import unittest
+
+
+# Windows 실행 기록에서 추정한 일반 검사 한 건의 비용이다. 시간 제한에는 쓰지 않는다.
+DEFAULT_TEST_MS = 300
 
 
 def _test_cases(suite):
@@ -29,6 +33,23 @@ def _parse_shard(value: str) -> tuple[int, int]:
     raise argparse.ArgumentTypeError("Use --shard INDEX/COUNT, with 1 <= INDEX <= COUNT.")
 
 
+def _module_shards(tests, count: int) -> dict[str, int]:
+    """모든 실행기에서 같은 모듈을 같은 분할에 배정한다. 번호는 1부터 시작한다."""
+    costs = Counter()
+    for test in tests:
+        case = type(test)
+        costs[case.__module__] += getattr(case, "estimated_test_ms", DEFAULT_TEST_MS)
+
+    # 무거운 모듈부터 현재 총비용이 가장 낮은 곳에 놓는다. 동점은 이름과 번호로 푼다.
+    loads = [0] * min(count, len(costs))
+    assignments = {}
+    for module in sorted(costs, key=lambda name: (-costs[name], name)):
+        target = min(range(len(loads)), key=loads.__getitem__)
+        assignments[module] = target + 1
+        loads[target] += costs[module]
+    return assignments
+
+
 def run_tests(root: Path, shard: tuple[int, int] = (1, 1), *, list_only=False) -> int:
     """전체 발견 후 모듈별로 분할한다. 발견 오류와 건너뜀도 실패다."""
     index, count = shard
@@ -43,9 +64,8 @@ def run_tests(root: Path, shard: tuple[int, int] = (1, 1), *, list_only=False) -
     if len(ids) != len(set(ids)):
         print("Duplicate test identifiers were discovered.", file=sys.stderr)
         return 1
-    selected = [test for test in tests if
-                int.from_bytes(hashlib.sha256(type(test).__module__.encode()).digest(), "big")
-                % count == index - 1]
+    assignments = _module_shards(tests, count)
+    selected = [test for test in tests if assignments[type(test).__module__] == index]
     if not selected:
         print("No tests were discovered.", file=sys.stderr)
         return 1

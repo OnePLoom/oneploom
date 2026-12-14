@@ -139,6 +139,29 @@ class RunnerTests(unittest.TestCase):
                              ["module start", "class start", "class end", "module end"])
         self.assertEqual(len(list((self.root / "tests").glob("*.events"))), 17)
 
+    def test_largest_estimated_module_runs_apart_from_smaller_modules(self):
+        # 느린 준비를 상속한 1건이 기본 비용의 6건보다 무겁다.
+        body = (
+            "import unittest\n"
+            "class Example(unittest.TestCase):\n"
+            "    def test_first(self): pass\n"
+            "    def test_second(self): pass\n"
+        )
+        directory = self.root / "tests"
+        for name in ("a", "b", "c"):
+            (directory / f"test_{name}.py").write_text(body, encoding="utf-8")
+        expensive = (
+            "import unittest\n"
+            "class Slow:\n    estimated_test_ms = 10000\n"
+            "class Example(Slow, unittest.TestCase):\n"
+            "    def test_slow(self): pass\n"
+        )
+        result = self.run_suite(expensive, shard=(1, 2), list_only=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        listing = json.loads(result.stdout)
+        self.assertEqual(listing["discovered"], 7)
+        self.assertEqual(listing["tests"], ["tests.test_example.Example.test_slow"])
+
     def test_discovery_error_fails_every_partition(self):
         for index in range(1, 5):
             result = self.run_suite("raise ImportError('broken discovery')\n", shard=(index, 4))
