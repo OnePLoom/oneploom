@@ -77,9 +77,13 @@ def _write(git, scratch, data, selected):
     if _selection(git, data) != selected:
         raise Problem("commit_changed", "준비 중 선택한 내용이 달라졌습니다. 변경을 다시 확인하세요.", 3)
     execute("commit", "-F", "-", content=data["message"].encode())
-    sha, parent, tree = execute("log", "-1", "--format=%H %P %T").split()
+    header, _, message = execute("log", "-1", "--encoding=UTF-8", "--format=%H %P %T%x00%B").partition(b"\0")
+    sha, parent, tree = header.split()
     if parent.decode() != data["head"] or tree != expected or execute("branch", "--show-current").decode() != data["branch"]:
         raise Problem("commit_result", "저장 결과가 계획과 다릅니다. 다시 커밋하거나 push하지 말고 HEAD와 훅을 확인하세요.", 3)
+    if message.replace(b"\r\n", b"\n") != data["message"].encode().replace(b"\r\n", b"\n").rstrip():
+        raise Problem("commit_message_changed", f"로컬 커밋 {sha.decode()}을 저장했지만 검토한 메시지와 다릅니다. "
+                      "다시 커밋하거나 push하지 말고 git log -1로 실제 메시지와 팀 훅을 확인하세요.", 3)
     return sha.decode()
 
 
