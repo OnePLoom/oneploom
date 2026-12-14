@@ -26,6 +26,8 @@ description: 관련 WIKI 원문을 찾고 확정된 차이를 반영한다. 재�
 
 다음 관련 작업에서 이전 검토 이후의 변경을 확신할 수 없거나 검토를 마친 범위의 기준을 남길 때만 사용한다. 같은 기능에는 같은 역할 묶음과 코드 경로를 쓴다. 실제 이름과 경로로 바꾸고, 공통만 필요하면 `--scope`를 생략한다. 역할과 경로는 반복할 수 있다. 이 조회로 위의 위치 조회도 겸한다.
 
+Git 이력과 작업 트리는 `roots.code`에서만 확인한다. 외부 WIKI의 Git 상태를 따로 조회하지 않는다. `roots.wiki`는 Git 없이도 쓸 수 있다. 반환된 경로에서 해당 원문과 연결을 직접 대조하고, 같은 결과를 얻기 위해 이미 성공한 명령을 반복하지 않는다.
+
 ```text
 oneploom docs --role requirements --scope NAME --code-path PATH --changes --json
 oneploom docs --role requirements --scope NAME --code-path PATH --record TOKEN --json
