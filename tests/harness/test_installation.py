@@ -13,7 +13,7 @@ from oneploom.cli import main
 from oneploom.errors import Problem
 from tests.harness.fixtures import prepare, reviewed
 
-from oneploom.harness import bundle, installation
+from oneploom.harness import bundle, installation, integration
 from oneploom.installation import editing
 from tests.projects.fixtures import ConnectionFixture
 
@@ -30,6 +30,27 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
         plan = prepare(self.root)
         installation.apply(self.root, plan.reference(), evidence=self.evidence)
         return plan
+
+    def test_review_can_reference_the_exclusion_rule_already_protected_by_installation(self):
+        rule = self.root / ".gitignore"
+        candidate = reviewed(self.root)
+        candidate.sources[rule.name] = integration.read_source(self.root, rule.name)[0]
+        plan = installation.prepare(self.root, reviewed=candidate)
+        installation.apply(self.root, plan.reference(), evidence=self.evidence)
+        self.assertEqual(rule.read_text(encoding="utf8"), "/.oneploom/\n")
+        self.assertTrue((self.root / ".agents/skills/oneploom-docs/SKILL.md").is_file())
+
+    def test_changed_exclusion_evidence_still_prevents_applying_the_review(self):
+        rule = self.root / ".gitignore"
+        candidate = reviewed(self.root)
+        candidate.sources[rule.name] = integration.read_source(self.root, rule.name)[0]
+        plan = installation.prepare(self.root, reviewed=candidate)
+        rule.write_text("/.oneploom/\n/other/\n", encoding="utf8")
+        with self.assertRaises(Problem) as caught:
+            installation.apply(self.root, plan.reference(), evidence=self.evidence)
+        self.assertEqual(caught.exception.reason, "harness_inputs_changed")
+        self.assertFalse((self.root / "AGENTS.md").exists())
+        self.assertEqual(rule.read_text(encoding="utf8"), "/.oneploom/\n/other/\n")
 
     def test_preview_is_read_only_and_unapproved_plan_does_not_create_assets(self):
         before = self.files()
