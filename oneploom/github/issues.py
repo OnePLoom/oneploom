@@ -144,7 +144,7 @@ def _result(issue, *, status="existing"):
             "url": issue["url"], "message": "확인한 이슈  " + issue["url"]}, 0
 
 
-def _create(base, name, data, approval):
+def _create(root, base, name, data, approval):
     owner, repo_name = name.split("/")
     info = client.graphql(PREPARE, {"owner": owner, "name": repo_name})
     repo = info["repository"]
@@ -162,6 +162,7 @@ def _create(base, name, data, approval):
         return _result(issue)
     if not repo["viewerCanCreateIssues"]:
         raise Problem("issue_forbidden", "현재 계정의 이슈 등록 권한을 확인하세요.", 3)
+    drafts.check_companion(root, data["role"], name, draft)
     snapshot = [info["viewer"], name, repo["visibility"], draft, template, data["role"]]
     plan = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
     if approval is None:
@@ -196,6 +197,6 @@ def run(root, base, args, stream):
             raise Problem("issue_read_only", "이슈 번호 조회에는 적용 옵션을 사용하지 않습니다.", 2)
         return _result(current["issue"])
     if args.apply is None:
-        return _create(base, name, data, None)
+        return _create(root, base, name, data, None)
     with directory_ownership(root), protected_state_exclusion(root):
-        return _create(base, name, data, args.apply)
+        return _create(root, base, name, data, args.apply)

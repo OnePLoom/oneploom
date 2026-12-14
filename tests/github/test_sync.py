@@ -79,6 +79,20 @@ class GitHubTests(unittest.TestCase):
         with self.assertRaises(Problem):
             branches.find_pull(repo, side)
 
+    def test_single_wiki_submission_only_checks_matching_code_references(self):
+        git = unittest.mock.Mock()
+        git.run.return_value.stdout = b"abcd1234\n"
+        draft = {"title": "근거", "body": "https://github.com/team/other/pull/1"}
+        with patch.object(branches, "checkout", return_value=(git, "team/source")), \
+                patch.object(client, "graphql", return_value={"repository": None}) as query:
+            drafts.check_companion(None, "wiki", "team/notes", draft)
+            query.assert_not_called()
+            for ref in ("team/source#1", "https://github.com/team/%73ource", "ABCD123"):
+                with self.subTest(ref=ref), self.assertRaises(Problem) as error:
+                    drafts.check_companion(None, "wiki", "team/notes", dict(draft, title=ref))
+                self.assertEqual(error.exception.reason, "pr_private")
+                self.assertEqual(query.call_args.args[1], {"owner": "team", "name": "source"})
+
     def test_checks_review_merge_and_commit_drift_are_independent(self):
         side = target("code")
         merged = pull(side, "MERGED")
@@ -181,6 +195,18 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
             self.run_request()
         with patch.object(sync, "load_connection", return_value=SimpleNamespace(wiki_root=self.root/"docs")):
             self.assertEqual(list(self.run_request()[0]["create"]), ["code"])
+        self.assertFalse(self.created)
+
+    def test_only_code_is_published_but_linked_wiki_becomes_private(self):
+        self.request["wiki"] = "unchanged"
+        self.request["code"]["body"] = "https://github.com/team/wiki/pull/3"
+        peer = {"nameWithOwner": "team/wiki", "visibility": "PUBLIC"}
+        with patch.object(client, "graphql", return_value={"repository": peer}):
+            preview, _ = self.run_request()
+            peer["visibility"] = "PRIVATE"
+            with self.assertRaises(Problem) as error:
+                self.run_request(apply=preview["plan"])
+            self.assertEqual(error.exception.reason, "pr_private")
         self.assertFalse(self.created)
 
     def test_merge_during_creation_does_not_complete_unpublished_pair(self):
