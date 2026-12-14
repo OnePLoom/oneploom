@@ -9,6 +9,7 @@ from unittest.mock import patch
 from oneploom.cli import main
 from oneploom.errors import Problem
 from oneploom.harness import bundle, installation
+from oneploom.platforms.windows import files
 from tests.harness.fixtures import prepare, reviewed
 from tests.harness.test_commands import Terminal
 from tests.projects.fixtures import ConnectRequestFixture
@@ -36,12 +37,22 @@ class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
     def test_first_install_then_disable_keeps_shared_file(self):
         with patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed):
             self.invoke("init", terminal="y\nY\n")
-        self.assertTrue(self.invoke("git", "status")["enabled"])
+        original = files.open_existing
+
+        def bounded(api, path, **options):
+            if not path.is_relative_to(self.root):
+                raise Problem("file_access_denied", "작업 사본 밖 접근 거절")
+            return original(api, path, **options)
+
         path = self.root / bundle.GIT_SKILLS["pr"]
         content = path.read_bytes()
-        self.invoke("git", "off")
-        for role in bundle.GIT_SKILLS:
-            self.assertEqual(self.invoke("git", role, "--input", "-", code=3)["reason"], "git_disabled")
+        with patch.object(files, "open_existing", side_effect=bounded):
+            status = self.invoke("git", "status")
+            self.assertTrue(status["enabled"])
+            self.assertCountEqual(status["available"], bundle.GIT_SKILLS)
+            self.invoke("git", "off")
+            for role in bundle.GIT_SKILLS:
+                self.assertEqual(self.invoke("git", role, "--input", "-", code=3)["reason"], "git_disabled")
         self.assertNotIn("[y/n", self.invoke("init", terminal=""))
         self.assertEqual(path.read_bytes(), content)
         self.invoke("git", "on", terminal="y\n")
