@@ -27,7 +27,23 @@ py -3 -B -m oneploom.cli --help
 py -3 -B -m oneploom.cli projects list --json
 ```
 
-`projects list`는 등록된 경로만 읽으며 목록 파일이 없으면 빈 목록을 반환한다. 프로젝트나 WIKI를 만들지 않는다. 현재 조회 코드는 Windows 11, Python 3.13.9와 Git 2.52.0.windows.1에서 검증했으며, 다른 버전의 지원 범위는 배포 검증에서 정한다.
+### 여러 프로젝트에서 시작하기
+
+프로젝트 폴더에서 `oneploom`을 실행하면 그곳에서 시작한다. 밖에서 실행하면 현재 Windows 계정에 등록된 폴더 중 하나를 고른다. 이름이 같아도 전체 경로로 구별할 수 있다. 다른 창에서 작업 중인 프로젝트와 Codex 설정은 바뀌지 않는다.
+
+첫 하네스 준비를 확인하면 작업 사본의 루트 경로만 개인 목록에 자동 등록한다. WIKI 위치나 대화 정보는 넣지 않는다. 설치된 명령에서 다음과 같이 사용할 수 있다.
+
+```powershell
+oneploom start --select
+oneploom resume --select
+oneploom projects list
+oneploom projects remove --project "D:\work\sample"
+oneploom projects add --project "D:\work\sample"
+```
+
+- `--select`는 이번 창에서 열 프로젝트를 고른다. 기존 대화를 고르는 단계는 프로젝트를 정한 뒤에 이어진다.
+- `list`는 경로만 보여 준다. `remove`는 목록에서만 뺀다. 사라진 폴더도 목록에 표시된 전체 경로로 뺄 수 있다. 다시 시작해도 자동으로 돌아오지 않는다.
+- 목록만 저장하지 못했다면 설치를 반복할 필요가 없다. 해당 폴더에서 바로 시작하거나 `oneploom start --project PATH`로 지정한다. 안내된 원인을 해결한 뒤 준비된 폴더에서 `oneploom projects add --project .`으로 다시 등록한다.
 
 Git 작업 사본에서 내부·외부 WIKI를 연결하려면 다음 명령을 사용한다. 프로젝트 폴더를 만드는 명령이나 공식 설치기의 대체 방법은 아니다.
 

@@ -12,6 +12,10 @@ from .inputs import read_json
 from .progress import Progress
 
 
+CATALOG_NOTICE = ("프로젝트 밖에서도 선택할 수 있도록 이 폴더의 경로만 현재 Windows 계정의 목록에 등록합니다. "
+                  "WIKI 위치와 Codex 설정은 목록에 저장하지 않습니다.")
+
+
 def read_request(args, stream):
     if args.input is None:
         return {}
@@ -50,8 +54,10 @@ def run(root, args, stream, output, *, connected=False):
     explainers = getattr(args, "explainers", False)
     if args.preview:
         result = installation.preview(root, explainers=explainers)
-        return {"operation": "init", "stage": "plan",
-                "message": "하네스 자산의 준비 범위를 조회했습니다. 파일과 설정은 수정하지 않았습니다.", **result}, 0
+        message = result.get("message", "하네스 자산의 준비 범위를 조회했습니다. 파일과 설정은 수정하지 않았습니다.")
+        if result.get("register_project"):
+            message += " 적용 시 " + CATALOG_NOTICE
+        return {"operation": "init", "stage": "plan", **result, "message": message}, 0
     data = read_request(args, stream)
     if getattr(args, "cancel", False) or data.get("decision") == "cancelled":
         current = installation.read_installation(root, explainers=explainers)
@@ -92,7 +98,7 @@ def run(root, args, stream, output, *, connected=False):
             print("\n기존 규칙 분석\n\n현재 Codex의 모델/프로필로 기존 규칙을 분석합니다. AI 사용량이 발생하며, 이번 분석의 셸은 읽기 전용입니다. "
                   "분석 뒤 변경 전후를 확인받고 적용합니다. 이후 일반 시작에서는 이 분석을 반복하지 않습니다.", file=output, flush=True)
         reviewed = analysis.analyze(root, codex_path=getattr(args, "codex", None), arguments=getattr(args, "forwarded", ()))
-        plan = installation.prepare(root, reviewed=reviewed, explainers=explainers)
+        plan = installation.prepare(root, reviewed=reviewed, explainers=explainers, register_project=True)
     scope = plan.scope()
     expected_settings = scope["change"]["context"].get("analysis_settings_key")
     if not plan.completed and expected_settings is not None and expected_settings != analysis.settings_key(getattr(args, "forwarded", ())):
@@ -106,8 +112,12 @@ def run(root, args, stream, output, *, connected=False):
         raise Problem("harness_plan_changed", "현재 프로젝트의 준비한 plan_ref와 입력이 다릅니다. init --preview로 확인해 주세요.", 3)
     if plan.completed:
         return result | {"status": "ready", "message": "기존 하네스 적용본을 재사용합니다. 사용자 편집을 갱신하지 않았습니다."}, 0
+    if scope["request"].get("register_project"):
+        result["register_project"] = True
     if args.prepare:
         result["message"] = "하네스 준비 범위를 저장했습니다. 사용자 확인 전에는 프로젝트 자산을 쓰지 않습니다."
+        if result.get("register_project"):
+            result["message"] += " 적용 시 " + CATALOG_NOTICE
         if not args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2), file=output)
         return result, 0
@@ -117,8 +127,8 @@ def run(root, args, stream, output, *, connected=False):
     while True:
         try:
             with Progress(output, enabled=not args.json) as progress:
-                installation.apply(root, plan.reference(), evidence=evidence, recovery=recovery, explainers=explainers,
-                                   progress=None if args.json else progress.update)
+                applied = installation.apply(root, plan.reference(), evidence=evidence, recovery=recovery, explainers=explainers,
+                                             progress=None if args.json else progress.update)
             break
         except Problem as error:
             if error.reason == "file_edit_restored":
@@ -134,6 +144,8 @@ def run(root, args, stream, output, *, connected=False):
                                  "message": "init으로 현재 범위를 확인해 주세요. 자동화에서는 plan_ref와 실제 확인 evidence, "
                                             "중단 파일이 있으면 recovery_ref도 init --apply --input으로 전달합니다."}, 3
             print(f"\n{'중단 작업 확인' if needs_recovery else '설치 내용 확인'}\n\n프로젝트: {root}", file=output)
+            if result.get("register_project"):
+                print(CATALOG_NOTICE, file=output)
             if needs_recovery:
                 print(f"중단된 파일: {recovery['path']}", file=output)
                 print("부분 저장과 이후 사용자 편집은 자동으로 구분할 수 없습니다. 현재 파일을 먼저 확인해 주세요. "
@@ -165,6 +177,10 @@ def run(root, args, stream, output, *, connected=False):
     if scope["request"].get("explainers"):
         message += (" 설명 스킬을 준비했습니다. Codex에서 $oneploom-explain 뒤에 주제와 독자를 알려 주세요. "
                     "WIKI 문서는 요청할 때만 작성합니다.")
+    if "catalog" in applied:
+        result["catalog"] = applied["catalog"]
+        if applied["catalog"]["status"] == "ready":
+            message += " 사용자 프로젝트 목록에 등록했습니다."
     if not scope["request"].get("extension") and not args.json and not args.apply and stream.isatty():
         from .git import offer
         try:
@@ -174,6 +190,12 @@ def run(root, args, stream, output, *, connected=False):
             # 선택 기능 하나가 기본 하네스의 적용과 대화 시작을 무효화하지 않는다.
             result["git"] = {"status": "incomplete", "reason": error.reason}
             message += f" Git 자동화는 미완료입니다. {error} oneploom git on으로 다시 확인하세요."
+    if result.get("catalog", {}).get("status") == "incomplete":
+        message += (" 목록 등록은 확인하지 못했습니다. " + result["catalog"]["message"] +
+                    " 프로젝트 폴더에서 oneploom projects add --project . 으로 다시 등록하세요. "
+                    "목록 없이도 이 폴더에서 oneploom으로 시작할 수 있습니다.")
+        return result | {"status": "error", "stage": "catalog", "reason": result["catalog"]["reason"],
+                         "message": message.strip()}, 1
     return result | {"status": "ready", "message": message.strip()}, 0
 
 
@@ -181,4 +203,4 @@ def ensure_harness(root, stream, output, *, codex_path=None, arguments=()):
     options = Namespace(input=None, json=False, preview=False, prepare=False, apply=False, codex=codex_path, forwarded=arguments)
     result, code = run(root, options, stream, output, connected=True)
     print(result["message"], file=output)
-    return code
+    return 0 if result.get("stage") == "catalog" else code

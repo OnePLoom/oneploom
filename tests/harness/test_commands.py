@@ -26,6 +26,10 @@ class Terminal(io.StringIO):
 class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        self.catalog = self.local_data / "OnepLoom/projects.json"
+        user = patch("oneploom.platforms.windows.paths.local_app_data", return_value=self.local_data)
+        user.start()
+        self.addCleanup(user.stop)
         analysis = patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed)
         analysis.start()
         self.addCleanup(analysis.stop)
@@ -42,16 +46,25 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(code, 0, out)
         value = json.loads(out)
         self.assertEqual(value["status"], "prepared")
+        self.assertTrue(value["register_project"])
+        self.assertIn("계정의 목록", value["message"])
+        self.assertFalse(self.catalog.exists())
         self.assertFalse((self.root / "AGENTS.md").exists())
         data = {"plan_ref": value["plan_ref"], "evidence": {"channel": "terminal", "response": "y"}}
         code, out = self.invoke(["init", "--apply", "--input", "-", "--json"], json.dumps(data))
         self.assertEqual(code, 0, out)
         self.assertEqual(json.loads(out)["status"], "ready")
+        self.assertEqual(json.loads(out)["catalog"]["status"], "ready")
+        self.assertEqual(json.loads(self.catalog.read_bytes()), [self.root.as_posix()])
+        with self.tx() as db:
+            self.assertEqual(db.execute("SELECT catalog_registered FROM harness_installations").fetchone()[0], 1)
 
     def test_empty_answer_cancels_and_mixed_case_yes_applies(self):
         code, out = self.invoke(["init"], "\n", terminal=True)
         self.assertEqual(code, 4, out)
         self.assertIn("Enter=취소", out)
+        self.assertIn("계정의 목록", out)
+        self.assertFalse(self.catalog.exists())
         self.assertFalse((self.root / "AGENTS.md").exists())
         code, out = self.invoke(["init"], "YeS\n", terminal=True)
         self.assertEqual(code, 0, out)
@@ -72,14 +85,42 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
             code, out = self.invoke(["start"], "n\n", terminal=True)
             self.assertEqual(code, 4, out)
             run.assert_not_called()
+            self.catalog.parent.mkdir(exist_ok=True)
+            self.catalog.write_bytes(b"invalid")
             code, out = self.invoke(["start"], "y\n", terminal=True)
             self.assertEqual(code, 0, out)
+            self.assertIn("projects add --project", out)
+            self.assertEqual(self.catalog.read_bytes(), b"invalid")
             run.assert_called_once_with(launch)
             before = self.files()
             code, out = self.invoke(["start"], "", terminal=True)
             self.assertEqual(code, 0, out)
             self.assertEqual(self.files(), before)
             self.assertEqual(run.call_count, 2)
+
+    def test_catalog_failure_only_requires_registration_not_another_installation(self):
+        self.catalog.parent.mkdir(exist_ok=True)
+        self.catalog.write_bytes(b"invalid")
+        code, out = self.invoke(["init", "--prepare", "--json"])
+        self.assertEqual(code, 0, out)
+        plan = json.loads(out)
+        data = json.dumps({"plan_ref": plan["plan_ref"], "evidence": self.evidence})
+        code, out = self.invoke(["init", "--apply", "--input", "-", "--json"], data)
+        self.assertEqual(code, 1, out)
+        result = json.loads(out)
+        self.assertEqual((result["stage"], result["reason"]), ("catalog", "invalid_project_catalog"))
+        self.assertEqual(result["catalog"]["status"], "incomplete")
+        self.assertIn("projects add --project", result["message"])
+        self.assertTrue(installation.read_installation(self.root).completed)
+        with self.tx() as db:
+            self.assertEqual(db.execute("SELECT catalog_registered FROM harness_installations").fetchone()[0], 0)
+        self.assertEqual(self.catalog.read_bytes(), b"invalid")
+        self.catalog.write_bytes(b"[]")
+        with patch("oneploom.commands.initialize.analysis.analyze", side_effect=AssertionError):
+            code, out = self.invoke(["projects", "add", "--project", ".", "--json"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(self.catalog.read_bytes()), [self.root.as_posix()])
+        self.assertEqual(installation.read_installation(self.root).reference(), plan["plan_ref"])
 
     def test_hook_error_uses_native_shape_and_does_not_expose_exception_details(self):
         code, out = self.invoke(["followup", "session-start"])
