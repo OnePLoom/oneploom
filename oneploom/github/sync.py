@@ -110,6 +110,23 @@ def _prepare(root, base, request):
     return targets, contents, existing, issue, digest
 
 
+def _ci_guidance(checks):
+    """GitHub가 PR의 제출 커밋에 대해 반환한 StatusCheckRollup을 설명한다."""
+    match checks:
+        case "FAILURE":
+            return "CI 실패. PR의 Checks에서 실패한 검사와 로그를 확인하세요."
+        case "ERROR":
+            return "CI 오류. PR의 Checks에서 오류 원인과 실행 상태를 확인하세요."
+        case "EXPECTED":
+            return "CI 대기. 예정된 검사가 시작되는지 확인하세요."
+        case "PENDING":
+            return "CI 진행 중. 검사가 끝나면 결과를 다시 확인하세요."
+        case "SUCCESS":
+            return "CI 집계 성공. 팀의 필수 검사와 검토 조건도 확인하세요."
+        case _:
+            return "CI 미확인. 해당 PR에 필요한 검사가 있는지와 실행 결과를 확인하세요."
+
+
 def _report(work, results, issue, *, interrupted=None):
     states = {item["state"] for item in results.values()}
     next_step = f"oneploom git pr --check {work} --json"
@@ -118,20 +135,21 @@ def _report(work, results, issue, *, interrupted=None):
         message = "미확인 또는 변경된 PR이 있습니다. 실제 변경과 접근 권한을 확인하고 필요한 범위만 다시 준비하세요."
     elif states == {"merged"}:
         status = "merged"
-        message = "필요한 PR의 실제 병합 커밋을 확인했습니다. 검증 결과는 별도로 확인하세요."
+        message = "필요한 PR의 병합을 확인했습니다. 마감 전 기준 브랜치의 반영 결과와 필수 검사를 확인하세요."
     elif "merged" in states:
         status = "partial"
         message = "일부 PR만 병합됐습니다. 남은 PR을 직접 확인하세요."
     else:
         status = "review"
-        message = "PR을 연결했습니다. 각 PR의 변경과 필수 검사를 확인하고 직접 병합하세요."
+        message = "열린 PR을 확인했습니다. 변경 내용과 검사 결과를 검토하세요."
     lines = [message]
     if issue:
         lines.append("연결한 이슈  " + issue["url"])
     for role, pr in results.items():
         label = "코드" if role == "code" else "WIKI"
-        lines.append(f"{label} {pr['state']} {pr.get('url', '')}  검사 {pr.get('checks') or '미확인'}  "
-                     f"검토 {pr.get('review') or '미확인'}")
+        lines.append(f"{label} {pr['state']} {pr.get('url', '')}  검토 {pr.get('review') or '미확인'}")
+        if pr["state"] in ("open", "merged"):
+            lines.append(f"  {label} {_ci_guidance(pr.get('checks'))}")
     if interrupted:
         lines.append(str(interrupted))
     if "unconfirmed" in states and states.intersection({"merged", "open"}):
