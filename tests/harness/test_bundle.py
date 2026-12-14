@@ -13,7 +13,8 @@ class BundleTests(unittest.TestCase):
         commands = [parse_args(shlex.split(line.replace("TOKEN", "a" * 64))[1:])
                     for line in body.splitlines() if line.startswith("oneploom docs --role ")]
         compare, record = commands
-        self.assertTrue(compare.changes)
+        self.assertTrue(compare.code_path)
+        self.assertIsNone(compare.record)
         self.assertEqual(record.record, "a" * 64)
         self.assertEqual((compare.role, compare.scope, compare.code_path),
                          (record.role, record.scope, record.code_path))

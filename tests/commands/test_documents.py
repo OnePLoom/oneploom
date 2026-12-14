@@ -29,9 +29,11 @@ class DocumentParsingTests(unittest.TestCase):
 
     def test_review_requires_explicit_paths_and_one_unambiguous_selection(self):
         path = ["--code-path", "src"]
-        for options in (["--changes"], path, [*path, "--changes", "--record", "a" * 64],
+        with self.assertRaises(Problem):
+            parse_args(["docs", "--list", *path])
+        for options in (["--changes"], ["--record", "a" * 64], [*path, "--changes", "--record", "a" * 64],
                         [*path, "--record", ""], [*path, "--record", "a" * 64, "--record", "b" * 64],
-                        [*path, "--changes", "--scope", "A", "--scope", "B"]):
+                        [*path, "--scope", "A", "--scope", "B"]):
             with self.subTest(options=options), self.assertRaises(Problem):
                 parse_args(["docs", "--role", "requirements", *options])
 

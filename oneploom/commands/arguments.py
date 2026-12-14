@@ -51,9 +51,10 @@ def parse_args(argv):
     query.add_argument("--list", action="store_true", help="지원 역할과 등록 범위 조회")
     documents.add_argument("--scope", action="append", metavar="NAME", help="공통 자료에 더할 정확한 기능/흐름 이름")
     review = documents.add_mutually_exclusive_group()
-    review.add_argument("--changes", action="store_true", help="마지막으로 확인한 범위와 현재 코드·문서 대조")
-    review.add_argument("--record", action="append", metavar="TOKEN", help="검토를 마친 --changes 결과의 비교 기준만 갱신")
-    documents.add_argument("--code-path", action="append", metavar="PATH", help="대조할 프로젝트 상대 경로. 반복 지정 가능")
+    review.add_argument("--changes", action="store_true", help="코드 경로를 지정하면 기본으로 수행하는 변경 대조")
+    review.add_argument("--record", action="append", metavar="TOKEN", help="검토를 마친 결과의 비교 기준만 갱신")
+    documents.add_argument("--code-path", action="append", metavar="PATH",
+                           help="원문 위치를 찾으면서 변경도 대조할 코드 상대 경로. 반복 지정 가능")
     documents.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     documents.set_defaults(select=False)
     reconstruct = commands.add_parser("reconstruct", help="범위별 WIKI 복원과 후보 검토", allow_abbrev=False)
@@ -151,10 +152,11 @@ def parse_args(argv):
         if args.command == "resume" and args.session is not None and not args.session.strip():
             parser.error("session")
         if args.command == "docs":
-            comparing = args.changes or args.record is not None
-            if (args.list and (args.scope or comparing)) or comparing != bool(args.code_path):
+            if args.list and (args.scope or args.code_path):
                 parser.error("document query")
-            if comparing and len(args.scope or ()) > 1:
+            if (args.changes or args.record is not None) and not args.code_path:
+                parser.error("missing code path")
+            if args.code_path and len(args.scope or ()) > 1:
                 parser.error("one reviewed scope at a time")
             if args.record is not None:
                 if len(args.record) != 1 or not re.fullmatch(r"[0-9a-f]{64}", args.record[0]):
