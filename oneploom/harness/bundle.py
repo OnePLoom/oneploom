@@ -9,6 +9,7 @@ from ..projects.config import parse_json
 
 
 SKILLS = ("docs", "write-tests", "verify", "retry", "runbook", "followup", "reconstruct")
+PR_SKILL = ".agents/skills/oneploom-pr/SKILL.md"
 EXPLAINER = ".agents/skills/oneploom-explain/SKILL.md"
 BEGIN = "<!-- oneploom:begin -->"
 END = "<!-- oneploom:end -->"
@@ -16,10 +17,12 @@ HOOKS = {"SessionStart": ("startup|resume|clear|compact|fork", "session-start"),
          "PreCompact": ("manual|auto", "pre-compact"), "PostCompact": ("manual|auto", "post-compact")}
 
 
-def assets(*, explainers=False):
+def assets(*, explainers=False, git=False):
     source = files(__package__) / "templates"
     result = {f".agents/skills/oneploom-{name}/SKILL.md": (source / "skills" / (name + ".md")).read_bytes()
               for name in SKILLS}
+    if git:
+        result[PR_SKILL] = (source / "skills/pr.md").read_bytes()
     if explainers:
         result[EXPLAINER] = (source / "skills/explain.md").read_bytes()
     result["oneploom/followup.py"] = (source / "followup.py").read_bytes()

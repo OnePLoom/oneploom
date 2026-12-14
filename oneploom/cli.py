@@ -10,7 +10,7 @@ from .commands.arguments import parse_args
 from .projects.selection import choose_project
 from .commands import connect as connect_command
 from .commands import documents
-from .commands import initialize
+from .commands import initialize, git
 from .commands import reconstruct
 from .harness import followup
 from .codex.runtime import prepare_launch, run_launch
@@ -57,6 +57,8 @@ def main(argv=None):
                 root = resolve_project(choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout), cwd)
             if args.command == "connect":
                 result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
+            elif args.command == "git":
+                result, code = git.run(root, args, sys.stdin, sys.stdout)
             elif args.command == "docs":
                 result, code = documents.run(root, args)
             elif args.command == "init":
@@ -91,7 +93,7 @@ def main(argv=None):
                           "project_root": str(root), "wiki_root": str(connection.wiki_root),
                           "codex_path": str(launch.installation.entry_path), "session": launch.session,
                           "permissions": "codex"}
-        if args.command not in ("connect", "docs", "init", "reconstruct"):
+        if args.command not in ("connect", "docs", "init", "reconstruct", "git"):
             code = 0
     except Problem as error:
         code = error.code
@@ -100,13 +102,13 @@ def main(argv=None):
         elif argv[:2] == ["projects", "list"]:
             operation = "projects.list"
         else:
-            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct") else None
+            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct", "git") else None
         stage = "apply" if operation == "connect" and args is not None and args.apply else "plan" if operation == "connect" else "prepare"
         result = {"operation": operation, "stage": "catalog" if operation == "projects.list" else stage,
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],
                   "reason": error.reason, "message": str(error)}
         # 복원에서는 상세 파일 미리보기에만 프로젝트 경로를 표시한다.
-        if root is not None and (operation != "reconstruct" or (args.preview and not args.summary)):
+        if root is not None and operation != "git" and (operation != "reconstruct" or (args.preview and not args.summary)):
             result["project_root"] = str(root)
         if connection is not None:
             result["wiki_root"] = str(connection.wiki_root)
