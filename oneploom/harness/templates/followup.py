@@ -136,8 +136,8 @@ def main(mode, root):
                 _write(folder / "precompact.json", {"recorded_at": time.time(), "observation": current})
                 message = "압축 전 파일 관측을 .oneploom/followup/precompact.json에 남겼습니다. 압축 후 active와 실제 변경을 대조하세요."
             else:
-                message = ("작업 도구를 사용하기 전에 .oneploom/followup/active.md를 읽고 현재 요청/요약과 목표, 승인 범위, "
-                           "검증의 미완료와 다음 작업을 대조하세요. precompact.json이 있으면 시각과 실제 파일 변화도 확인하세요.")
+                message = ("먼저 .oneploom/followup/active.md를 읽고 현재 요청과 목표, 승인 범위, 원래 실패한 검사와 "
+                           "미확인 결과, 다음 작업을 대조하세요. precompact.json이 있으면 시각과 실제 파일 변화도 확인하세요.")
             result = {"continue": True, "systemMessage": message}
             if mode == "session-start":
                 result["hookSpecificOutput"] = {"hookEventName": EVENTS[mode], "additionalContext": message}
