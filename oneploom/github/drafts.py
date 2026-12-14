@@ -50,6 +50,16 @@ _SENSITIVE = re.compile(r"(?i)(?:file:/{2}|(?<!\w)[a-z]:[\\/]|/(?:home|users|mnt
                         r"https?://[^\s/]+@|\b(?:password|access_token|api_key)\s*[:=]\s*\S+)")
 
 
+def _references_private_target(text, target):
+    # GitHub의 저장소 이름에는 점이 들어갈 수 있다. 문장 끝과 clone 주소의 .git은 구분한다.
+    name = re.escape(target["repo"].split("/")[1].casefold())
+    if re.search(r"(?<![a-z0-9_.-])" + name + r"(?:\.git)?(?![a-z0-9_-]|\.[a-z0-9_-])", text):
+        return True
+    commits = (target["sha"], target["base_sha"])
+    return any(sha.startswith(short) for short in re.findall(r"\b[a-f0-9]{7,40}\b", text, re.ASCII)
+               for sha in commits)
+
+
 def check_content(targets, drafts):
     for role, draft in drafts.items():
         text = unquote(draft["title"] + "\n" + draft["body"]).casefold().replace("\\", "/")
@@ -58,8 +68,6 @@ def check_content(targets, drafts):
         if len(targets) > 1 and re.search(r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s*:?\s*(?:\S*#\d+|https?://)", text):
             raise Problem("pr_closing", "두 PR의 검토가 끝나기 전에 이슈가 닫힐 수 있습니다. 일반 참조를 사용하세요.", 3)
         for other, value in targets.items():
-            if other != role and value["visibility"] != "PUBLIC":
-                name = value["repo"].split("/")[1].casefold()
-                reference = re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", text)
-                if reference or value["sha"] in text:
-                    raise Problem("pr_private", "다른 저장소의 비공개 참조를 본문에서 제거하세요. 연결은 로컬에 보관합니다.", 3)
+            if other != role and value["visibility"] != "PUBLIC" and _references_private_target(text, value):
+                raise Problem("pr_private", "다른 저장소의 비공개 참조를 제목과 본문에서 제거하세요. "
+                              "연결은 로컬에 보관합니다.", 3)
