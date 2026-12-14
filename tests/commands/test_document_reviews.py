@@ -44,9 +44,9 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
         self.assertNotIn("기존 원문", output.getvalue())
         return result if expected else result["review"]
 
-    def record(self):
-        review = self.query()
-        self.assertTrue(self.query(token=review["review_token"])["recorded"])
+    def record(self, **selection):
+        review = self.query(**selection)
+        self.assertTrue(self.query(token=review["review_token"], **selection)["recorded"])
         return review
 
     def test_manual_commits_partial_stage_and_private_files(self):
@@ -58,6 +58,8 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
         (self.root / "other.txt").write_bytes(b"other\n")
         self.git("add", "other.txt")
         self.git("commit", "-m", "unrelated")
+        # 마지막 커밋의 검토를 끝내도 앞선 변경은 마무리 대조에 남아야 한다.
+        self.record(scope="other", path="other.txt")
         name = "src/" + self.source.name
         clean = self.query()
         self.assertTrue(clean["needs_review"])
@@ -83,6 +85,7 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
         self.assertFalse(unchanged["needs_review"])
         self.assertEqual(self.git("ls-files", "-s", "-z"), index)
         self.assertEqual(self.source.read_bytes(), b"updated\n")
+        self.assertFalse(self.query(scope="other", path="other.txt")["needs_review"])
         self.assertEqual(self.query(scope="other")["baseline"], "missing")
 
     def test_unrelated_commit_reuses_review_without_writing_or_hiding_later_changes(self):
