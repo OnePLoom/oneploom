@@ -1,0 +1,108 @@
+"""선택한 인덱스 항목으로만 커밋한다. 원래 인덱스와 작업 파일은 그대로 둔다."""
+
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import subprocess
+from tempfile import TemporaryDirectory
+
+from ..commands.inputs import read_json
+from ..errors import Problem
+from ..wiki.screening import suspect_text
+from ..wiki.sources import private_source_reason
+from .git import GitQuery
+from .loading import load_connection
+
+
+def _request(source, stream):
+    try:
+        data = read_json(source, stream)
+        if (not isinstance(data, dict) or set(data) != {"role", "branch", "head", "paths", "message"}
+                or data["role"] not in ("code", "wiki") or not isinstance(data["paths"], list)
+                or not data["paths"] or not all(isinstance(s, str) and s.strip() and "\0" not in s
+                                               for s in [data["branch"], data["head"], data["message"], *data["paths"]])
+                or any(not PurePosixPath(p).name for p in data["paths"])
+                or len(set(data["paths"])) != len(data["paths"])):
+            raise ValueError
+    except (OSError, ValueError, RecursionError) as error:
+        raise Problem("commit_input", "작업 대상, 현재 브랜치와 HEAD, 스테이징한 파일 목록과 메시지를 확인하세요.", 2) from error
+    if suspect_text(data["message"]) or any(private_source_reason(PurePosixPath(p)) for p in data["paths"]):
+        raise Problem("commit_private", "개인 파일과 비밀값을 제출 범위에서 제외하세요.", 3)
+    return data
+
+
+def _head(git, data):
+    branch = git.run("branch", "--show-current").stdout.decode().strip()
+    head = git.run("rev-parse", "--verify", "HEAD^{commit}").stdout.decode().strip()
+    if (branch, head) != (data["branch"], data["head"]):
+        raise Problem("commit_head", "브랜치나 HEAD가 달라졌습니다. 기존 커밋이 있는지 먼저 확인하세요.", 3)
+    metadata = Path(git.run("rev-parse", "--absolute-git-dir").stdout.decode().strip())
+    if any((metadata / item).exists() for item in
+           ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer")):
+        raise Problem("commit_busy", "진행 중인 Git 작업을 마친 후 다시 확인하세요.", 3)
+
+
+def _selection(git, data):
+    _head(git, data)
+    raw = git.run("diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z", data["head"], "--").stdout
+    fields = raw.split(b"\0")[:-1]
+    entries = {}
+    for meta, name in zip(fields[::2], fields[1::2], strict=True):
+        _, mode, _, oid, change = meta.split()
+        if change == b"U":
+            raise Problem("commit_conflict", "충돌을 해결한 뒤 다시 선택하세요.", 3)
+        path = name.decode("utf-8")
+        if path in data["paths"]:
+            entries[path] = mode + b" " + oid + b"\t" + name + b"\0"
+    if entries.keys() != set(data["paths"]):
+        raise Problem("commit_selection", "요청한 모든 파일이 스테이징됐는지 확인하세요. 폴더 대신 정확한 파일 이름이 필요합니다.", 3)
+    names = b"".join(name.encode() + b"\0" for name in entries)
+    if git.run("check-ignore", "--no-index", "--stdin", "-z", input=names, allowed=(0, 1)).stdout:
+        raise Problem("commit_ignored", "Git 제외 대상이 포함돼 있습니다. 제출할 파일을 다시 확인하세요.", 3)
+    return b"".join(entries.values())
+
+
+def _write(git, scratch, data, selected):
+    # 경로를 git commit에 넘기면 같은 파일의 미스테이징 내용까지 들어간다.
+    # HEAD에서 시작한 임시 인덱스에 검토한 Git 객체만 올린다. 사용자 훅과 서명 설정은 유지한다.
+    env = git.environment | {"GIT_INDEX_FILE": str(scratch / "index")}
+
+    def execute(*args, content=b""):
+        return subprocess.run([git.git, *args], cwd=git.directory, env=env, input=content,
+                              capture_output=True, check=True).stdout.strip()
+
+    execute("read-tree", data["head"])
+    execute("update-index", "-z", "--index-info", content=selected)
+    expected = execute("write-tree")
+    if _selection(git, data) != selected:
+        raise Problem("commit_changed", "준비 중 선택한 내용이 달라졌습니다. 변경을 다시 확인하세요.", 3)
+    execute("commit", "-F", "-", content=data["message"].encode())
+    sha, parent, tree = execute("log", "-1", "--format=%H %P %T").split()
+    if parent.decode() != data["head"] or tree != expected or execute("branch", "--show-current").decode() != data["branch"]:
+        raise Problem("commit_result", "저장 결과가 계획과 다릅니다. 다시 커밋하거나 push하지 말고 HEAD와 훅을 확인하세요.", 3)
+    return sha.decode()
+
+
+def commit(root, state_dir, args, stream):
+    data = _request(args.input, stream)
+    directory = root if data["role"] == "code" else load_connection(root).wiki_root
+    git = GitQuery(directory)
+    if not Path(git.run("rev-parse", "--show-toplevel").stdout.decode().strip()).samefile(directory):
+        raise Problem("commit_root", "대상 Git 루트를 확인하세요. 내부 WIKI는 코드와 함께 선택하세요.", 3)
+    selected = _selection(git, data)
+    identity = json.dumps([str(directory), data], sort_keys=True).encode()
+    plan = hashlib.sha256(identity + b"\0" + selected).hexdigest()
+    if args.apply is None:
+        return {"operation": "git.commit", "status": "preview", "plan": plan, "selection": data,
+                "message": "검토할 스테이징 범위입니다. 원격에 공유하지 않습니다.\n" + "\n".join(data["paths"])
+                           + "\n" + data["message"] + "\n--apply " + plan}, 0
+    if args.apply != plan:
+        raise Problem("commit_changed", "선택한 변경이나 메시지가 달라졌습니다. 다시 검토하세요.", 3)
+    try:
+        with TemporaryDirectory(dir=state_dir) as folder:
+            sha = _write(git, Path(folder), data, selected)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise Problem("commit_unconfirmed", "커밋 완료 여부를 확인하세요. 재시도 전에 git log -1, git status와 "
+                      "저장소의 훅 및 서명 설정을 확인하세요.", 3) from error
+    return {"operation": "git.commit", "status": "committed", "sha": sha,
+            "message": f"선택한 변경을 로컬에 저장했습니다. {sha}"}, 0

@@ -17,7 +17,7 @@ from tests.projects.fixtures import ConnectRequestFixture
 class GitArgumentsTests(unittest.TestCase):
     def test_cli_separates_lookup_from_mutation(self):
         from oneploom.commands.arguments import parse_args
-        for args in (["pr"], ["off", "--apply", "a" * 64], ["pr", "--check", "1", "--input", "-"],
+        for args in (["pr"], ["commit"], ["commit", "--check", "1"], ["off", "--apply", "a" * 64], ["pr", "--check", "1", "--input", "-"],
                      ["pr", "--check", "1", "--apply", "a" * 64], ["status", "--input", "-"]):
             with self.subTest(args=args), self.assertRaises(Problem):
                 parse_args(["git", *args])
@@ -37,7 +37,7 @@ class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
         with patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed):
             self.invoke("init", terminal="y\nY\n")
         self.assertTrue(self.invoke("git", "status")["enabled"])
-        path = self.root / bundle.PR_SKILL
+        path = self.root / bundle.GIT_SKILLS["pr"]
         content = path.read_bytes()
         self.invoke("git", "off")
         self.assertEqual(self.invoke("git", "pr", "--input", "-", code=3)["reason"], "git_disabled")
@@ -47,15 +47,15 @@ class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
         self.assertTrue(self.invoke("git", "status")["enabled"])
 
     def test_existing_team_file_does_not_grant_consent_and_reuses_without_analysis(self):
-        path = self.root / bundle.PR_SKILL
+        path = self.root / bundle.GIT_SKILLS["pr"]
         path.parent.mkdir(parents=True)
-        path.write_bytes(bundle.assets(git=True)[bundle.PR_SKILL].replace(b"\n", b"\r\n"))
+        path.write_bytes(bundle.assets(git=True)[bundle.GIT_SKILLS["pr"]].replace(b"\n", b"\r\n"))
         with patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed):
             self.invoke("init", terminal="yes\n\n")
         self.assertFalse(self.invoke("git", "status")["enabled"])
         before = (self.root / "AGENTS.md").read_bytes(), path.read_bytes()
         plan = self.invoke("git", "on", code=3)
-        self.assertEqual(plan["changes"], [])
+        self.assertEqual(set(plan["changes"]), set(bundle.GIT_SKILLS.values()) - {bundle.GIT_SKILLS["pr"]})
         self.invoke("git", "on", "--apply", plan["plan"])
         self.assertEqual(before, ((self.root / "AGENTS.md").read_bytes(), path.read_bytes()))
         self.assertTrue(self.invoke("git", "status")["enabled"])
@@ -64,12 +64,16 @@ class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
         base = prepare(self.root)
         installation.apply(self.root, base.reference(), evidence={"channel": "terminal", "response": "y"})
         plan = self.invoke("git", "on", code=3)
-        self.assertEqual(plan["changes"], [bundle.PR_SKILL])
-        path = self.root / bundle.PR_SKILL
+        self.assertCountEqual(plan["changes"], bundle.GIT_SKILLS.values())
+        path = self.root / bundle.GIT_SKILLS["pr"]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"existing")
         self.assertEqual(self.invoke("git", "on", "--apply", plan["plan"], code=3)["reason"], "harness_inputs_changed")
         self.assertFalse(self.invoke("git", "status")["enabled"])
         self.invoke("git", "off")
-        self.assertEqual(self.invoke("git", "on", code=3)["reason"], "pr_skill_conflict")
+        fresh = self.invoke("git", "on", code=3)
+        status = self.invoke("git", "on", "--apply", fresh["plan"])
+        self.assertNotIn("pr", status["available"])
+        self.assertIn("commit", status["available"])
+        self.assertEqual(self.invoke("git", "pr", "--input", "-", code=3)["reason"], "git_skill_unavailable")
         self.assertEqual(path.read_bytes(), b"existing")
