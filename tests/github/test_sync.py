@@ -1,0 +1,177 @@
+"""실제 작업 사본과 원격 응답 대역을 조합해 저장, 유실과 재조회를 확인한다."""
+
+from io import StringIO
+import json
+import os
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from oneploom.errors import Problem
+from oneploom.github import branches, client, drafts, sync
+from tests.harness.fixtures import prepare
+from tests.projects.fixtures import ConnectRequestFixture
+from oneploom.harness import installation
+
+
+def target(role):
+    return {"repo": "team/" + role, "visibility": "PUBLIC" if role == "code" else "PRIVATE",
+            "id": role, "head": "review", "base": "main", "sha": role * 10, "base_sha": "a" * 40}
+
+
+def pull(side, state="OPEN"):
+    return {"headRepository": {"id": side["id"]}, "headRefOid": side["sha"], "baseRefOid": side["base_sha"],
+            "headRefName": "review", "baseRefName": "main", "number": 3, "state": state, "isDraft": False,
+            "reviewDecision": None, "mergeStateStatus": "UNKNOWN", "mergeCommit": None,
+            "commits": {"nodes": [{"commit": {"oid": side["sha"], "statusCheckRollup": None}}]}}
+
+
+class GitHubTests(unittest.TestCase):
+    def test_missing_blank_and_ambiguous_templates(self):
+        data = {"title": "변경 요약"}
+        form = {"filename": "change.md", "body": "## 근거"}
+        self.assertIn("미확인", drafts.draft(data, {"pullRequestTemplates": []})["body"])
+        self.assertIn("변경 요약", drafts.draft(data, {"pullRequestTemplates": [dict(form, body="  ")]})["body"])
+        templates = {"pullRequestTemplates": [form, dict(form, filename="other.md")]}
+        for item in (data, dict(data, body="본문"), dict(data, template="missing.md")):
+            with self.subTest(item=item), self.assertRaises(Problem):
+                drafts.draft(item, templates)
+        supplied = dict(data, body="## 근거\n확인", template="change.md")
+        self.assertEqual(drafts.draft(supplied, templates)["body"], supplied["body"])
+
+    def test_no_disclosure_or_early_close(self):
+        pair = {"code": target("code"), "wiki": target("private-notes")}
+        drafts.check_content(pair, {"code": {"body": "https://github.com/team/code/issues/1", "title": "title"}})
+        for text in ("https://github.com/team/private-notes", "Private%2Dnotes", "Fixes #12",
+                     ".oneploom/state/state.db", "file:///local", "password=value"):
+            with self.subTest(text=text), self.assertRaises(Problem):
+                drafts.check_content(pair, {"code": {"body": text, "title": "title"}})
+        with self.assertRaises(Problem):
+            drafts.read_request("-", StringIO('{"code":{},"code":"unchanged","wiki":"local"}'))
+
+    def test_foreign_fork_closed_and_racing_branch(self):
+        side = target("code")
+        active = pull(side)
+        rows = [dict(active, headRepository={"id": "fork"})]
+        repo = {"pulls": {"nodes": rows, "pageInfo": {"hasNextPage": False}}}
+        self.assertIsNone(branches.find_pull(repo, side))
+        rows.append(pull(side, "CLOSED"))
+        with self.assertRaises(Problem):
+            branches.find_pull(repo, side)
+        rows.append(active)
+        self.assertEqual(branches.find_pull(repo, side)["number"], 3)
+        rows[-1] = dict(active, headRefOid="new")
+        with self.assertRaises(Problem):
+            branches.find_pull(repo, side)
+
+    def test_checks_review_merge_and_commit_drift_are_independent(self):
+        side = target("code")
+        merged = pull(side, "MERGED")
+        self.assertEqual(branches.review(side, merged)["state"], "unconfirmed")
+        merged["mergeCommit"] = {"oid": "b" * 40}
+        merged["baseRefOid"] = "updated"
+        result = branches.review(side, merged)
+        self.assertEqual(result["merge_sha"], "b" * 40)
+        self.assertIsNone(result["checks"])
+        self.assertIsNone(result["review"])
+        self.assertEqual(result["state"], "merged")
+        self.assertEqual(branches.review(side, dict(merged, headRefOid="new"))["state"], "changed")
+
+    def test_bad_remote_version_and_empty_branch_stop_before_writing(self):
+        git = unittest.mock.Mock()
+        git.run.return_value = SimpleNamespace(stdout=b"head\n", returncode=0)
+        remote = {"head": {"target": {"oid": "old"}}, "base": {"target": {"oid": "base"}}}
+        with patch.object(branches, "checkout", return_value=(git, "team/code")), \
+                patch.object(client, "repository", return_value=remote), patch.object(client, "create") as create:
+            for sha, reason in (("old", "pr_head_changed"), ("head", "pr_empty")):
+                remote["head"]["target"]["oid"] = sha
+                with self.assertRaises(Problem) as error:
+                    branches.prepare(None, {"repo": "team/code", "base": "main"})
+                self.assertEqual(error.exception.reason, reason)
+            create.assert_not_called()
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 작업 사본과 로컬 DB")
+class WorkTests(ConnectRequestFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.base_plan = prepare(self.root)
+        installation.apply(self.root, self.base_plan.reference(), evidence=self.evidence)
+        with self.tx(write=True) as db:
+            db.execute("INSERT INTO git_settings VALUES(1,1)")
+        self.pulls = {}
+        self.created = []
+        self.request = {r: {"repo": target(r)["repo"], "base": "main", "title": "검토", "body": "사용자 입력"}
+                        for r in ("code", "wiki")}
+
+    def repository(self, role):
+        item = target(role)
+        return {"id": role, "visibility": item["visibility"], "pullRequestTemplates": [],
+                "pulls": {"nodes": [self.pulls[role]] if role in self.pulls else [], "pageInfo": {"hasNextPage": False}},
+                "pullRequest": self.pulls.get(role)}
+
+    def prepare_branch(self, directory, item):
+        role = item["repo"].split("/")[1]
+        return target(role), self.repository(role)
+
+    def create(self, side, title, body):
+        role = side["id"]
+        self.assertEqual(body, "사용자 입력")
+        self.created.append(role)
+        self.pulls[role] = pull(side)
+        if role == "wiki":
+            raise Problem("response_lost", "응답 유실", 3)
+        return 3
+
+    def run_request(self, *, apply=None, check=None):
+        args = SimpleNamespace(input="-", apply=apply, check=check)
+        with patch.object(branches, "prepare", side_effect=self.prepare_branch), \
+                patch.object(branches, "checkout", side_effect=lambda p: (None, "team/code" if p == self.root else "team/wiki")), \
+                patch.object(client, "repository", side_effect=lambda name, **kwargs: self.repository(name.split("/")[1])), \
+                patch.object(client, "create", side_effect=self.create):
+            return sync.synchronize(self.root, self.base_plan, args, StringIO(json.dumps(self.request)))
+
+    def test_response_loss_retry_partial_merge_and_history(self):
+        preview, _ = self.run_request()
+        self.assertFalse(self.created)
+        self.request["code"]["title"] = "다른 제목"
+        with self.assertRaises(Problem):
+            self.run_request(apply=preview["plan"])
+        self.assertFalse(self.created)
+        preview, _ = self.run_request()
+        interrupted, code = self.run_request(apply=preview["plan"])
+        self.assertEqual((code, interrupted["reason"]), (3, "response_lost"))
+        retry, _ = self.run_request()
+        self.assertEqual(set(retry["reuse"]), {"code", "wiki"})
+        result, code = self.run_request(apply=retry["plan"])
+        self.assertEqual((code, result["work"]), (0, interrupted["work"]))
+        self.assertEqual(self.created, ["code", "wiki"])
+        for role, status in (("code", "partial"), ("wiki", "merged")):
+            self.pulls[role].update(state="MERGED", mergeCommit={"oid": role})
+            self.assertEqual(self.run_request(check=result["work"])[0]["status"], status)
+        self.pulls["wiki"]["headRefOid"] = "changed"
+        self.assertEqual(self.run_request(check=result["work"])[0]["status"], "incomplete")
+        with self.tx() as db:
+            rows = db.execute("SELECT targets,code_number,wiki_number FROM pr_work").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn("사용자 입력", rows[0][0])
+        self.assertEqual(rows[0][1:], (3, 3))
+
+    def test_no_extra_pull_for_local_or_unchanged_wiki(self):
+        for mode in ("unchanged", "local"):
+            self.request["wiki"] = mode
+            self.assertEqual(list(self.run_request()[0]["create"]), ["code"])
+        self.request["wiki"] = "same"
+        with self.assertRaises(Problem):
+            self.run_request()
+        with patch.object(sync, "load_connection", return_value=SimpleNamespace(wiki_root=self.root/"docs")):
+            self.assertEqual(list(self.run_request()[0]["create"]), ["code"])
+        self.assertFalse(self.created)
+
+    def test_merge_during_creation_does_not_complete_unpublished_pair(self):
+        preview, _ = self.run_request()
+        with patch.object(branches, "observe", return_value={"state": "merged", "number": 3}):
+            result, code = self.run_request(apply=preview["plan"])
+        self.assertEqual((code, result["status"]), (3, "incomplete"))
+        self.assertEqual(result["pulls"]["wiki"]["state"], "unconfirmed")
+        self.assertEqual(self.created, ["code"])

@@ -26,3 +26,17 @@ END;
 CREATE TRIGGER harness_installations_preserve BEFORE DELETE ON harness_installations BEGIN
     SELECT RAISE(ABORT, '설치 기준과 복구 기록을 보존해야 합니다');
 END;
+
+-- 팀에서 공유하는 스킬과 이 작업 사본의 사용 선택은 서로 독립적이다.
+CREATE TABLE git_settings (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+);
+
+-- PR 초안이나 인증 정보는 저장하지 않는다. 원격 호출 전에 대상 버전을 먼저 고정한다.
+CREATE TABLE pr_work (
+    id INTEGER PRIMARY KEY,
+    targets TEXT NOT NULL UNIQUE CHECK (json_valid(targets) AND json_type(targets) = 'object'),
+    code_number INTEGER CHECK (code_number > 0),
+    wiki_number INTEGER CHECK (wiki_number > 0)
+);
