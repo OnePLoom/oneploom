@@ -125,6 +125,34 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(result["state"], "merged")
         self.assertEqual(branches.review(side, dict(merged, headRefOid="new"))["state"], "changed")
 
+    def test_pr_check_reports_ci_separately_from_lookup_success(self):
+        side = target("code")
+        active = pull(side)
+        commit = active["commits"]["nodes"][0]["commit"]
+        args = SimpleNamespace(check=1)
+        cases = (("FAILURE", "CI 실패", "로그"), ("ERROR", "CI 오류", "원인"),
+                 ("EXPECTED", "CI 대기", "시작"), ("PENDING", "CI 진행 중", "다시 확인"),
+                 (None, "CI 미확인", "필요한 검사"), ("UNKNOWN", "CI 미확인", "필요한 검사"),
+                 ("SUCCESS", "CI 집계 성공", "검토 조건"))
+        saved = ({"code": side}, {"code": 3}, None)
+        with patch.object(sync.records, "read", return_value=saved), \
+                patch.object(branches, "checkout", return_value=(None, side["repo"])), \
+                patch.object(client, "repository", return_value=dict(side, pullRequest=active)) as lookup:
+            for state, guidance, action in cases:
+                with self.subTest(state=state):
+                    commit["statusCheckRollup"] = {"state": state} if state else None
+                    result, code = sync.synchronize(None, None, args, None)
+                    self.assertEqual((code, result["status"], result["pulls"]["code"]["checks"]), (0, "review", state))
+                    self.assertIn(guidance, result["message"])
+                    self.assertIn(action, result["message"])
+                    self.assertNotIn("직접 병합하세요", result["message"])
+            self.assertEqual(lookup.call_count, len(cases))
+            active["headRefOid"] = "updated"
+            commit.update(oid="updated", statusCheckRollup={"state": "SUCCESS"})
+            result, code = sync.synchronize(None, None, args, None)
+            self.assertEqual((code, result["status"]), (3, "incomplete"))
+            self.assertNotIn("CI 집계 성공", result["message"])
+
     def test_reconciliation_does_not_guess_between_matching_pull_requests(self):
         side = target("code")
         closed = pull(side, "CLOSED")
@@ -229,10 +257,13 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         plan = self.run_request()[0]["plan"]
         work = self.run_request(apply=plan)[0]["work"]
         self.assertEqual(self.run_request(check=work)[0]["status"], "review")
+        self.pulls["wiki"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = {"state": "FAILURE"}
         for role, status in (("code", "partial"), ("wiki", "merged")):
             self.pulls[role].update(state="MERGED", mergeCommit={"oid": role})
             result = self.run_request(check=work)[0]
             self.assertEqual(result["status"], status)
+            self.assertIn("코드 CI 미확인", result["message"])
+            self.assertIn("WIKI CI 실패", result["message"])
         self.assertEqual(result["pulls"]["wiki"]["number"], 3)
         self.assertEqual(sync.records.read(self.base_plan, work)[1]["wiki"], None)
         with self.assertRaises(Problem) as error:
