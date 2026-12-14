@@ -37,6 +37,7 @@ CREATE TABLE git_settings (
 CREATE TABLE pr_work (
     id INTEGER PRIMARY KEY,
     targets TEXT NOT NULL UNIQUE CHECK (json_valid(targets) AND json_type(targets) = 'object'),
+    issue_ref TEXT CHECK (issue_ref IS NULL OR (json_valid(issue_ref) AND json_type(issue_ref) = 'object')),
     code_number INTEGER CHECK (code_number > 0),
     wiki_number INTEGER CHECK (wiki_number > 0)
 );

@@ -7,7 +7,7 @@ from ..errors import Problem
 from ..platforms.windows.ownership import directory_ownership
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import load_connection
-from . import branches, client, drafts, records
+from . import branches, client, drafts, issues, records
 
 
 def _directories(root, roles):
@@ -17,8 +17,21 @@ def _directories(root, roles):
     return paths
 
 
+def _issue(root, reference):
+    role = reference["role"]
+    directory = root if role == "code" else load_connection(root).wiki_root
+    _, name = branches.checkout(directory)
+    if name.casefold() != reference["repo"].casefold():
+        raise Problem("pr_issue_origin", "이슈를 소유한 저장소와 현재 origin이 다릅니다.", 3)
+    repo = issues.lookup(name, reference["number"])
+    item = repo["issue"]
+    identity = {"role": role, "repo": name, "repo_id": repo["id"], "visibility": repo["visibility"],
+                "number": item["number"], "url": item["url"], "id": item["id"]}
+    return identity, item
+
+
 def _prepare(root, request):
-    items = {role: data for role, data in request.items() if isinstance(data, dict)}
+    items = {role: data for role, data in request.items() if role != "issue" and isinstance(data, dict)}
     paths = _directories(root, items)
     if request["wiki"] == "same":
         wiki = load_connection(root).wiki_root
@@ -41,14 +54,20 @@ def _prepare(root, request):
         else:
             contents[role] = drafts.draft(items[role], repo)
             templates[role] = repo["pullRequestTemplates"]
+    issue = item = None
+    if "issue" in request:
+        issue, item = _issue(root, request["issue"])
+        if item["state"] != "OPEN":
+            raise Problem("pr_issue_closed", "닫힌 이슈를 새 작업에 연결하지 않습니다. 대상 번호를 확인하세요.", 3)
+        drafts.link_issue(targets, contents, issue)
     drafts.check_content(targets, contents)
     # 조회 중에 바뀔 수 있는 CI 결과는 게시 승인 범위와 구분한다.
-    snapshot = [targets, contents, templates, {k: pr["number"] for k, pr in existing.items()}]
+    snapshot = [targets, contents, templates, issue, item, {k: pr["number"] for k, pr in existing.items()}]
     digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
-    return targets, contents, existing, digest
+    return targets, contents, existing, issue, digest
 
 
-def _report(work, results, *, interrupted=None):
+def _report(work, results, issue, *, interrupted=None):
     states = {item["state"] for item in results.values()}
     next_step = f"oneploom git pr --check {work} --json"
     if interrupted or states.intersection({"changed", "unconfirmed", "closed"}):
@@ -64,6 +83,8 @@ def _report(work, results, *, interrupted=None):
         status = "review"
         message = "PR을 연결했습니다. 각 PR의 변경과 필수 검사를 확인하고 직접 병합하세요."
     lines = [message]
+    if issue:
+        lines.append("연결한 이슈  " + issue["url"])
     for role, pr in results.items():
         label = "코드" if role == "code" else "WIKI"
         lines.append(f"{label} {pr['state']} {pr.get('url', '')}  검사 {pr.get('checks') or '미확인'}  "
@@ -71,14 +92,15 @@ def _report(work, results, *, interrupted=None):
     if interrupted:
         lines.append(str(interrupted))
     lines.append("상태 확인  " + next_step)
-    result = {"operation": "git.pr", "status": status, "work": work, "pulls": results, "message": "\n".join(lines)}
+    result = {"operation": "git.pr", "status": status, "work": work, "pulls": results, "issue": issue,
+              "message": "\n".join(lines)}
     if interrupted:
         result["reason"] = interrupted.reason
     return result, 3 if status in ("partial", "incomplete") else 0
 
 
 def _check(root, base, work):
-    targets, numbers = records.read(base, work)
+    targets, numbers, issue = records.read(base, work)
     results = {}
     failure = None
     for role, target in targets.items():
@@ -91,11 +113,18 @@ def _check(root, base, work):
         except Problem as error:
             results[role] = {"state": "unconfirmed", "reason": error.reason}
             failure = error
-    return _report(work, results, interrupted=failure)
+    if issue:
+        try:
+            current, _ = _issue(root, issue)
+            if current != issue:
+                raise Problem("pr_issue_changed", "원격 이슈 또는 공개 범위가 달라졌습니다. 현재 연결을 확인하세요.", 3)
+        except Problem as error:
+            failure = error
+    return _report(work, results, issue, interrupted=failure)
 
 
-def _publish(root, base, targets, contents, existing):
-    work = records.reserve(root, base, targets)
+def _publish(root, base, targets, contents, existing, issue):
+    work = records.reserve(root, base, targets, issue)
     results = dict(existing)
     failure = None
     try:
@@ -121,7 +150,7 @@ def _publish(root, base, targets, contents, existing):
     # 생성 도중 먼저 만든 PR이 변경되거나 병합돼도 아직 시도하지 않은 상대편은 남는다.
     for pending in targets.keys() - results.keys():
         results[pending] = {"state": "unconfirmed"}
-    return _report(work, results, interrupted=failure)
+    return _report(work, results, issue, interrupted=failure)
 
 
 def synchronize(root, base, args, stream):
@@ -129,18 +158,21 @@ def synchronize(root, base, args, stream):
         return _check(root, base, args.check)
     request = drafts.read_request(args.input, stream)
     if args.apply is None:
-        targets, contents, existing, digest = _prepare(root, request)
+        targets, contents, existing, issue, digest = _prepare(root, request)
         lines = ["검토할 PR 범위입니다. 원격 변경은 없습니다."]
+        if issue:
+            lines.append("연결할 이슈  " + issue["url"])
         for role, target in targets.items():
             action = "재사용" if role in existing else "생성"
             lines.append(f"{action}  {target['repo']}  {target['head']} → {target['base']}  {target['sha']}")
             if role in contents:
                 lines.extend([contents[role]["title"], contents[role]["body"]])
         lines.append("검토한 요청 그대로 --apply " + digest + " 옵션을 추가하면 반영합니다.")
-        return {"operation": "git.pr", "status": "preview", "plan": digest, "targets": targets, "create": contents,
+        return {"operation": "git.pr", "status": "preview", "plan": digest, "targets": targets, "issue": issue,
+                "create": contents,
                 "reuse": existing, "message": "\n".join(lines)}, 0
     with directory_ownership(root), protected_state_exclusion(root):
-        targets, contents, existing, digest = _prepare(root, request)
+        targets, contents, existing, issue, digest = _prepare(root, request)
         if args.apply != digest:
             raise Problem("pr_plan_changed", "요청, 양식 또는 원격 상태가 바뀌었습니다. --apply 없이 다시 대조하세요.", 3)
-        return _publish(root, base, targets, contents, existing)
+        return _publish(root, base, targets, contents, existing, issue)
