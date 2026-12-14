@@ -4,6 +4,7 @@ from ..errors import Problem
 from ..harness import bundle, installation
 from ..github import records, sync
 from ..platforms.windows.ownership import directory_ownership
+from ..projects import commits
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
@@ -43,16 +44,15 @@ def _activate(root, base, *, approval=None, terminal=None):
         evidence = ({"channel": "terminal", "response": terminal} if terminal is not None else
                     {"channel": "agent", "response": "Git 자동화 추가 요청과 표시한 변경 범위를 확인함"})
         installation.apply(root, plan.reference(), git=True, evidence=evidence)
-    installation.check_pr_skill(root)
+    if not installation.available_git_skills(root, installation.read_installation(root, git=True)):
+        raise Problem("git_skills_unavailable", "사용 가능한 기본 Git 스킬이 없습니다. 팀의 기존 절차를 사용하세요.", 3)
     _choose(root, base, True)
-    return {"operation": "git", "status": "ready", "enabled": True,
-            "message": "이 작업 사본에서 Git 자동화를 켰습니다. Codex에서 ‘준비한 변경으로 PR을 만들어 줘’처럼 요청하세요. "
-                       "스킬이 보이지 않으면 Codex를 다시 열어 주세요. 끄려면 oneploom git off를 사용하세요."}, 0
+    return _status(root, base, True)
 
 
 def offer(root, stream, output):
-    print(f"\n선택 기능  Git 자동화\n\n  Codex 대화에서 GitHub PR 작성과 상태 확인을 요청할 수 있습니다.\n"
-          f"  팀과 공유할 수 있는 {bundle.PR_SKILL}을 추가하거나 재사용합니다.\n"
+    print("\n선택 기능  Git 자동화\n\n  Codex에서 브랜치 준비, 선택 커밋, push와 PR을 요청할 수 있습니다.\n"
+          "  팀과 공유하는 .agents/skills 아래 Git 스킬을 추가합니다. 기존 스킬은 유지합니다.\n"
           "  이 작업 사본에서만 켜집니다. 커밋이나 원격 변경을 실행하지 않습니다.\n"
           "  나중에 oneploom git on으로 추가할 수 있습니다.", file=output)
     try:
@@ -63,6 +63,27 @@ def offer(root, stream, output):
         if error.reason != "input_ended":
             raise
     return {"operation": "git", "status": "unchanged", "message": "Git 자동화는 그대로 두었습니다."}, 0
+
+
+def _status(root, base, enabled):
+    plan = installation.read_installation(root, git=True)
+    ready = bool(plan and plan.completed)
+    recent = []
+    roles = []
+    message = "Git 자동화 꺼짐. oneploom git on으로 추가하거나 다시 켤 수 있습니다."
+    if enabled and ready:
+        roles = installation.available_git_skills(root, plan)
+        recent = records.recent(base)
+        message = "Git 자동화 사용 중. 사용 가능한 작업  " + (", ".join(roles) or "없음")
+        if len(roles) != len(bundle.GIT_SKILLS):
+            message += "\n기존 팀 스킬과 겹치거나 달라진 작업은 팀 절차를 따르세요."
+        message += "\n스킬이 보이지 않으면 Codex를 다시 열어 주세요. 끄려면 oneploom git off를 사용하세요."
+        for item in recent:
+            message += f"\n작업 {item['work']}  " + ", ".join(item["heads"].values())
+        if recent:
+            message += "\noneploom git pr --check 번호로 실제 상태를 확인하세요."
+    return {"operation": "git", "status": "ready", "installed": ready, "enabled": enabled and ready,
+            "available": roles, "recent": recent, "message": message}, 0
 
 
 def run(root, args, stream, output):
@@ -78,29 +99,17 @@ def run(root, args, stream, output):
                                     evidence={"channel": "terminal", "response": "oneploom git off"})
         return {"operation": "git", "status": "ready", "enabled": False,
                 "message": "이 작업 사본의 Git 자동화가 꺼져 있습니다. 팀 파일과 기존 작업은 보존합니다."}, 0
-    if args.action == "status":
-        plan = installation.read_installation(root, git=True)
-        ready = bool(plan and plan.completed)
-        recent = []
-        message = "Git 자동화 꺼짐. oneploom git on으로 추가하거나 다시 켤 수 있습니다."
-        if enabled and ready:
-            installation.check_pr_skill(root)
-            recent = records.recent(base)
-            message = "Git 자동화 사용 중. PR 생성 및 조회를 요청하거나 oneploom git off로 끌 수 있습니다."
-            for item in recent:
-                message += f"\n작업 {item['work']}  " + ", ".join(item["heads"].values())
-            if recent:
-                message += "\noneploom git pr --check 번호로 실제 상태를 확인하세요."
-        return {"operation": "git", "status": "ready", "installed": ready, "enabled": enabled and ready,
-                "recent": recent, "message": message}, 0
+    if args.action == "status" or (args.action == "on" and enabled):
+        return _status(root, base, enabled)
     if args.action == "on":
-        if enabled:
-            installation.check_pr_skill(root)
-            return {"operation": "git", "status": "ready", "enabled": True, "message": "이미 사용 중입니다."}, 0
         if args.apply is None and not args.json and stream.isatty():
             return offer(root, stream, output)
         return _activate(root, base, approval=args.apply)
     if not enabled:
         raise Problem("git_disabled", "이 작업 사본의 Git 자동화가 꺼져 있습니다. 원하면 oneploom git on으로 켜세요.", 3)
-    installation.check_pr_skill(root)
+    if args.action not in installation.available_git_skills(root, installation.read_installation(root, git=True)):
+        raise Problem("git_skill_unavailable", "선택한 Git 스킬이 없거나 팀에서 수정했습니다. 기존 절차를 확인하세요.", 3)
+    if args.action == "commit":
+        with directory_ownership(root), protected_state_exclusion(root):
+            return commits.commit(root, base.state_path.parent, args, stream)
     return sync.synchronize(root, base, args, stream)

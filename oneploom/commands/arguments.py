@@ -113,11 +113,11 @@ def parse_args(argv):
     mode.add_argument("--cancel", action="store_true", help="파일 적용 전의 계획을 확인하고 취소")
     initialize.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     initialize.set_defaults(select=False)
-    git = commands.add_parser("git", help="작업 사본의 Git 자동화와 GitHub PR 관리", allow_abbrev=False)
-    git.add_argument("action", choices=("on", "off", "status", "pr"))
+    git = commands.add_parser("git", help="작업 사본의 Git 자동화, 선택 커밋과 GitHub PR 관리", allow_abbrev=False)
+    git.add_argument("action", choices=("on", "off", "status", "commit", "pr"))
     git.add_argument("--project", action="append", metavar="PATH")
     git.add_argument("--json", action="store_true")
-    git.add_argument("--input", metavar="FILE", help="PR 요청 JSON 파일 또는 표준 입력(-)")
+    git.add_argument("--input", metavar="FILE", help="작업 요청 JSON 파일 또는 표준 입력(-)")
     git.add_argument("--apply", metavar="SHA256", help="방금 검토한 계획의 식별값으로 적용")
     git.add_argument("--check", type=int, metavar="ID", help="저장한 PR 작업의 실제 상태 확인")
     git.set_defaults(select=False)
@@ -158,6 +158,9 @@ def parse_args(argv):
                 if (args.input is None) == (args.check is None) or (args.check is not None and
                         (args.apply is not None or not 0 < args.check < 2**63)):
                     parser.error("PR input or work number")
+            elif args.action == "commit":
+                if not args.input or args.check is not None:
+                    parser.error("git input")
             elif args.input is not None or args.check is not None or (args.apply is not None and args.action != "on"):
                 parser.error("git options")
             if args.apply is not None and not re.fullmatch("[a-f0-9]{64}", args.apply):

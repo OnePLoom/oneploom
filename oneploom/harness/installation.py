@@ -77,17 +77,14 @@ def inspect_assets(root, *, explainers=False, extension=False, git=False):
             raise Problem("explainer_conflict", "설명 스킬 경로에 기존 파일이 있습니다. 원본을 보존했습니다. "
                           "기존 스킬을 확인하거나 --explainers 없이 기본 설치를 진행하세요.", 3)
     if git:
-        name = bundle.PR_SKILL
-        before[name] = _read(root / name)
-        observed, body = before[name]
-        desired = bundle.assets(git=True)[name]
-        if observed is None:
-            candidates[name] = desired
-        elif body.replace(b"\r\n", b"\n") == desired.replace(b"\r\n", b"\n"):
-            preserved[name] = asdict(observed)
-        else:
-            raise Problem("pr_skill_conflict", f"{name}에 기존 스킬이 있습니다. 원본을 보존했습니다. "
-                          "팀의 기존 절차를 사용하거나 스킬 내용을 확인해 주세요.", 3)
+        for name, desired in bundle.git_assets().items():
+            before[name] = _read(root / name)
+            observed, _ = before[name]
+            if observed is None:
+                candidates[name] = desired
+            else:
+                # 사용자 스킬의 존재와 이 기능을 실행할 수 있는지는 별개다.
+                preserved[name] = asdict(observed)
     if extension:
         docs = ".agents/skills/oneploom-docs/SKILL.md"
         existing, _ = _read(root / docs)
@@ -208,7 +205,7 @@ def prepare(root, *, reviewed=None, explainers=False, git=False):
         if extension:
             request["extension"] = "git" if git else "explainers"
         task = TaskPlan(identifiers[0], identifiers[1], {"project_id": project_id, "project_root": str(root)},
-                        request, "PR 스킬 추가" if git else "설명 스킬 추가" if extension else "조건부 하네스 자산 준비",
+                        request, "Git 스킬 추가" if git else "설명 스킬 추가" if extension else "조건부 하네스 자산 준비",
                         context, {})
         checks = VerificationPlan(identifiers[2], "파일 적용/재읽기. 호스트 신뢰와 AI 사용은 별도 확인", {}, {}, ())
         unit = PlanUnit("harness", "required", "not_required", "not_required",
@@ -337,17 +334,20 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None, expla
         return {"status": "ready", "reused": False}
 
 
-def check_pr_skill(root):
-    """공유 파일이 바뀌어도 자동 복원하거나 우리 절차와 함께 실행하지 않는다."""
-    current = read_installation(root, git=True)
-    actual, _ = _read(root / bundle.PR_SKILL, reference=True)
-    if current and current.completed and actual:
-        scope = current.scope()
-        saved = scope["change"]["context"]["preserved"].get(bundle.PR_SKILL)
-        expected = saved["sha256"] if saved else next(
-            item["details"]["after_sha256"] for item in scope["changes"]
-            if item["details"]["path"] == bundle.PR_SKILL)
-        if actual.sha256 == expected:
-            return
-    raise Problem("pr_skill_changed", "PR 스킬이 없거나 팀에서 변경했습니다. 기존 파일과 팀 절차를 확인하세요. "
-                  "선택을 해제하려면 oneploom git off를 사용하세요.", 3)
+def available_git_skills(root, plan):
+    """사용자가 같은 이름의 스킬을 두거나 편집한 경우 그 역할만 팀에 맡긴다."""
+    if not plan or not plan.completed:
+        return []
+    scope = plan.scope()
+    names = set(scope["change"]["context"]["preserved"])
+    names.update(item["details"]["path"] for item in scope["changes"])
+    templates = bundle.git_assets()
+    roles = []
+    for role, name in bundle.GIT_SKILLS.items():
+        if name in names:
+            observed, _ = _read(root / name, reference=True)
+            body = templates[name].replace(b"\r\n", b"\n")
+            formats = (body, body.replace(b"\n", b"\r\n"))
+            if observed and any(observed.sha256 == hashlib.sha256(value).hexdigest() for value in formats):
+                roles.append(role)
+    return roles
