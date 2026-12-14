@@ -5,7 +5,6 @@ import subprocess
 
 from ..errors import Problem
 from ..platforms.windows.paths import check_local_path, windows_path
-from .config import read_json
 from .git import _git_environment
 
 
@@ -72,23 +71,3 @@ def resolve_project(value, cwd):
         return root
     except OSError as error:
         raise Problem("project_lookup_failed", "프로젝트 경로가 없거나 접근할 수 없습니다. 폴더와 접근 권한을 확인하고 --project PATH로 실제 Git 작업 폴더를 지정해 다시 실행해 주세요. 다른 대상으로 대신 진행하지 않습니다.") from error
-
-
-def read_catalog(path):
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return []
-    except OSError as error:
-        raise Problem("invalid_project_catalog", "프로젝트 목록에 접근할 수 없습니다.") from error
-    values = read_json(path, "invalid_project_catalog")
-    try:
-        if not isinstance(values, list) or any(not isinstance(item, str) for item in values):
-            raise ValueError("목록은 경로 문자열 배열이어야 합니다.")
-        if len(set(values)) != len(values):
-            raise ValueError("목록에 같은 경로가 중복되어 있습니다.")
-        for value in values:
-            windows_path(value, absolute=True)
-        return values
-    except ValueError as error:
-        raise Problem("invalid_project_catalog", f"프로젝트 목록 형식 오류: {error}") from error

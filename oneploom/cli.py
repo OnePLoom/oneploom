@@ -10,13 +10,14 @@ from .commands.arguments import parse_args
 from .projects.selection import choose_project
 from .commands import connect as connect_command
 from .commands import documents
-from .commands import initialize, git
+from .commands import initialize, git, projects
 from .commands import reconstruct
 from .harness import followup
 from .codex.runtime import prepare_launch, run_launch
 from .codex.options import parse_options
 from .projects.connect import resume_connection
-from .projects.discovery import read_catalog, resolve_project
+from .projects.catalog import read_catalog
+from .projects.discovery import resolve_project
 from .projects.loading import load_connection
 from .platforms.windows.files import protected_root
 from .platforms.windows.paths import catalog_path
@@ -30,16 +31,18 @@ def main(argv=None):
     args = None
     root = None
     connection = None
+    catalog_action = len(argv) > 1 and argv[0] == "projects" and argv[1] in ("list", "add", "remove")
+    operation = f"projects.{argv[1]}" if catalog_action else None
     try:
         args = parse_args(argv)
         if args is None:
             return 0
+        if not catalog_action:
+            operation = args.command
         if os.name != "nt":
             raise Problem("unsupported_platform", "현재 제품 구현의 지원 대상은 Windows입니다.", 5)
         if args.command == "projects":
-            values = read_catalog(catalog_path())
-            result = {"operation": "projects.list", "stage": "catalog", "status": "ready",
-                      "message": "등록된 프로젝트 목록을 조회했습니다. 각 프로젝트의 실행 준비 여부는 별도 확인이 필요합니다.", "projects": values}
+            result = projects.run(args)
         else:
             cwd = Path.cwd()
             data = connect_command.read_request(args, sys.stdin) if args.command == "connect" else {}
@@ -52,10 +55,12 @@ def main(argv=None):
                 root = input_root
             elif not args.select:
                 root = resolve_project(None, cwd)
-            if root is None:
-                if args.json:
+            selected = root is None
+            if selected:
+                if args.json or not sys.stdin.isatty() or not sys.stdout.isatty():
                     raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
-                root = resolve_project(choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout), cwd)
+                path = choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout)
+                root = projects.selected_root(path, cwd)
             if args.command == "connect":
                 result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
             elif args.command == "git":
@@ -72,6 +77,8 @@ def main(argv=None):
             else:
                 if args.preview:
                     connection = load_connection(root)
+                elif selected:
+                    connection = resume_connection(root)
                 else:
                     connection, setup_code = initialize.ensure_connection(root, sys.stdin, sys.stdout)
                     if setup_code:
@@ -99,14 +106,10 @@ def main(argv=None):
             code = 0
     except Problem as error:
         code = error.code
-        if args is not None:
-            operation = "projects.list" if args.command == "projects" else args.command
-        elif argv[:2] == ["projects", "list"]:
-            operation = "projects.list"
-        else:
+        if operation is None:
             operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct", "git") else None
         stage = "apply" if operation == "connect" and args is not None and args.apply else "plan" if operation == "connect" else "prepare"
-        result = {"operation": operation, "stage": "catalog" if operation == "projects.list" else stage,
+        result = {"operation": operation, "stage": "catalog" if catalog_action else stage,
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],
                   "reason": error.reason, "message": str(error)}
         # 복원에서는 상세 파일 미리보기에만 프로젝트 경로를 표시한다.
@@ -116,13 +119,13 @@ def main(argv=None):
             result["wiki_root"] = str(connection.wiki_root)
     except KeyboardInterrupt:
         code = 4
-        result = {"operation": args.command if args is not None else None, "stage": "prepare",
+        result = {"operation": operation, "stage": "catalog" if catalog_action else "prepare",
                   "status": "cancelled", "reason": "user_cancelled",
                   "message": "요청을 중단했습니다. 이미 저장된 변경은 되돌리지 않습니다. 같은 명령으로 상태를 다시 확인해 주세요."}
     except Exception:
         # 예기치 않은 예외의 원문에는 개인 경로나 입력 값이 포함될 수 있다.
         code = 1
-        result = {"operation": args.command if args is not None else None, "stage": "unknown",
+        result = {"operation": operation, "stage": "catalog" if catalog_action else "unknown",
                   "status": "error", "reason": "internal_error",
                   "message": "예기치 않은 내부 오류로 중단했습니다. 저장 완료 여부는 확인하지 못했습니다. 로컬 기록과 문서를 삭제하거나 반복 실행하지 말고, 사용한 명령 종류와 오류 코드 internal_error를 OnepLoom 이슈에 알려 주세요. 개인 경로, 입력 원문과 비밀값은 제외하세요."}
     # '--' 뒤의 --json은 OnepLoom 옵션이 아니다. 파싱 실패도 해석 가능한 요청만 JSON 처리한다.

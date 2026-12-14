@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
-from oneploom.projects.discovery import _git_root, read_catalog, resolve_project
+from oneploom.projects.catalog import read_catalog
+from oneploom.projects.discovery import _git_root, resolve_project
 
 
 class CatalogTests(unittest.TestCase):
@@ -31,7 +32,8 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(), content)
 
     def test_bad_catalog_is_not_repaired(self):
-        for value in [{}, [1], [["C:/A"]], ["C:relative"], ["C:/A", "C:/A"], [""]]:
+        for value in [{}, [1], [["C:/A"]], ["C:relative"], ["C:/A", "C:/A"], [""],
+                      ["C:/"], ["C:/A/../B"], ["C:/A", "C:\\A"]]:
             content = json.dumps(value)
             self.path.write_text(content)
             with self.subTest(value=value), self.assertRaises(Problem) as caught:
