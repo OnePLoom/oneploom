@@ -18,7 +18,9 @@ from ..plans.store import prepare_plan, read_current_decision
 from ..plans.validation import validate_decisions
 from ..platforms.windows.files import observe_stream, protected_directory, protected_file, read_observed_file
 from ..platforms.windows.ownership import directory_ownership
+from ..platforms.windows.paths import catalog_path
 from ..platforms.windows.security import private_directory
+from ..projects import catalog
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database, load_connection
 from ..projects.store import read_settings
@@ -154,13 +156,14 @@ def preview(root, *, explainers=False):
     if existing:
         scope = existing.scope()
         return {"status": "ready" if existing.completed else "prepared", "plan_ref": existing.reference(),
+                "register_project": not existing.completed and scope["request"].get("register_project", False),
                 "changes": [{"path": c["details"]["path"], "action": c["action"]} for c in scope["changes"]],
                 "reused": list(scope["change"]["context"]["preserved"])}
-    return {"status": "analysis_required", "changes": [], "reused": [],
+    return {"status": "analysis_required", "changes": [], "reused": [], "register_project": True,
             "message": "최초 통합은 Codex가 기존 규칙을 분석한 뒤 변경 후보를 만듭니다. init으로 분석과 적용 전 검토를 진행해 주세요."}
 
 
-def prepare(root, *, reviewed=None, explainers=False, git=False):
+def prepare(root, *, reviewed=None, explainers=False, git=False, register_project=False):
     if find_state_database(root) is None:
         raise Problem("connection_setup_required", "먼저 init을 대화형으로 실행하거나 connect로 WIKI 연결을 준비해 주세요.", 3)
     with directory_ownership(root), protected_state_exclusion(root):
@@ -204,6 +207,8 @@ def prepare(root, *, reviewed=None, explainers=False, git=False):
             request["explainers"] = True
         if extension:
             request["extension"] = "git" if git else "explainers"
+        elif register_project:
+            request["register_project"] = True
         task = TaskPlan(identifiers[0], identifiers[1], {"project_id": project_id, "project_root": str(root)},
                         request, "Git 스킬 추가" if git else "설명 스킬 추가" if extension else "조건부 하네스 자산 준비",
                         context, {})
@@ -324,14 +329,26 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None, expla
             actual, _ = _read(root / change["details"]["path"])
             if actual is None or (actual.sha256, actual.size) != (change["details"]["after_sha256"], change["details"]["after_size"]):
                 raise Problem("harness_result_changed", "파일 적용 뒤 내용이 달라졌습니다. 사용자 편집을 덮지 않고 현재 상태를 확인해 주세요.", 3)
+        result = {"status": "ready", "reused": False}
+        registered = None
+        if scope["request"].get("register_project"):
+            # 재읽기까지 끝난 기본 설치에만 적용한다. DB 확정 전 종료돼도 같은 등록은 중복되지 않는다.
+            try:
+                catalog.update(catalog_path(), root)
+            except Problem as error:
+                registered = False
+                result["catalog"] = {"status": "incomplete", "reason": error.reason, "message": str(error)}
+            else:
+                registered = True
+                result["catalog"] = {"status": "ready"}
         with transaction(current.state_path, db_id=current.review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
-            db.execute("UPDATE harness_installations SET completed_at=? WHERE task_id=?",
-                       (datetime.now(timezone.utc).isoformat(), ref.task_id))
+            db.execute("UPDATE harness_installations SET completed_at=?,catalog_registered=? WHERE task_id=?",
+                       (datetime.now(timezone.utc).isoformat(), registered, ref.task_id))
             db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE plan_id=? AND kind='apply' AND state='prepared'",
                        (datetime.now(timezone.utc).isoformat(), ref.plan_id))
         if progress is not None:
             progress("하네스 적용 확인", finished=True)
-        return {"status": "ready", "reused": False}
+        return result
 
 
 def available_git_skills(root, plan):

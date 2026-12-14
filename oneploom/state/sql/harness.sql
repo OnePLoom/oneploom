@@ -3,10 +3,12 @@ CREATE TABLE harness_installations (
     task_id TEXT NOT NULL PRIMARY KEY REFERENCES tasks(id),
     plan_id TEXT NOT NULL UNIQUE REFERENCES plans(id),
     completed_at TEXT,
+    -- 최초 준비 때의 등록 결과만 보존한다. 현재 목록의 포함 여부는 여기서 판정하지 않는다.
+    catalog_registered INTEGER CHECK (catalog_registered IN (0, 1)),
     FOREIGN KEY (task_id,plan_id) REFERENCES plans(task_id,id)
 );
 CREATE TRIGGER harness_installations_owner BEFORE INSERT ON harness_installations BEGIN
-    SELECT CASE WHEN NEW.completed_at IS NOT NULL OR NOT EXISTS (
+    SELECT CASE WHEN NEW.completed_at IS NOT NULL OR NEW.catalog_registered IS NOT NULL OR NOT EXISTS (
         SELECT 1 FROM tasks t JOIN plans p ON p.id=NEW.plan_id AND p.task_id=t.id
         WHERE t.id=NEW.task_id AND t.current_change_plan_id=p.id
         AND json_extract(t.request_json,'$.operation')='project.install'
@@ -17,6 +19,8 @@ CREATE TRIGGER harness_installations_complete BEFORE UPDATE ON harness_installat
     SELECT CASE WHEN NEW.task_id<>OLD.task_id OR NEW.plan_id<>OLD.plan_id
         OR OLD.completed_at IS NOT NULL
         OR NEW.completed_at IS NULL
+        OR (NEW.catalog_registered IS NOT NULL) <> EXISTS (
+            SELECT 1 FROM tasks WHERE id=NEW.task_id AND json_extract(request_json,'$.register_project')=1)
         OR EXISTS (SELECT 1 FROM changes c WHERE c.plan_id=NEW.plan_id AND NOT EXISTS (
             SELECT 1 FROM attempts a JOIN file_edits f ON f.attempt_id=a.id
             WHERE a.plan_id=c.plan_id AND f.change_id=c.change_id

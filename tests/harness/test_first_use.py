@@ -32,6 +32,9 @@ class FirstUseTests(unittest.TestCase):
         redirect = patch("oneploom.state.setup.local_app_data", return_value=self.local)
         redirect.start()
         self.addCleanup(redirect.stop)
+        user = patch("oneploom.platforms.windows.paths.local_app_data", return_value=self.local)
+        user.start()
+        self.addCleanup(user.stop)
 
     def invoke(self, args, response, *, terminal=True, cwd=None):
         output = Terminal()
@@ -47,6 +50,8 @@ class FirstUseTests(unittest.TestCase):
         code, output = self.invoke(["init"], "docs\ny\n\ny\n")
         self.assertEqual(code, 0, output)
         self.assertEqual(load_connection(self.root).wiki_root, wiki)
+        catalog = self.local / "OnepLoom/projects.json"
+        self.assertEqual(json.loads(catalog.read_bytes()), [self.root.as_posix()])
         self.assertTrue(installation.read_installation(self.root).completed)
         self.assertEqual((wiki / "existing.md").read_bytes(), b"existing document")
         self.assertFalse((self.root / ".gitignore").exists())
@@ -56,12 +61,17 @@ class FirstUseTests(unittest.TestCase):
         self.assertFalse(any(p.startswith(".oneploom/") for p in files))
         self.assertFalse(any(p.endswith(("project.json", "install.json", "state.db", "cli.py")) for p in files))
         self.assertTrue(set(bundle.assets()) <= set(files))
+        code, output = self.invoke(["projects", "remove", "--project", "."], "")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(catalog.read_bytes()), [])
         nested = self.root / "src"
         nested.mkdir()
         code, output = self.invoke(["init"], "", cwd=nested)
         self.assertEqual(code, 0, output)
         self.assertNotIn("[y/n", output)
         self.assertFalse((nested / "AGENTS.md").exists())
+        self.assertEqual(json.loads(catalog.read_bytes()), [])
+        self.assertEqual(load_connection(self.root).wiki_root, wiki)
 
     def test_noninteractive_first_use_never_creates_private_state_or_approves_files(self):
         code, output = self.invoke(["init", "--json"], "", terminal=False)

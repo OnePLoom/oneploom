@@ -105,7 +105,8 @@ class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
                 self.assertEqual(code, expected, out.getvalue())
                 return json.loads(out.getvalue())
 
-        with patch("oneploom.harness.analysis.analyze", side_effect=AssertionError("unexpected analysis")):
+        with patch("oneploom.harness.analysis.analyze", side_effect=AssertionError("unexpected analysis")), \
+                patch("oneploom.platforms.windows.paths.local_app_data", side_effect=AssertionError("unexpected registration")):
             self.assertEqual(invoke("--preview")["status"], "available")
             self.assertEqual(invoke(expected=3)["reason"], "extension_plan_required")
             self.assertIsNone(installation.read_installation(self.root, explainers=True))
