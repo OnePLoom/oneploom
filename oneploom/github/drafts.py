@@ -1,0 +1,65 @@
+"""요청 범위와 저장소의 실제 양식을 확인하고 공개할 본문만 준비한다."""
+
+import re
+from urllib.parse import unquote
+
+from ..commands.inputs import read_json
+from ..errors import Problem
+
+
+def read_request(source, stream):
+    try:
+        request = read_json(source, stream)
+        if not isinstance(request, dict) or set(request) != {"code", "wiki"}:
+            raise ValueError
+        for role, item in request.items():
+            if role == "wiki" and item in ("same", "local", "unchanged"):
+                continue
+            if role == "code" and item == "unchanged" and isinstance(request["wiki"], dict):
+                continue
+            if (not isinstance(item, dict) or not {"repo", "base", "title"} <= item.keys()
+                    or item.keys() - {"repo", "base", "title", "body", "template"}
+                    or any(not isinstance(v, str) or "\0" in v for v in item.values())
+                    or not item["repo"].strip() or not item["base"].strip()
+                    or not item["title"].strip() or len(item["title"]) > 256
+                    or len(item.get("body", "")) > 65000 or len(item["title"].splitlines()) != 1):
+                raise ValueError
+        return request
+    except (OSError, ValueError, UnicodeError, RecursionError) as error:
+        raise Problem("pr_input", "코드와 WIKI의 범위 및 각 repo, base, title을 확인하세요. "
+                      "별도 WIKI를 제출하지 않으면 same, local 또는 unchanged를 지정하세요.", 2) from error
+
+
+def draft(item, repo):
+    templates = [t for t in repo["pullRequestTemplates"] or [] if (t["body"] or "").strip()]
+    if "template" in item:
+        templates = [t for t in templates if t["filename"] == item["template"]]
+        if len(templates) != 1:
+            raise Problem("pr_template_unknown", "선택한 양식을 찾지 못했습니다. 대상의 기본 브랜치를 확인하세요.", 3)
+    body = item.get("body", "")
+    if len(templates) > 1 or (templates and (not body.strip() or body.strip() == templates[0]["body"].strip())):
+        raise Problem("pr_template_required", "적용할 PR 양식과 항목을 확인해 본문을 채우세요. "
+                      "여러 양식이 있으면 template으로 파일 이름을 지정하세요.", 3)
+    if not body.strip():
+        body = f"## 변경 목적\n\n{item['title']}\n\n## 검증 결과\n\n미확인"
+    return {"title": item["title"], "body": body}
+
+
+_SENSITIVE = re.compile(r"(?i)(?:file:/{2}|(?<!\w)[a-z]:[\\/]|/(?:home|users|mnt)/|\.oneploom[\\/]|"
+                        r"\b(?:github_pat_|gh[pousr]_)[a-z0-9_]{12,}|-----BEGIN [\w ]*PRIVATE KEY-----|"
+                        r"https?://[^\s/]+@|\b(?:password|access_token|api_key)\s*[:=]\s*\S+)")
+
+
+def check_content(targets, drafts):
+    for role, draft in drafts.items():
+        text = unquote(draft["title"] + "\n" + draft["body"]).casefold().replace("\\", "/")
+        if _SENSITIVE.search(text):
+            raise Problem("pr_sensitive", "제출할 내용에 로컬 경로나 비밀값 의심 항목이 있습니다. 제거한 뒤 다시 확인하세요.", 3)
+        if len(targets) > 1 and re.search(r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s*:?\s*(?:\S*#\d+|https?://)", text):
+            raise Problem("pr_closing", "두 PR의 검토가 끝나기 전에 이슈가 닫힐 수 있습니다. 일반 참조를 사용하세요.", 3)
+        for other, value in targets.items():
+            if other != role and value["visibility"] != "PUBLIC":
+                name = value["repo"].split("/")[1].casefold()
+                reference = re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", text)
+                if reference or value["sha"] in text:
+                    raise Problem("pr_private", "다른 저장소의 비공개 참조를 본문에서 제거하세요. 연결은 로컬에 보관합니다.", 3)
