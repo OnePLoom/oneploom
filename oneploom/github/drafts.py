@@ -13,9 +13,15 @@ from . import branches, client
 def read_request(source, stream):
     try:
         request = read_json(source, stream)
-        if not isinstance(request, dict) or set(request) - {"issue"} != {"code", "wiki"}:
+        if not isinstance(request, dict) or set(request) - {"issue", "resume"} != {"code", "wiki"}:
             raise ValueError
         for role, item in request.items():
+            if role == "resume":
+                if (type(item) is not int or not 0 < item < 2**63 or "issue" in request
+                        or (request["code"] == "unchanged") == (request["wiki"] == "unchanged")):
+                    raise Problem("pr_resume_input", "기존 작업 번호와 남은 한쪽만 지정하세요. 다른 쪽은 unchanged로 "
+                                  "두고 이슈는 기존 연결을 사용하세요.", 2)
+                continue
             if role == "issue":
                 if (not isinstance(item, dict) or set(item) != {"role", "number", "repo"}
                         or item["role"] not in ("code", "wiki") or not isinstance(item["repo"], str)
