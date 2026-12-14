@@ -99,7 +99,7 @@ def _prepare(root, base, request):
         drafts.link_issue(targets, contents, issue)
     for draft in contents.values():
         draft["body"] = _with_related(draft["body"], targets, existing)
-    drafts.check_content(targets, contents)
+    drafts.check_pulls(root, targets, contents)
     if len(targets) == 1 and contents and request["wiki"] != "same":
         role, draft = next(iter(contents.items()))
         drafts.check_companion(root, role, targets[role]["repo"], draft)

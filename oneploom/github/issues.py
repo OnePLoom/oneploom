@@ -118,7 +118,7 @@ def _draft(repo, data):
     if not body:
         body = f"## 작업 목적\n\n{title}\n\n## 확인 조건\n\n- [ ] 요청한 변경의 동작과 영향 확인"
     content = {"title": title, "body": body}
-    drafts.check_content({"issue": repo}, {"issue": content})
+    drafts.checked_text(content)
     return {"repositoryId": repo["id"], **content, **fields}, template
 
 

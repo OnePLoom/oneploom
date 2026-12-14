@@ -6,6 +6,7 @@ from urllib.parse import unquote
 
 from ..commands.inputs import read_json
 from ..errors import Problem
+from ..projects.git import GitQuery
 from ..projects.loading import load_connection
 from . import branches, client
 
@@ -68,8 +69,17 @@ _SENSITIVE = re.compile(r"(?i)(?:file:/{2}|(?<!\w)[a-z]:[\\/]|/(?:home|users|mnt
 _COMMIT = re.compile(r"\b[a-f0-9]{7,40}\b", re.ASCII)
 
 
-def _text(draft):
-    return unquote(draft["title"] + "\n" + draft["body"]).casefold().replace("\\", "/")
+def checked_text(draft):
+    text = unquote(draft["title"] + "\n" + draft["body"]).casefold().replace("\\", "/")
+    if _SENSITIVE.search(text):
+        raise Problem("pr_sensitive", "제출할 내용에 로컬 경로나 비밀값 의심 항목이 있습니다. 제거한 뒤 다시 확인하세요.", 3)
+    return text
+
+
+def _matches_history(git, revisions):
+    # 후보는 원격에 보내지 않는다. Windows 명령행 길이 안에서 전체·축약 ID를 함께 대조한다.
+    return any(git.run("rev-parse", *("--disambiguate=" + rev for rev in group)).stdout
+               for group in batched(revisions, 128))
 
 
 def _references_private_target(text, target):
@@ -83,7 +93,7 @@ def _references_private_target(text, target):
 
 def check_companion(root, role, name, draft):
     """한 곳만 게시해도 연결된 다른 저장소의 참조를 그대로 내보내지 않는다."""
-    text = _text(draft)
+    text = checked_text(draft)
     revisions = set(_COMMIT.findall(text))
     try:
         directory = root if role == "wiki" else load_connection(root).wiki_root
@@ -98,12 +108,7 @@ def check_companion(root, role, name, draft):
         return
     if peer.casefold() == name.casefold():
         return
-    referenced = _references_private_target(text, {"repo": peer})
-    if revisions and not referenced:
-        # 축약 ID는 로컬 객체로만 대조한다. 본문이나 후보 ID를 GitHub에 보내지 않는다.
-        # Windows 명령행 길이를 넘지 않도록 나눠 확인한다.
-        referenced = any(git.run("rev-parse", *("--disambiguate=" + rev for rev in group)).stdout
-                         for group in batched(revisions, 128))
+    referenced = _references_private_target(text, {"repo": peer}) or _matches_history(git, revisions)
     if referenced and not client.is_public(peer):
         raise Problem("pr_private", "연결된 비공개 저장소의 참조를 제목과 본문에서 제거하세요. "
                       "저장소 사이의 연결은 로컬에 보관합니다.", 3)
@@ -116,19 +121,23 @@ def link_issue(targets, contents, issue):
             if issue["url"] not in content["body"]:
                 content["body"] += "\n\n관련 이슈 " + issue["url"]
         elif issue["visibility"] != "PUBLIC":
-            text = _text(content)
+            text = checked_text(content)
             if _references_private_target(text, issue):
                 raise Problem("pr_private", "다른 비공개 저장소의 이슈는 로컬에서만 연결하세요.", 3)
 
 
-def check_content(targets, drafts):
+def check_pulls(root, targets, drafts):
     for role, draft in drafts.items():
-        text = _text(draft)
-        if _SENSITIVE.search(text):
-            raise Problem("pr_sensitive", "제출할 내용에 로컬 경로나 비밀값 의심 항목이 있습니다. 제거한 뒤 다시 확인하세요.", 3)
+        text = checked_text(draft)
         if len(targets) > 1 and re.search(r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s*:?\s*(?:\S*#\d+|https?://)", text):
             raise Problem("pr_closing", "두 PR의 검토가 끝나기 전에 이슈가 닫힐 수 있습니다. 일반 참조를 사용하세요.", 3)
         for other, value in targets.items():
-            if other != role and value["visibility"] != "PUBLIC" and _references_private_target(text, value):
+            if other == role or value["visibility"] == "PUBLIC":
+                continue
+            referenced = _references_private_target(text, value)
+            if not referenced and (revisions := set(_COMMIT.findall(text))):
+                directory = root if other == "code" else load_connection(root).wiki_root
+                referenced = _matches_history(GitQuery(directory), revisions)
+            if referenced:
                 raise Problem("pr_private", "다른 저장소의 비공개 참조를 제목과 본문에서 제거하세요. "
                               "연결은 로컬에 보관합니다.", 3)
