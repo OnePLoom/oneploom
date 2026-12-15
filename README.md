@@ -56,13 +56,19 @@ oneploom projects reconnect --project . --wiki "..\wiki"
 - 복사한 폴더나 다른 드라이브로 옮겨 같은 사본임을 확인할 수 없는 경우에는 기존 기록을 보존한다. 원본이 있는지 확인하고 새 작업 사본은 개인 상태를 복사하지 않은 깨끗한 Git 작업 폴더에서 준비한다.
 - 등록 목록 갱신 중 끊겼다면 새 위치에서 다시 시작한다. 연결이 이미 저장됐다면 목록만 마무리한다. 원래 위치에서 남은 연결 변경이나 하네스 준비는 옮기기 전에 마치거나 취소한다.
 
+하네스가 설치된 작업 사본에서는 열린 Codex 대화에 이렇게 요청할 수 있다.
+
+> 이 프로젝트의 WIKI를 `docs`로 바꾸고 거기 있는 README에서 작업 순서를 확인해 줘.
+
+`oneploom-connect`가 현재 경로와 바꿀 경로를 보여 준다. 확인하면 같은 대화에서 새 원문을 읽고, 취소하면 기존 연결을 유지한다. 이미 같은 폴더라면 다시 승인할 필요가 없다. 새 작업 사본에 로컬 기록이 없으면 첫 연결인지 먼저 확인한다. 연결을 저장해도 Codex 권한은 그대로다. 접근이 막힌 경우에만 해당 경로의 권한 안내를 따른다.
+
 Git 작업 사본에서 내부·외부 WIKI를 연결하려면 다음 명령을 사용한다. 프로젝트 폴더를 만드는 명령이나 공식 설치기의 대체 방법은 아니다.
 
 ```powershell
 py -3 -B -m oneploom.cli connect --project "C:\Projects\sample"
 ```
 
-WIKI 경로와 연결 변경 내용을 확인한다. 공유 `project.json`이나 프로젝트의 `oneploom/cli.py`는 필요하지 않다. 로컬 DB가 없으면 새 작업 사본인지 확인한 뒤에만 준비한다. 이전 기록이 유실됐다면 기존 자료를 보존해 복구 상태를 확인한다. AI/자동화에서는 `--input FILE|- --prepare --json`의 `plan_ref`를 실제 사용자 응답과 함께 `--apply --input FILE|- --json`으로 전달한다. 입력 형식은 [연결 준비의 입력과 확인 전달](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/entry.md#연결-준비의-입력과-확인-전달)을 따른다.
+WIKI 경로와 연결 변경 내용을 확인한다. 공유 `project.json`이나 프로젝트의 `oneploom/cli.py`는 필요하지 않다. 로컬 DB가 없으면 새 작업 사본인지 확인한 뒤에만 준비한다. 이전 기록이 유실됐다면 기존 자료를 보존해 복구 상태를 확인한다. 일반 JSON 자동화에서는 `--input FILE|- --prepare --json`의 `plan_ref`를 실제 사용자 응답과 함께 `--apply --input FILE|- --json`으로 전달한다. 대화용 `--chat --json`에서는 확인할 후보를 `review_ref` 하나로 대조한다. 입력 형식은 [연결 준비의 입력과 확인 전달](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/entry.md#연결-준비의-입력과-확인-전달)을 따른다.
 
 `start`와 `resume`은 승인된 미완료 연결을 확인한 뒤 내부/외부 WIKI의 위치를 조회한다. `--preview`는 재개/저장 없이 조회한다. 현재 설치된 Codex에 프로젝트와 외부 WIKI를 전달하며, 모델과 설정의 기본값을 상속한다. `resume`의 ID/이름이 없으면 Codex의 해당 프로젝트 선택 화면을 사용하고, 명시했으면 대화 위치를 먼저 확인한다. 준비 결과를 실제 WIKI 접근 성공으로 표시하지 않는다. 공통 프로그램은 사용자 설치 영역에서 실행한다. 연결되지 않은 프로젝트는 같은 실행에서 WIKI 경로를 입력받고, 적용할 하네스 파일 범위를 확인한 뒤 Codex로 인계한다. 완료된 적용본은 사용자 편집을 보존해 재사용한다. WIKI 복원은 `reconstruct`로 별도 요청한다.
 

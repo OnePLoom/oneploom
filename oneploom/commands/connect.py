@@ -1,6 +1,7 @@
 """WIKI 연결의 미리보기, 계획 확인과 적용을 사람/JSON 입력으로 제공한다."""
 
 import json
+import re
 from pathlib import Path
 
 from ..errors import Problem
@@ -13,8 +14,8 @@ from ..projects.planning import connection_values
 from ..projects.store import parse_connection_change
 
 
-_CONNECTED = ("WIKI 연결을 저장하고 다시 확인했습니다. 열려 있는 Codex는 그대로 유지됩니다. "
-              "새 연결로 작업하려면 oneploom을 다시 실행해 주세요. 실행 권한은 현재 Codex 설정과 사용자의 선택을 따릅니다.")
+_CONNECTED = ("WIKI 연결을 저장하고 다시 확인했습니다. 열려 있는 Codex에서 새 WIKI를 사용할 수 있으면 "
+              "그 대화에서 계속하세요. 접근이 거부될 때만 Codex의 권한 안내를 확인하세요.")
 
 
 def read_request(args, stream):
@@ -25,7 +26,8 @@ def read_request(args, stream):
             data = read_json(args.input, stream)
         except (OSError, UnicodeError, ValueError, RecursionError) as error:
             raise Problem("invalid_connection_input", "연결 입력을 UTF-8 JSON 객체로 전달해 주세요. 입력 원문은 출력하지 않습니다.", 2) from error
-    allowed = {"project_root", "plan_ref", "decision", "evidence"} if args.apply else {
+    reference = "review_ref" if args.chat else "plan_ref"
+    allowed = {"project_root", reference, "decision", "evidence"} if args.apply else {
         "project_root", "wiki_root", "register_command", "initialize_local"}
     if args.cancel:
         allowed = {"project_root"}
@@ -39,8 +41,12 @@ def read_request(args, stream):
             raise Problem("invalid_connection_input", "등록과 최초 준비 여부에는 true 또는 false가 필요합니다.", 2)
     if data.get("register_command"):
         raise Problem("external_management_required", "명령 등록은 내려받은 배포 폴더에서 py -3 oneploom.py command install로 준비해 주세요. connect는 PATH를 변경하지 않으므로 register_command를 생략하고 다시 연결해 주세요.", 3)
-    if args.apply and not {"plan_ref", "decision", "evidence"} <= set(data):
-        raise Problem("connection_confirmation_required", "적용에는 준비한 plan_ref와 decision, 실제 응답의 evidence가 필요합니다.", 3)
+    if args.apply and not {reference, "decision", "evidence"} <= set(data):
+        raise Problem("connection_confirmation_required", f"적용에는 준비한 {reference}와 decision, 실제 응답의 evidence가 필요합니다.", 3)
+    if args.apply and args.chat:
+        value = data[reference]
+        if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+            raise Problem("invalid_plan_reference", "대화에서 확인한 review_ref를 그대로 전달해 주세요.", 2)
     return data
 
 
@@ -67,11 +73,15 @@ def _ready(root, connected, message, *, cleanup=True):
     return result, 0
 
 
-def _cancel_pending(root, interactive, stream, output):
+def _review(plan, chat):
+    return {"review_ref": plan.review_ref()} if chat else {"plan_ref": plan.reference()}
+
+
+def _cancel_pending(root, interactive, stream, output, *, chat):
     plan = connect.read_pending_request(root)
     if plan is None:
         return _result(root, "plan", "ready", "취소할 미확인 연결 계획이 없습니다. 기존 연결은 유지합니다."), 0
-    details = {"plan_ref": plan.reference()}
+    details = _review(plan, chat)
     _, before, after, *_ = parse_connection_change(plan.review.scope_json)
     details.update(previous_wiki_root=before.get("wiki_path"), wiki_root=after["wiki_path"])
     stale = plan.review.plans[0].decision_id is not None
@@ -80,7 +90,7 @@ def _cancel_pending(root, interactive, stream, output):
     result = _result(root, "plan", "needs_input", notice, **details)
     if not interactive:
         return result | {"reason": "connection_confirmation_required",
-                         "message": notice + " plan_ref를 실제 사용자 확인과 decision=cancelled로 connect --apply --input에 전달해 주세요."}, 3
+                         "message": notice + " 계획 확인값과 실제 사용자 응답, decision=cancelled를 같은 모드의 --apply --input에 전달해 주세요."}, 3
     print(f"프로젝트: {root}", file=output)
     if "wiki_root" in details:
         print(f"기존 WIKI: {details['previous_wiki_root'] or '없음'}\n계획한 WIKI: {details['wiki_root']}", file=output)
@@ -97,9 +107,17 @@ def _cancel_pending(root, interactive, stream, output):
 def run(root, args, data, stream, output):
     interactive = not args.json and args.input != "-" and stream.isatty()
     if args.cancel:
-        return _cancel_pending(root, interactive, stream, output)
+        return _cancel_pending(root, interactive, stream, output, chat=args.chat)
     if args.apply:
-        connected = connect.apply_request(root, data["plan_ref"], decision=data["decision"], evidence=data["evidence"])
+        if args.chat:
+            plan = connect.read_pending_request(root)
+            if plan is None or plan.review_ref() != data["review_ref"]:
+                raise Problem("plan_changed", "확인한 연결 계획이 남아 있지 않거나 달라졌습니다. "
+                              "connect --preview --json으로 현재 연결을 확인하고 이전 승인을 재사용하지 마세요.", 3)
+            reference = plan.reference()
+        else:
+            reference = data["plan_ref"]
+        connected = connect.apply_request(root, reference, decision=data["decision"], evidence=data["evidence"])
         if connected is None:
             return _result(root, "apply", "cancelled", "연결 계획을 취소했습니다. 기존 연결은 보존했습니다."), 4
         return _ready(root, connected, _CONNECTED)
@@ -154,7 +172,7 @@ def run(root, args, data, stream, output):
     notice = ("같은 위치에 다른 폴더가 있습니다. 기존 WIKI와 별개의 폴더로 연결합니다." if replacement
               else "연결 계획을 준비했습니다. 확인 전에는 새 연결을 적용하지 않습니다.")
     result = _result(root, "plan", "ready", notice,
-                     wiki_root=wiki_root, previous_wiki_root=previous, plan_ref=plan.reference(),
+                     wiki_root=wiki_root, previous_wiki_root=previous, **_review(plan, args.chat),
                      wiki_replaced=replacement,
                      wiki_location="internal" if internal else "external",
                      resume_policy="승인 뒤 중단되면 다음 시작/연결에서 같은 대상과 조건을 다시 확인하고 남은 저장만 이어갑니다.")
@@ -164,7 +182,7 @@ def run(root, args, data, stream, output):
         return result, 0
     if not interactive:
         return result | {"status": "needs_input", "reason": "connection_confirmation_required",
-                         "message": notice + " 준비한 plan_ref를 실제 사용자 선택과 함께 connect --apply --input에 전달해 주세요."}, 3
+                         "message": notice + " 준비한 계획의 확인값과 실제 사용자 선택을 같은 모드의 --apply --input에 전달해 주세요."}, 3
     print(f"프로젝트: {root}\n기존 WIKI: {previous or '없음'}\n사용할 WIKI: {wiki_root}", file=output)
     if replacement:
         print(notice, file=output)

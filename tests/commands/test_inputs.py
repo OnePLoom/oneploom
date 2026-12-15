@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from oneploom.commands import connect, initialize, management
+from oneploom.commands.arguments import parse_args
 from oneploom.errors import Problem
 
 
@@ -16,7 +17,7 @@ class JsonInputTests(unittest.TestCase):
         evidence = {"channel": "agent", "response": "확인했습니다. 연결 적용을 허용합니다."}
         return (
             (initialize.read_request, Namespace(input=source), {"plan_ref": {}, "evidence": evidence}),
-            (connect.read_request, Namespace(input=source, apply=False, cancel=False), {"wiki_root": "C:/문서/위키"}),
+            (connect.read_request, parse_args(["connect", "--input", str(source)]), {"wiki_root": "C:/문서/위키"}),
             (management.read_confirmation, Namespace(input=source),
              {"plan_ref": {}, "decision": "approved", "evidence": evidence}),
         )

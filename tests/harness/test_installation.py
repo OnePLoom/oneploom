@@ -144,7 +144,7 @@ class HarnessInstallationTests(ConnectedFixture, unittest.TestCase):
             self.assertEqual((self.root / name).read_bytes(), body)
         self.assertTrue(installation.read_installation(self.root).completed)
         instructions = (self.root / "AGENTS.md").read_text(encoding="utf-8")
-        for name in ("oneploom-write-tests", "oneploom-verify"):
+        for name in ("oneploom-connect", "oneploom-write-tests", "oneploom-verify"):
             self.assertIn(name, instructions)
             skill = self.root / ".agents/skills" / name / "SKILL.md"
             skill.write_bytes(skill.read_bytes() + "\n팀 추가 정책\n".encode())

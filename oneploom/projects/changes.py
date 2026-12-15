@@ -80,7 +80,7 @@ def check_planned_wiki(root, after, identity):
             raise
         raise Problem(error.reason, "계획한 WIKI 폴더가 없습니다. 원래 폴더를 되돌리거나 "
                       "oneploom connect --cancel로 남은 계획을 취소하고 다시 연결해 주세요.", 3) from error
-    if str(connection.wiki_root) != after["wiki_path"] or directory_identity(connection.wiki_root) != identity:
+    if str(connection.wiki_root) != after["wiki_path"] or directory_identity(connection.wiki_root, operating_root=True) != identity:
         raise Problem("connection_changed", "확인한 WIKI와 다른 폴더입니다. 기존 연결을 보존했습니다. "
                       "oneploom connect --cancel로 남은 계획을 취소하고 다시 연결해 주세요.", 3)
 
