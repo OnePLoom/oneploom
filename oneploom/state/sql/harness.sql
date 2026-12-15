@@ -68,6 +68,12 @@ CREATE TABLE harness_updates (
 );
 CREATE UNIQUE INDEX one_harness_update ON harness_updates((1)) WHERE outcome IS NULL;
 
+-- 해제가 확정된 설치만 다시 사용하지 않는다. 설치 승인, 저장 관측과 연결 이력은 남긴다.
+CREATE TABLE harness_detachments (
+    installation_id TEXT PRIMARY KEY NOT NULL REFERENCES harness_installations(task_id),
+    task_id TEXT NOT NULL REFERENCES harness_updates(task_id)
+);
+
 CREATE TABLE harness_images (
     task_id TEXT NOT NULL REFERENCES harness_updates(task_id),
     path TEXT NOT NULL,
@@ -79,7 +85,7 @@ CREATE TABLE harness_events (
     id INTEGER PRIMARY KEY,
     task_id TEXT NOT NULL REFERENCES harness_updates(task_id),
     event TEXT NOT NULL CHECK (event IN ('apply','retry','restore','writing','written','undoing','undone',
-                                      'verified','failed','applied','restored')),
+                                      'verified','failed','cleaning','applied','restored')),
     details TEXT NOT NULL CHECK (json_valid(details) AND json_type(details)='object'),
     recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

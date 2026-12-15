@@ -10,7 +10,12 @@ from ..state.database import inspect_database
 
 
 def require_stable(db):
-    if db.execute("SELECT 1 FROM harness_updates WHERE outcome IS NULL").fetchone():
+    pending = db.execute("SELECT json_extract(t.request_json,'$.operation') FROM harness_updates u "
+                         "JOIN tasks t ON t.id=u.task_id WHERE u.outcome IS NULL").fetchone()
+    if pending == ("project.detach",):
+        raise Problem("harness_detach_pending", "이 사본의 해제가 끝나지 않았습니다. oneploom detach --check로 "
+                      "상태와 가능한 다음 작업을 확인하세요.", 3)
+    if pending:
         raise Problem("harness_update_pending", "이 사본의 하네스 갱신이 끝나지 않았습니다. 같은 배포본에서 "
                       "oneploom.py update --check로 확인한 뒤 --retry 또는 --restore를 선택하세요.", 3)
 

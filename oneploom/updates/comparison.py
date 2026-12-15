@@ -16,6 +16,8 @@ from .merge import conflict, merge, text
 from .origin import Origin, origin
 
 
+OPERATION = "project.update"
+DETACH = "project.detach"
 HOOKS = ".codex/hooks.json"
 CONFIG = ".codex/config.toml"
 HANDLER = "oneploom/followup.py"
@@ -38,6 +40,7 @@ class Comparison:
     observed: dict
     before: dict
     after: dict
+    operation: str = OPERATION
 
     def details(self):
         return {"binding": self.origin.binding, "previous": self.origin.version, "release": self.release,

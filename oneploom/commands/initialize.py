@@ -86,7 +86,7 @@ def run(root, args, stream, output, *, connected=False):
         _, code = ensure_connection(root, stream, output)
         if code:
             return {"operation": "init", "stage": "connection", "status": "cancelled", "message": "최초 연결을 중단했습니다."}, code
-    plan = installation.read_installation(root, explainers=explainers)
+    plan = installation.read_installation(root, explainers=explainers, starting=connected)
     if plan is None and explainers and not args.apply and installation.read_installation(root):
         if (args.json or not stream.isatty()) and not args.prepare:
             raise Problem("extension_plan_required", "init --explainers --preview로 범위를 확인하고 "
