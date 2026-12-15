@@ -1,5 +1,6 @@
 """개발 작업본 진입: python -m oneploom.cli. 설치/기기 명령 등록은 별도다."""
 
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ from .commands import documents
 from .commands import backup, initialize, git, projects
 from .commands import reconstruct
 from .harness import followup
+from .harness.activity import using_harness
 from .codex.runtime import prepare_launch, run_launch
 from .codex.options import parse_options
 from .projects.connect import resume_connection
@@ -24,6 +26,11 @@ from .platforms.windows.paths import catalog_path
 
 
 def main(argv=None):
+    with ExitStack() as runtime:
+        return _run(argv, runtime)
+
+
+def _run(argv, runtime):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -61,6 +68,8 @@ def main(argv=None):
                     raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
                 path = choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout)
                 root = projects.selected_root(path, cwd)
+            if args.command in ("start", "resume", "followup", "init", "git", "connect"):
+                runtime.enter_context(using_harness(root))
             if args.command == "connect":
                 result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
             elif args.command == "backup":

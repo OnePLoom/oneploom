@@ -62,6 +62,28 @@ def analysis_ownership(source_ref: str):
 
 
 @contextmanager
+def harness_activity(identity, *, updating=False):
+    """동시에 열린 대화·훅은 같은 이름의 핸들을 유지한다. 마지막 프로세스 종료 때 사라진다.
+
+    진입과 갱신 사이의 경쟁은 호출자의 directory_ownership으로 막는다. 대화 중 파일과
+    작업 폴더 쓰기 잠금을 유지하지 않는다. 직접 실행한 외부 호스트의 종료는 별도로 확인한다.
+    """
+    api = _ownership_api()
+    name = "Global\\OnepLoom.Harness." + hashlib.sha256(identity.encode()).hexdigest()
+    ctypes.set_last_error(0)
+    marker = api.CreateMutexExW(None, name, 0, win32.SYNCHRONIZE)
+    error = ctypes.get_last_error()
+    if not marker:
+        raise Problem("harness_activity_unknown", "프로젝트 실행 여부를 확인하지 못했습니다. 현재 계정의 접근 권한을 확인하세요.", 3)
+    try:
+        if updating and error == win32.ERROR_ALREADY_EXISTS:
+            raise Problem("harness_in_use", "현재 프로젝트의 대화 또는 훅이 실행 중입니다. 해당 작업을 마친 뒤 다시 갱신하세요.", 3)
+        yield
+    finally:
+        close_handle(api, marker)
+
+
+@contextmanager
 def directory_ownership(path: Path):
     """실제 폴더의 소유를 얻고 이전 소유자의 비정상 종료 관측 여부를 반환한다.
 

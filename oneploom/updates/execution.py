@@ -1,0 +1,169 @@
+"""한 요청의 승인·실제 상태와 파일별 의도를 맞춘 뒤 단위별 반영 또는 역순 복원을 진행한다."""
+
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+
+from ..errors import Problem
+from ..harness.integration import read_source
+from ..plans.validation import json_object
+from ..platforms.windows.files import (directory_identity, observe_stream, protected_file,
+                                      protected_root, write_verified)
+from ..platforms.windows.ownership import directory_ownership, harness_activity
+from ..projects.exclusion import protected_state_exclusion
+from ..projects.loading import find_state_database
+from .comparison import Comparison, compare, unit
+from .host import verify_host
+from .records import Pending, UNITS, begin, read_pending
+
+
+def _changed(name):
+    return Problem("update_changed", f"{name}의 파일 식별이나 내용이 확인한 상태와 다릅니다. "
+                   "추가 편집을 별도로 보존하고 원래 파일과 승인 범위를 대조하세요. 같은 배포본에서 "
+                   "update --check로 다시 확인할 때까지 현재 파일과 복원 기록을 덮지 마세요.", 3)
+
+
+@dataclass(frozen=True)
+class Review:
+    plan: Comparison
+    pending: Pending | None
+    applied: frozenset
+
+    def reference(self, action):
+        intent = {"scope": self.plan.details(), "action": action, "applied": sorted(self.applied),
+                  "task": self.pending.task if self.pending else None,
+                  "revision": self.pending.revision if self.pending else 0}
+        return sha256(json_object(intent).encode()).hexdigest()
+
+    def actions(self):
+        if not self.pending:
+            return () if self.plan.origin.version == self.plan.release["version"] else ("apply",)
+        return ("restore",) if self.pending.restoring else ("retry", "restore")
+
+
+def inspect(root, release):
+    path = find_state_database(root)
+    if path is None:
+        raise Problem("update_install_required", "이 작업 사본에 설치 기록이 없습니다. 처음이면 oneploom init으로 준비하세요.", 3)
+    pending = read_pending(path)
+    if pending and release.options != pending.details["release"]:
+        raise Problem("update_release_changed", "중단된 갱신이 있습니다. 시작할 때 선택한 동일한 배포본에서 update --check를 실행하세요.", 3)
+    plan = compare(root, release, pending=pending)
+    applied = set()
+    if pending:
+        if pending.details != plan.details():
+            raise _changed("설치 기준 또는 연관 설정")
+        for name in plan.after:
+            actual, body = read_source(root, name)
+            before = plan.observed[name]
+            if not actual or (actual["identity"], actual["file_id"]) != (before["identity"], before["file_id"]):
+                raise _changed(name)
+            step = pending.steps.get(name)
+            if body == plan.after[name] and step in ("writing", "written", "undoing"):
+                applied.add(name)
+            elif actual != before or step == "written":
+                raise _changed(name)
+    return Review(plan, pending, frozenset(applied))
+
+
+def _verify(root, plan, applied, *, final=None):
+    """관측과 최종 판정 사이에 다른 쓰기가 끼지 않도록 기존 항목을 읽기 공유로 고정한다."""
+    with ExitStack() as handles:
+        for name, expected in plan.observed.items():
+            if not expected:
+                if read_source(root, name)[0] is not None:
+                    raise _changed(name)
+                continue
+            stream = handles.enter_context(protected_file(root / name, read_shared=True))
+            current, body = observe_stream(stream, root / name, read_content=True)
+            if name in applied:
+                if ((current.identity, current.file_id) != (expected["identity"], expected["file_id"])
+                        or body != plan.after[name]):
+                    raise _changed(name)
+            elif asdict(current) != expected:
+                raise _changed(name)
+        if final:
+            final()
+
+
+def _save(root, journal, name, applied, *, undo):
+    path = root / name
+    plan = journal.plan
+    expected = plan.observed[name]
+    current, target = plan.before[name], plan.after[name]
+    if undo:
+        current, target = target, current
+    with protected_file(path, write=True) as stream:
+        observed, body = observe_stream(stream, path, read_content=True)
+        if (body != current or observed.identity != expected["identity"] or observed.file_id != expected["file_id"]):
+            raise _changed(name)
+        journal.event("undoing" if undo else "writing", path=name)
+        try:
+            actual = write_verified(stream, path, target)
+        except OSError:
+            # 아직 동일한 배타 핸들을 유지한 처리 중 오류만 직전 상태로 돌릴 수 있다.
+            write_verified(stream, path, current)
+            journal.event("written" if undo else "undone", path=name)
+            raise
+        if undo:
+            applied.remove(name)
+        else:
+            applied.add(name)
+        journal.event("undone" if undo else "written", path=name, sha256=actual.sha256)
+
+
+def _operate(root, journal, applied, *, restore, notify):
+    plan = journal.plan
+    complete = []
+    for group in reversed(UNITS) if restore else UNITS:
+        names = sorted((k for k in plan.after if unit(k) == group), reverse=restore)
+        if not names:
+            continue
+        try:
+            for name in names:
+                if (name in applied) == restore:
+                    _save(root, journal, name, applied, undo=restore)
+            _verify(root, plan, applied)
+            journal.event("verified", unit=group, restore=restore)
+            complete.append(group)
+        except (Problem, OSError) as error:
+            notify(f"{group} 처리 실패. 확인된 묶음은 {', '.join(complete) or '없음'}입니다. 남은 반영을 멈춥니다.")
+            journal.event("failed", unit=group, reason=getattr(error, "reason", "io"))
+            if not restore:
+                for name in reversed(names):
+                    if name in applied:
+                        _save(root, journal, name, applied, undo=True)
+                _verify(root, plan, applied)
+                notify(f"{group}의 이번 변경을 직전 상태로 복원했습니다.")
+            raise
+
+
+def execute(root, release, action, reference, evidence, *, notify):
+    with (protected_root(root), directory_ownership(root),
+          harness_activity(directory_identity(root), updating=True), protected_state_exclusion(root)):
+        review = inspect(root, release)
+        if action not in review.actions() or reference != review.reference(action):
+            raise Problem("update_review_changed", "갱신 대상이나 선택이 달라졌습니다. update --check로 다시 확인하세요.", 3)
+        plan = review.plan
+        applied = set(review.applied)
+        restore = action == "restore"
+        if not review.pending:
+            verify_host(root, plan, previous=True)
+        _verify(root, plan, applied)
+        journal = begin(plan, review.pending, action, evidence, reference)
+        try:
+            _operate(root, journal, applied, restore=restore, notify=notify)
+            # 호스트 조회는 파일을 다시 여므로 배타 쓰기가 끝난 뒤 실행한다.
+            try:
+                verify_host(root, plan, previous=restore)
+            except Problem as error:
+                journal.event("failed", check="host", reason=error.reason)
+                raise
+            _verify(root, plan, applied, final=lambda: journal.finish(restore=restore))
+        except (OSError, Problem) as error:
+            reason = getattr(error, "reason", "update_io_failed")
+            cause = str(error) if isinstance(error, Problem) else "파일을 저장하지 못했습니다. 사용 중인 파일과 권한을 확인하세요."
+            choice = "--restore" if restore else "--retry 또는 --restore"
+            raise Problem(reason, f"{cause} 갱신 미완료. 같은 배포본의 update --check로 상태를 확인하고 "
+                          f"{choice}를 선택하세요. 완료 전에는 해당 하네스를 사용하지 마세요.", 3) from error
+        return "restored" if restore else "applied"

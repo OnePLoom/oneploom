@@ -60,3 +60,27 @@ CREATE TABLE harness_release (
     source_json TEXT NOT NULL CHECK (json_valid(source_json)),
     sha256 TEXT NOT NULL CHECK (length(sha256)=64)
 );
+
+-- 미완료 요청은 사본 하나에 하나다. 전환 중에는 직전의 기준이 계속 유효하다.
+CREATE TABLE harness_updates (
+    task_id TEXT NOT NULL PRIMARY KEY REFERENCES tasks(id),
+    outcome TEXT CHECK (outcome IN ('applied','restored'))
+);
+CREATE UNIQUE INDEX one_harness_update ON harness_updates((1)) WHERE outcome IS NULL;
+
+CREATE TABLE harness_images (
+    task_id TEXT NOT NULL REFERENCES harness_updates(task_id),
+    path TEXT NOT NULL,
+    original BLOB NOT NULL CHECK (typeof(original)='blob'),
+    PRIMARY KEY (task_id, path)
+);
+
+CREATE TABLE harness_events (
+    id INTEGER PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES harness_updates(task_id),
+    event TEXT NOT NULL CHECK (event IN ('apply','retry','restore','writing','written','undoing','undone',
+                                      'verified','failed','applied','restored')),
+    details TEXT NOT NULL CHECK (json_valid(details) AND json_type(details)='object'),
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX harness_event_order ON harness_events(task_id,id);

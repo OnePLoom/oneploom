@@ -16,12 +16,14 @@ from .arguments import Parser
 from .prompts import cleanup_notice, confirm
 from .inputs import read_json
 from .progress import Progress
+from . import update
 
 
 def parse_args(argv):
-    parser = Parser(prog="oneploom.py", description="내려받은 배포 자료로 사용자별 oneploom 명령을 관리합니다.", allow_abbrev=False)
+    parser = Parser(prog="oneploom.py", description="배포 자료로 사용자 명령과 프로젝트 하네스를 관리합니다.", allow_abbrev=False)
     parser.add_argument("--version", action="version", version=f"OnepLoom {__version__}")
     commands = parser.add_subparsers(dest="command")
+    update.add_parser(commands)
     command = commands.add_parser("command", help="현재 사용자 계정의 시작 명령 관리", allow_abbrev=False)
     actions = command.add_subparsers(dest="operation")
     for name, help_text in (("install", "명령 설치 또는 정상 등록 재사용"), ("repair", "손상된 명령을 새 환경으로 복구"), ("remove", "시작 명령 제거. 프로젝트와 WIKI는 보존")):
@@ -138,7 +140,8 @@ def main(argv=None, *, release_root=None):
         if release_root is None:
             raise Problem("release_required", "공식 배포 폴더의 oneploom.py를 실행해 주세요. 개발 코드만으로 설치 위치를 추정하지 않습니다.", 3)
         release = load_release(release_root)
-        result, code = run(args, release, sys.stdin, sys.stdout)
+        handler = update.run if args.command == "update" else run
+        result, code = handler(args, release, sys.stdin, sys.stdout)
     except Problem as error:
         code = error.code
         result = {"status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],
@@ -148,7 +151,9 @@ def main(argv=None, *, release_root=None):
     except Exception:
         code, result = 1, {"status": "error", "reason": "internal_error", "message": "관리 도중 내부 오류가 발생했습니다. 파일과 로컬 기록을 보존하고 사용한 관리 명령과 오류 코드 internal_error를 알려 주세요. 개인 경로나 입력 원문은 공유하지 마세요."}
     if args is not None:
-        result.setdefault("operation", f"command.{args.operation}")
+        if args.command == "update" and result.get("reason") == "user_cancelled":
+            result["message"] = "중단했습니다. 같은 배포본에서 update --check로 현재 상태와 복원 가능 여부를 확인하세요."
+        result.setdefault("operation", "project.update" if args.command == "update" else f"command.{args.operation}")
         result.setdefault("stage", "apply" if args.apply else "plan")
     json_output = args.json if args is not None else "--json" in argv
     if json_output:

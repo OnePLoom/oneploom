@@ -352,6 +352,21 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None, expla
         return result
 
 
+def read_release(db):
+    """완료한 갱신의 배포 입력만 다음 비교와 현재 설치 역할 확인에 사용한다."""
+    row = db.execute("SELECT r.task_id,r.version,r.source_json,r.sha256,u.outcome,"
+                     "json_extract(p.context_json,'$.source_sha256'),json_extract(p.context_json,'$.release.version') "
+                     "FROM harness_release r LEFT JOIN harness_updates u ON u.task_id=r.task_id "
+                     "LEFT JOIN tasks t ON t.id=r.task_id LEFT JOIN plans p ON p.id=t.current_change_plan_id").fetchone()
+    if not row:
+        return None
+    task, version, source, digest, outcome, expected, expected_version = row
+    if (outcome != "applied" or version != expected_version or digest != expected
+            or hashlib.sha256(source.encode()).hexdigest() != digest):
+        raise Problem("update_release_invalid", "프로젝트의 배포 기록과 검증한 입력이 일치하지 않습니다. 설치 기록을 확인하세요.", 3)
+    return task, version, json.loads(source)
+
+
 def available_git_skills(root, plan):
     """사용자가 같은 이름의 스킬을 두거나 편집한 경우 그 역할만 팀에 맡긴다."""
     if not plan or not plan.completed:
@@ -360,6 +375,13 @@ def available_git_skills(root, plan):
     names = set(scope["change"]["context"]["preserved"])
     names.update(item["details"]["path"] for item in scope["changes"])
     templates = bundle.git_assets()
+    with inspect_database(plan.state_path) as db:
+        current = read_release(db)
+    if current and plan.reference()["task_id"] in current[2]["installations"]:
+        # 기기에 등록된 명령과 현재 프로젝트에서 승인한 배포본의 버전이 다를 수 있다.
+        for name in templates:
+            if name in current[2]["assets"]:
+                templates[name] = current[2]["assets"][name].encode()
     roles = []
     for role, name in bundle.GIT_SKILLS.items():
         if name in names:
