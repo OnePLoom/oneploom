@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import os
 import unittest
 from unittest.mock import patch
@@ -91,6 +92,33 @@ class DetachExecutionTests(UpdateFixture, unittest.TestCase):
             self.run_action(review=review)
         self.assertIsNone(read_pending(self.path, operation=DETACH))
         self.assertTrue((self.root / DOCS).is_file())
+
+    def test_link_created_after_cleanup_preparation_keeps_the_held_file(self):
+        alias = self.base / "other.md"
+        prepare = removal.prepared_file_removal
+        held = []
+
+        @contextmanager
+        def link_before_removing(path, *, expected):
+            with prepare(path, expected=expected) as remove:
+                def remove_with_link():
+                    if not held:
+                        held.append(path)
+                        os.link(path, alias)
+                    remove()
+
+                yield remove_with_link
+
+        with patch.object(removal, "prepared_file_removal", link_before_removing), self.assertRaises(Problem) as caught:
+            self.run_action()
+        self.assertEqual(caught.exception.reason, "unsupported_file")
+        self.assertTrue(held[0].samefile(alias))
+        self.assertTrue(read_pending(self.path, operation=DETACH).cleaning)
+        alias.unlink()
+        review = execution.inspect_detach(self.root)
+        self.assertEqual(review.actions(), ("retry",))
+        self.assertEqual(self.run_action("retry", review=review), "applied")
+        self.assertFalse(held[0].exists())
 
     def test_updated_project_and_stop_during_cleanup(self):
         updated = self.original[DOCS] + b"\nNew version\n"
