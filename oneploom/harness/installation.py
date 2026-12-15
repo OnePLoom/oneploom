@@ -109,7 +109,7 @@ def inspect_assets(root, *, explainers=False, extension=False, git=False):
     return before, candidates, preserved
 
 
-def read_installation(root, *, explainers=False, git=False):
+def read_installation(root, *, explainers=False, git=False, check_files=True):
     """기본 설치와 각 선택 기능의 추가 계획을 구별한다."""
     path = find_state_database(root)
     if path is None:
@@ -139,7 +139,7 @@ def read_installation(root, *, explainers=False, git=False):
             raise Problem("harness_plan_pending", "기본 설치가 진행 중입니다. init으로 먼저 마친 뒤 "
                           "init --explainers로 설명 스킬을 추가하세요.", 3)
         return None
-    if explainers and completed and _read(root / bundle.EXPLAINER)[0] is None:
+    if check_files and explainers and completed and _read(root / bundle.EXPLAINER)[0] is None:
         raise Problem("explainer_missing", "설명 스킬 설치 기록과 파일이 다릅니다. "
                       "기존 변경을 확인하고 원본을 복구한 뒤 다시 확인하세요.", 3)
     return plan

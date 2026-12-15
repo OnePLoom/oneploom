@@ -59,8 +59,8 @@ def distribution(before, candidates, instructions_path):
     return {"files": generated, "hooks": entries, "template": template.decode(), "managed_block": managed}
 
 
-def hooks(before, config):
-    """공식 JSON에 누락된 전용 이벤트만 더한다. 기존 TOML/JSON 등록은 중복 실행하지 않는다."""
+def hook_settings(before, config):
+    """두 설정에서 OnepLoom 처리기로 들어오는 연결을 함께 찾는다."""
     try:
         value = {} if before is None else parse_json(before.decode("utf-8-sig"))
         settings = {} if config is None else tomllib.loads(config.decode("utf-8-sig"))
@@ -85,19 +85,25 @@ def hooks(before, config):
                             raise ValueError("hook command")
                         if handler.get("type") == "command" and command.split()[:2] == ["oneploom", "followup"]:
                             registered.setdefault(event, []).append((group, handler, command))
-        changed = False
-        for event, (matcher, mode) in HOOKS.items():
-            found = registered.get(event, [])
-            if found:
-                # 같은 역할의 사용자 수정 명령을 다른 공식 연결로 덮거나 하나 더 만들지 않는다.
-                if len(found) != 1:
-                    raise Problem("hooks_conflict", "같은 OnepLoom 복구 이벤트가 여러 출처에 있습니다. 중복 연결을 확인해 주세요.", 3)
-                continue
-            value.setdefault("hooks", {}).setdefault(event, []).append({
-                "matcher": matcher, "hooks": [{"type": "command", "command": "oneploom followup " + mode}]})
-            changed = True
-        if not changed:
-            return before
-        return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        return value, registered
     except (UnicodeError, ValueError, TypeError, RecursionError) as error:
         raise Problem("hooks_invalid", "기존 Codex hook 설정 형식을 확인해 주세요. 다른 설정을 덮어쓰지 않습니다.", 3) from error
+
+
+def hooks(before, config):
+    """공식 JSON에 누락된 전용 이벤트만 더한다. 기존 TOML/JSON 등록은 중복 실행하지 않는다."""
+    value, registered = hook_settings(before, config)
+    changed = False
+    for event, (matcher, mode) in HOOKS.items():
+        found = registered.get(event, [])
+        if found:
+            # 같은 역할의 사용자 수정 명령을 다른 공식 연결로 덮거나 하나 더 만들지 않는다.
+            if len(found) != 1:
+                raise Problem("hooks_conflict", "같은 OnepLoom 복구 이벤트가 여러 출처에 있습니다. 중복 연결을 확인해 주세요.", 3)
+            continue
+        value.setdefault("hooks", {}).setdefault(event, []).append({
+            "matcher": matcher, "hooks": [{"type": "command", "command": "oneploom followup " + mode}]})
+        changed = True
+    if not changed:
+        return before
+    return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
