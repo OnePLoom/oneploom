@@ -18,11 +18,12 @@ from ..platforms.windows.files import directory_identity, protected_directory
 from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.paths import local_app_data
 from ..platforms.windows.security import private_directory
+from ..releases.versions import version_key
 from ..state.database import inspect_database
 from ..state.initialization import initialize_database
 from .environment import inspect_environment, inspect_wheel
 from .files import observation
-from .registration import read_registration, registration_root
+from .registration import read_registration, registration_root, verified_registration
 from .store import CommandOperation, RegistrationJournal, prepare_registration, registration_task
 
 
@@ -108,6 +109,17 @@ def removed_root(root, identity):
     return False
 
 
+def _check_version(operation, installed, selected):
+    if installed == selected:
+        return
+    if operation != CommandOperation.UPDATE:
+        raise Problem("environment_version_changed", f"설치된 버전은 {installed}입니다. 갱신은 새 공식 ZIP의 command update로, "
+                      "복구는 설치된 버전의 공식 ZIP에서 command repair로 진행하세요.", 3)
+    current, target = version_key(installed), version_key(selected)
+    if target <= current or target[0] != current[0]:
+        raise Problem("update_version", "같은 주 버전의 더 높은 버전을 선택하세요. 현재 등록은 유지했습니다.", 3)
+
+
 def inspect_request(operation, wheel, *, wheel_sha256, version):
     """기록/폴더/환경을 만들지 않는 미리보기다. 명령 검사도 AI를 시작하지 않는다."""
     operation = CommandOperation(operation)
@@ -137,20 +149,25 @@ def inspect_request(operation, wheel, *, wheel_sha256, version):
         raise Problem("registration_owner_unknown", "기존 명령 파일의 소유를 확인하지 못했습니다. 자동으로 교체하지 않습니다.", 3)
     path_after, added = with_command_path(path_before, str(root / "bin"), remove=operation == CommandOperation.REMOVE,
                                           added=old["path"]["added"] if old else False)
+    previous_version = None
     if operation != CommandOperation.REMOVE:
         check_command_conflicts(root / "bin" / "oneploom.exe", path_after)
         wheel_observed = inspect_wheel(wheel, sha256=wheel_sha256, version=version)
         if old is not None:
+            records = [(journal, journal.record(), journal.effects()) for journal in find_records(root)]
+            _, _, previous_version = verified_registration(root, registered, receipt, records)
+            _check_version(operation, previous_version, version)
             try:
-                installed = inspect_environment(root / old["environment"], version=version)
+                installed = inspect_environment(root / old["environment"], version=previous_version)
                 healthy = command is not None and command.sha256 == old["command_sha256"] == installed.sha256
             except Problem as error:
                 if error.reason == "environment_version_changed":
                     raise  # 복구 요청을 버전 변경 허가로 바꾸지 않는다.
                 healthy = False
-            if healthy and path_before == path_after:
+            if healthy and path_before == path_after and version == previous_version:
                 return {"status": "unchanged", "reason": "command_ready", "root": str(root)}
-            if operation == CommandOperation.INSTALL:
+            if (operation == CommandOperation.INSTALL or operation == CommandOperation.UPDATE
+                    and (not healthy or version == previous_version)):
                 raise Problem("command_repair_required", "기존 명령에 복구가 필요합니다. 같은 배포본의 command repair를 실행해 주세요.", 3)
     else:
         wheel_observed = None
@@ -160,7 +177,8 @@ def inspect_request(operation, wheel, *, wheel_sha256, version):
             "path_before": asdict(path_before), "path_after": asdict(path_after), "path_added": added,
             "wheel": str(wheel) if wheel_observed else None,
             "wheel_observation": asdict(wheel_observed) if wheel_observed else None,
-            "version": version, "python": str(Path(sys.executable).resolve()), "cleanup": cleanup}
+            "version": version, "previous_version": previous_version,
+            "python": str(Path(sys.executable).resolve()), "cleanup": cleanup}
 
 
 def _check_package(record, version, wheel_sha256):

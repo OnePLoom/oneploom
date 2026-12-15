@@ -19,6 +19,7 @@ from ..state.database import SCHEMA_VERSION, transaction
 @unique
 class CommandOperation(StrEnum):
     INSTALL = "install"
+    UPDATE = "update"
     REPAIR = "repair"
     REMOVE = "remove"
 

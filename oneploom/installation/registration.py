@@ -6,8 +6,9 @@ from pathlib import Path
 import re
 
 from ..errors import Problem
-from ..platforms.windows.files import read_observed_file
+from ..platforms.windows.files import FileObservation, directory_identity, read_observed_file
 from ..platforms.windows.paths import user_program_files, windows_path
+from .store import EffectKind
 
 
 def registration_root() -> Path:
@@ -67,3 +68,25 @@ def read_registration(root: Path):
         raise Problem("registration_unavailable", "명령 등록 정보에 접근하지 못했습니다. 사용자 프로그램 폴더의 권한을 확인해 주세요.", 3) from error
     observed, body = read_observed_file(path)
     return parse_registration(body, root), observed
+
+
+def verified_registration(root, registered, receipt, records):
+    """동일한 폴더에서 완료한 작업과 등록 파일에 근거해 설치 버전을 확인한다."""
+    if (registered is not None and "pending" in registered
+            or any(record["detached_at"] is None and effects for _, record, effects in records)):
+        raise Problem("registration_pending", "이전 명령 관리 작업을 먼저 재개해 주세요.", 3)
+    actual_identity = directory_identity(root)
+    completed = [(journal, record, effects) for journal, record, effects in records
+                 if record["detached_at"] is not None and any(e["kind"] == EffectKind.DIRECTORY
+                    and e["intent"]["path"] == str(root) and e["result"] == {"identity": actual_identity} for e in effects)]
+    current = registered["current"] if registered else None
+    matching = [(journal, record, effects) for journal, record, effects in completed if any(
+        e["kind"] == EffectKind.VERIFICATION and e["result"] == {"matched": True} and e["intent"]["current"] == current
+        for e in effects)]
+    if not matching:
+        raise Problem("registration_owner_unknown", "현재 등록의 완료 기록을 확인할 수 없습니다. 등록 파일과 관리 기록을 보존해 주세요.", 3)
+    produced = [FileObservation(**e["result"]["observation"]) for _, _, effects in completed for e in effects
+                if e["kind"] in (EffectKind.FILE, EffectKind.DETACH) and e["result"] and e["result"].get("observation")]
+    if receipt is not None and not any(item == receipt for item in produced):
+        raise Problem("registration_changed", "현재 등록 정보가 완료 기록과 다릅니다. 원본을 보존하고 등록 상태를 확인하세요.", 3)
+    return completed, produced, matching[-1][1]["context"]["version"]

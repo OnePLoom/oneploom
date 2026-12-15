@@ -1,4 +1,4 @@
-"""외부 관리 도구의 사용자 명령 설치/복구/제거 입력과 결과 안내."""
+"""외부 관리 도구의 사용자 명령 설치/갱신/복구/제거 입력과 결과 안내."""
 
 import json
 from pathlib import Path
@@ -26,7 +26,10 @@ def parse_args(argv):
     update.add_parser(commands)
     command = commands.add_parser("command", help="현재 사용자 계정의 시작 명령 관리", allow_abbrev=False)
     actions = command.add_subparsers(dest="operation")
-    for name, help_text in (("install", "명령 설치 또는 정상 등록 재사용"), ("repair", "손상된 명령을 새 환경으로 복구"), ("remove", "시작 명령 제거. 프로젝트와 WIKI는 보존")):
+    for name, help_text in (("install", "명령 설치 또는 정상 등록 재사용"),
+                            ("update", "현재 계정의 명령을 이 배포본으로 갱신"),
+                            ("repair", "손상된 명령을 새 환경으로 복구"),
+                            ("remove", "시작 명령 제거. 프로젝트와 WIKI는 보존")):
         action = actions.add_parser(name, help=help_text, description=help_text, allow_abbrev=False)
         mode = action.add_mutually_exclusive_group()
         mode.add_argument("--preview", action="store_true", help="기록을 만들지 않는 현재 상태 확인")
@@ -60,9 +63,10 @@ def read_confirmation(args, stream):
 
 
 def _changes(context):
-    """사람과 자동화에 같은 설치/제거 대상과 PATH 영향을 전달한다."""
+    """사람과 자동화에 같은 등록 대상과 PATH 영향을 전달한다."""
     path_changed = context["path_before"] != context["path_after"]
     return {"command": str(Path(context["root"]) / "bin" / "oneploom.exe"),
+            "installed": context["previous_version"], "selected": context["version"],
             "path_entry": str(Path(context["root"]) / "bin"),
             "path_action": ("remove" if context["operation"] == "remove" else "add") if path_changed else "keep",
             "environments_to_remove": [str(Path(context["root"]) / item["relative"]) for item in context["cleanup"]]}
@@ -98,8 +102,10 @@ def run(args, release, stream, output):
                            "registration_root": record["root"], "plan_ref": plan.reference(), "changes": changes,
                            "message": "현재 사용자 계정의 명령 파일과 PATH 변경 확인이 필요합니다. plan_ref와 실제 응답을 같은 관리 명령의 --apply --input으로 전달해 주세요."}, 3
         if not approved:
-            operation = {"install": "설치", "repair": "복구", "remove": "제거"}[args.operation]
+            operation = {"install": "설치", "update": "갱신", "repair": "복구", "remove": "제거"}[args.operation]
             print(f"\nOnepLoom {operation}\n\n  설치 위치: {record['root']}\n  적용 범위: 현재 Windows 계정의 모든 프로젝트", file=output)
+            if args.operation == "update":
+                print(f"  명령 버전: {changes['installed']} → {changes['selected']}", file=output)
             action = {"add": "추가", "remove": "제거", "keep": "유지"}[changes["path_action"]]
             print(f"  사용자 PATH: {changes['path_entry']} ({action})\n\n프로젝트와 WIKI는 변경하지 않습니다.", file=output)
             if args.operation == "remove":

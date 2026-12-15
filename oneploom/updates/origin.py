@@ -3,13 +3,13 @@
 from dataclasses import dataclass
 from pathlib import Path
 import base64
-import re
 
 from ..errors import Problem
 from ..harness import bundle, installation
 from ..platforms.windows.files import directory_identity
 from ..projects.loading import load_connection
 from ..projects.store import read_settings, pending_connection_tasks
+from ..releases.versions import version_key
 from ..state.database import inspect_database
 
 
@@ -28,14 +28,6 @@ class Origin:
 def _unknown():
     return Problem("update_baseline_unknown", "이 작업 사본에서 이전 배포 기준과 소유 범위를 확인할 수 없습니다. "
                    "원본을 유지했습니다. 최초 설치 기록이 있는 사본에서 갱신하거나 팀의 적용본을 사용해 주세요.", 3)
-
-
-def version_key(value):
-    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:(\.dev|a|b|rc)(\d+))?", value)
-    if not match:
-        raise Problem("update_version", "지원되는 배포 버전과 현재 설치의 호환 조건을 확인해 주세요.", 3)
-    major, minor, patch, phase, number = match.groups()
-    return int(major), int(minor), int(patch), (".dev", "a", "b", "rc", None).index(phase), int(number or 0)
 
 
 def origin(root):
