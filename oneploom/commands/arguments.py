@@ -130,6 +130,14 @@ def parse_args(argv):
     git.add_argument("--apply", metavar="SHA256", help="방금 검토한 계획의 식별값으로 적용")
     git.add_argument("--check", type=int, metavar="ID", help="저장한 PR 작업의 실제 상태 확인")
     git.set_defaults(select=False)
+    update = commands.add_parser("update", help="공식 배포본으로 사용자 명령과 현재 하네스 갱신",
+                                 description="계정의 명령과 현재 프로젝트의 하네스 적용을 따로 확인합니다.",
+                                 allow_abbrev=False)
+    update_mode = update.add_mutually_exclusive_group()
+    update_mode.add_argument("--check", action="store_true", help="공식 호환 버전과 현재 명령만 비교")
+    update_mode.add_argument("--retry", action="store_true", help="현재 프로젝트에서 중단한 하네스 갱신 재시도")
+    update_mode.add_argument("--restore", action="store_true", help="중단한 하네스 갱신 직전 상태로 복원")
+    update.add_argument("--json", action="store_true", help="--check 결과를 JSON으로 반환")
     backup = commands.add_parser("backup", help="프로젝트 복구 자료의 로컬 백업과 별도 복원 검사",
                                  description="현재 DB와 재개 파일만 다룹니다. 코드와 WIKI 전체는 포함하지 않습니다.",
                                  allow_abbrev=False)
@@ -175,6 +183,8 @@ def parse_args(argv):
             parser.error("separator")
     args = parser.parse_args(tokens)
     args.forwarded = forwarded
+    if args.command == "update" and args.json and not args.check:
+        parser.error("update json requires check")
     if args.command == "projects" and args.action is None:
         projects.print_help()
         return None

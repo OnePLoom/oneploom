@@ -111,15 +111,31 @@ py -3 -B -m oneploom.cli docs --project "C:\Projects\sample" --role requirements
 
 ## 사용자 명령의 개발 후보
 
+첫 정식 릴리스는 아직 게시되지 않았다. 출시 후에는 [공식 릴리스](https://github.com/OnePLoom/oneploom/releases)의 PowerShell 블록을 한 번 실행해 설치한다. Windows의 Python 3.13 이상이 필요하다. 도구와 ZIP을 검증한 뒤 현재 계정의 설치 위치와 PATH 변경을 보여 준다. 출처가 불분명한 명령은 실행하지 않는다.
+
+이미 설치했다면 평소에는 프로젝트에서 `oneploom`으로 시작한다. 평소 실행 중에는 업데이트를 조회하지 않는다.
+
+```powershell
+oneploom update --check
+oneploom update
+```
+
+- `--check`는 현재 명령과 최신 호환 정식 버전만 비교한다. 서버에 연결하지 못하면 확인 실패를 알린다.
+- `update`는 사용자 명령을 갱신한다. 프로젝트에서 실행하면 현재 하네스의 변경을 따로 보고 선택할 수 있다. Enter로 취소하면 해당 변경은 적용하지 않는다. 다른 프로젝트와 WIKI는 바꾸지 않는다.
+- 명령 갱신이 중단되면 같은 명령으로 이어간다. 시작 명령을 실행할 수 없으면 같은 버전의 ZIP에서 `command update`를 사용한다. 프로젝트 하네스는 `oneploom update --retry`로 이어가거나 `oneploom update --restore`로 갱신 직전 상태를 복원한다.
+
+### 직접 받은 배포본으로 명령 관리
+
 [배포 자료의 개발 빌드](CONTRIBUTING.md#배포-자료의-개발-빌드)로 만든 `oneploom-<version>.zip`을 새 폴더에 풀고 그 위치에서 실행한다. 아직 공개 릴리스나 전체 프로젝트 설치 안내는 아니다.
 
 ```powershell
 py -3 -B .\oneploom.py command install
+py -3 -B .\oneploom.py command update
 py -3 -B .\oneploom.py command repair
 py -3 -B .\oneploom.py command remove
 ```
 
-처음 설치하면 Windows가 알려주는 현재 사용자 프로그램 폴더 아래에 전용 Python 환경과 `oneploom` 명령을 준비하고 사용자 PATH에 명령 위치를 추가한다. 정상 등록은 재사용한다. 설치 확인은 `[y/n, Enter=진행]`, 손상 복구와 제거 확인은 `[y/n, Enter=취소]`다. 제거에는 `y` 또는 `yes`를 직접 입력해야 하며, 프로젝트와 WIKI는 보존한다. 사용 중이거나 사용자가 변경한 실행 환경도 보존하고 남은 위치를 안내한다.
+처음 설치하면 Windows가 알려주는 현재 사용자 프로그램 폴더 아래에 전용 Python 환경과 `oneploom` 명령을 준비하고 사용자 PATH에 명령 위치를 추가한다. 정상 등록은 재사용한다. 설치 확인은 `[y/n, Enter=진행]`, 갱신·손상 복구와 제거 확인은 `[y/n, Enter=취소]`다. 제거에는 `y` 또는 `yes`를 직접 입력해야 하며, 프로젝트와 WIKI는 보존한다. 사용 중이거나 사용자가 변경한 실행 환경도 보존하고 남은 위치를 안내한다.
 
 중단되면 같은 관리 명령으로 상태를 다시 확인한다. 새 PATH를 받지 못한 터미널에서는 새 창을 열거나 완료 안내의 명령 전체 경로를 사용한다. 관리 도구는 Codex의 모델/권한이나 전역 설정을 변경하지 않는다. `--preview`로 기록 없이 현재 상태를 확인할 수 있으며, 자동화의 준비/확인/적용 입력과 남은 검증은 [명령 관리](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/management.md)를 따른다.
 

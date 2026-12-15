@@ -15,7 +15,7 @@ def main():
             raise Problem("invalid_input", "최초 설치 명령은 추가 인자 없이 실행하세요.", 2)
         print("OnepLoom 공식 배포본을 확인합니다.", flush=True)
         asset = select_release()
-        print(f"호환 버전 {asset.version}을 받아 확인합니다.", flush=True)
+        print(f"호환 버전 {asset.version}을 받아 확인합니다. (조회 시각 {asset.checked_at})", flush=True)
         with open_manager(asset) as run:
             return run("command", "install")
     except Problem as error:

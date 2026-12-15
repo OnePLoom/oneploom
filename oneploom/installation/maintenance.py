@@ -113,7 +113,7 @@ def _sweep(root, journals, progress):
     return {"status": "pending" if retained else "complete", "removed": removed, "retained": retained}
 
 
-def cleanup_registration(root, *, progress=None):
+def cleanup_registration(root, *, progress=None, pending_only=False):
     """완료 적용을 반복하지 않는 후처리. 실패해도 설치 결과와 필요한 자료를 보존한다."""
     try:
         with directory_ownership(local_app_data()):
@@ -122,6 +122,9 @@ def cleanup_registration(root, *, progress=None):
             except FileNotFoundError:
                 return {"status": "complete", "removed": 0, "retained": []}
             with protected_directory(root):
-                return _sweep(root, find_records(root), progress)
+                journals = find_records(root)
+                if pending_only and not any(journal.has_retained_files() for journal in journals):
+                    return {"status": "complete", "removed": 0, "retained": []}
+                return _sweep(root, journals, progress)
     except (Problem, OSError, sqlite3.Error) as error:
         return {"status": "pending", "removed": 0, "retained": [{"reason": _reason(error)}]}

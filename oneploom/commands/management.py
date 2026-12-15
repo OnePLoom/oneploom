@@ -114,7 +114,8 @@ def run(args, release, stream, output):
                     print(f"제거할 실행 환경: {path}", file=output)
             print("중단되면 같은 관리 명령으로 재개할 수 있습니다.", file=output)
             print("진행률은 각 줄의 작업 기준이며, 남은 시간을 뜻하지 않습니다.", file=output)
-            answer, agreed = confirm(stream, output, f"{operation}를 진행할까요?", default=args.operation == "install")
+            question = "갱신을 진행할까요?" if args.operation == "update" else f"{operation}를 진행할까요?"
+            answer, agreed = confirm(stream, output, question, default=args.operation == "install")
             plan, decision = confirm_request(plan.reference(), operation=args.operation, release=release,
                                               decision="approved" if agreed else "cancelled",
                                               evidence={"channel": "terminal", "response": answer})
@@ -127,6 +128,8 @@ def run(args, release, stream, output):
     notified = notify_environment() if not result.get("previously_completed") else None
     retained = result.get("retained_environments", [])
     message = "명령 등록을 확인했습니다. 새 환경을 받는 터미널에서 oneploom을 실행하거나 표시한 명령의 전체 경로를 사용해 주세요."
+    if args.operation == "update":
+        message = f"현재 계정의 OnepLoom 명령을 {release.version} 버전으로 갱신했습니다."
     if args.operation == "remove":
         message = "시작 명령 제거를 확인했습니다. 프로젝트와 WIKI는 보존했습니다."
         if retained:
