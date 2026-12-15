@@ -42,7 +42,8 @@ class Comparison:
     def details(self):
         return {"binding": self.origin.binding, "previous": self.origin.version, "release": self.release,
                 "inputs": self.observed, "source_sha256": sha256(json_object(self.source).encode()).hexdigest(),
-                "outputs": {name: sha256(body).hexdigest() for name, body in self.after.items()}}
+                "outputs": {name: sha256(body).hexdigest() if body is not None else None
+                            for name, body in self.after.items()}}
 
 
 def _instructions(basis, body, template):

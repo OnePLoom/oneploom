@@ -1,0 +1,57 @@
+import json
+import os
+import unittest
+
+from oneploom.errors import Problem
+from oneploom.harness import bundle
+from oneploom.updates.comparison import HANDLER, HOOKS
+from oneploom.updates.detach import compare_detach
+from .fixtures import DOCS, UpdateFixture
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 설치 사본")
+class DetachPlanTests(UpdateFixture, unittest.TestCase):
+    def test_shared_files_and_later_edits(self):
+        hooks = self.root / HOOKS
+        hooks.parent.mkdir(exist_ok=True)
+        hooks.write_bytes(b'{"hooks":{"Stop":[]}}')
+        self.install(explainers=True)
+        instructions = self.root / "AGENTS.md"
+        instructions.write_bytes(instructions.read_bytes() + b"Team addition\r\n")
+        value = json.loads(hooks.read_bytes())
+        value["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "custom"}]})
+        hooks.write_text(json.dumps(value), encoding="utf8")
+        plan = compare_detach(self.root)
+        self.assertEqual(plan.after["AGENTS.md"], b"# Team\r\nTeam addition\r\n")
+        self.assertEqual(json.loads(plan.after[HOOKS]), {"hooks": {"Stop": value["hooks"]["Stop"]}})
+        self.assertIsNone(plan.after[bundle.EXPLAINER])
+        self.assertIsNone(plan.after[HANDLER])
+        self.assertIn(bundle.BEGIN.encode(), instructions.read_bytes())
+
+    def test_reused_team_assets_are_not_owned(self):
+        for name, body in bundle.assets().items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+        self.install()
+        self.assertEqual(set(compare_detach(self.root).after), {"AGENTS.md", HOOKS})
+
+    def test_same_name_replacement_and_customization_stop_planning(self):
+        self.install()
+        path = self.root / DOCS
+        path.write_bytes(self.original[DOCS] + b"Team edit")
+        with self.assertRaisesRegex(Problem, "SKILL.md"):
+            compare_detach(self.root)
+        path.rename(path.with_name("team.md"))
+        path.write_bytes(self.original[DOCS])
+        with self.assertRaisesRegex(Problem, "SKILL.md"):
+            compare_detach(self.root)
+        self.assertTrue((self.root / HANDLER).is_file())
+
+    def test_user_hook_must_keep_its_handler(self):
+        config = self.root / ".codex/config.toml"
+        config.parent.mkdir(exist_ok=True)
+        config.write_bytes(b'[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype="command"\ncommand="oneploom followup session-start"\n')
+        self.install()
+        with self.assertRaisesRegex(Problem, "처리기"):
+            compare_detach(self.root)

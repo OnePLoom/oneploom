@@ -23,6 +23,7 @@ class Origin:
     template: bytes
     managed_block: bool
     hook_entries: dict
+    plans: dict
 
 
 def _unknown():
@@ -30,14 +31,16 @@ def _unknown():
                    "원본을 유지했습니다. 최초 설치 기록이 있는 사본에서 갱신하거나 팀의 적용본을 사용해 주세요.", 3)
 
 
-def origin(root):
+def origin(root, *, detaching=False):
     connection = load_connection(root)
     base = installation.read_installation(root)
     if not base:
+        if detaching:
+            return None
         raise _unknown()
     plans = {base.reference()["task_id"]: base}
     for options in ({"git": True}, {"explainers": True}):
-        extension = installation.read_installation(root, **options)
+        extension = installation.read_installation(root, check_files=not detaching, **options)
         if extension:
             plans[extension.reference()["task_id"]] = extension
     if not all(p.completed for p in plans.values()):
@@ -55,7 +58,7 @@ def origin(root):
     context = base.scope()["change"]["context"]
     try:
         name = context["instructions_path"]
-        if name not in ("AGENTS.override.md", "AGENTS.md"):
+        if not detaching and name not in ("AGENTS.override.md", "AGENTS.md"):
             raise _unknown()
         if latest:
             source = latest[2]
@@ -77,9 +80,10 @@ def origin(root):
                 assets[path] = base64.b64decode(part["candidates"][path], validate=True)
             if version_key(part["version"]) > version_key(version):
                 version = part["version"]
-        if not set(bundle.assets()) <= set(assets) or set(assets) - set(bundle.assets(explainers=True, git=True)):
+        if ((not detaching and not set(bundle.assets()) <= set(assets))
+                or set(assets) - set(bundle.assets(explainers=True, git=True))):
             raise _unknown()
         return Origin(base.state_path, binding, version, assets, name, source["template"].encode(),
-                      source["managed_block"], source["hooks"])
+                      source["managed_block"], source["hooks"], plans)
     except (ValueError, KeyError, AttributeError, TypeError) as error:
         raise _unknown() from error
