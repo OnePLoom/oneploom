@@ -577,8 +577,19 @@ def prepared_file_removal(path: Path, *, expected: FileObservation):
         with checked_stream(api, handle, path) as stream:
             if observe_stream(stream, path)[0] != expected:
                 raise Problem("file_changed", "제거 대상이 기록 이후 변경됐습니다. 현재 파일을 보존합니다.", 3)
-            check_data_streams(path)
-            yield lambda: _mark_deleted(api, msvcrt.get_osfhandle(stream.fileno()))
+            check_data_streams(path, api=api)
+
+            def remove():
+                # 다른 파일의 준비와 기록이 끝날 때까지 링크 수와 추가 스트림은 고정되지 않는다.
+                current = msvcrt.get_osfhandle(stream.fileno())
+                with protected_parents(api, path):
+                    check_handle(api, current, path, directory=False)
+                    if _observed_identity(api, current) != expected.identity:
+                        raise Problem("file_changed", "제거 준비 후 파일 식별이 달라졌습니다. 현재 파일을 보존합니다.", 3)
+                    check_data_streams(path, api=api)
+                    _mark_deleted(api, current)
+
+            yield remove
 
 
 def remove_empty_directory(path: Path, *, expected_identity: str):

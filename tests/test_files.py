@@ -65,6 +65,18 @@ class FileTests(unittest.TestCase):
         self.assertEqual(caught.exception.reason, "file_link_unverified")
         self.assertTrue(alias.samefile(self.path))
 
+    def test_removal_keeps_file_when_final_stream_check_fails(self):
+        from oneploom.platforms.windows import metadata
+
+        expected = files.observe_file(self.path)
+        unavailable = Problem("state_metadata_unavailable", "stream query failed")
+        with patch.object(metadata, "check_data_streams", side_effect=[None, unavailable]):
+            with files.prepared_file_removal(self.path, expected=expected) as remove:
+                with self.assertRaises(Problem) as caught:
+                    remove()
+        self.assertIs(caught.exception, unavailable)
+        self.assertEqual(self.path.read_bytes(), self.original)
+
     def test_operating_root_reads_writes_without_opening_ancestors(self):
         original_open = files.open_existing
         def limited(api, path, **kwargs):
