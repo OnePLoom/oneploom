@@ -11,31 +11,12 @@ from uuid import UUID
 from ..errors import Problem
 from ..platforms.windows.files import (candidate_file, directory_identity, observe_stream,
                                       prepared_file_removal, protected_directory, protected_file, read_observed_file, verified_file)
+from ..platforms.windows.files import write_verified as _write_body
 from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.security import check_private_child, private_directory
 from ..projects.exclusion import protected_state_exclusion
 from ..wiki.registration import MAP_CHANGE, registered_content
 from .edit_records import EditPhase, FileEditJournal, observation
-
-
-def _write_body(stream, path, content):
-    """전체 쓰기, 길이 조정, 디스크 flush와 같은 핸들의 재읽기를 순서대로 확인한다."""
-    original, _ = observe_stream(stream, path)
-    stream.seek(0)
-    view = memoryview(content)
-    offset = 0
-    while offset < len(view):
-        written = stream.write(view[offset:])
-        if type(written) is not int or not 0 < written <= len(view) - offset:
-            raise OSError("incomplete file write")
-        offset += written
-    stream.truncate(len(content))
-    stream.flush()
-    os.fsync(stream.fileno())
-    actual, body = observe_stream(stream, path, read_content=True)
-    if (actual.identity, actual.file_id) != (original.identity, original.file_id) or body != content:
-        raise Problem("file_edit_verification_failed", "저장한 파일의 식별 또는 본문이 다릅니다. 복구 기록을 보존합니다.", 3)
-    return actual
 
 
 @contextmanager

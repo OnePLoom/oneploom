@@ -1,10 +1,8 @@
 """설치 계획에서 실제로 배치한 자산과 별도로 보존한 공식 생성 입력만 사용한다."""
 
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
 import base64
-import json
 import re
 
 from ..errors import Problem
@@ -56,20 +54,19 @@ def origin(root):
         saved = read_settings(db, root=root)
         if next(pending_connection_tasks(db), None) is not None:
             raise Problem("connection_plan_pending", "진행 중인 WIKI 연결을 마치거나 취소한 뒤 갱신하세요.", 3)
-        latest = db.execute("SELECT task_id,version,source_json,sha256 FROM harness_release").fetchone()
+        latest = installation.read_release(db)
+        last_outcome = db.execute("SELECT MAX(id) FROM harness_events WHERE event IN ('applied','restored')").fetchone()[0]
     binding = {"project_root": str(root), "project_id": saved.project_id, "root_id": directory_identity(root),
                "db_id": base.review.db_id, "wiki_id": directory_identity(connection.wiki_root),
                "revision": saved.revision, "installations": {key: plan.review.sha256 for key, plan in plans.items()},
-               "release": latest[0] if latest else None}
+               "release": latest[0] if latest else None, "last_outcome": last_outcome}
     context = base.scope()["change"]["context"]
     try:
         name = context["instructions_path"]
         if name not in ("AGENTS.override.md", "AGENTS.md"):
             raise _unknown()
         if latest:
-            if sha256(latest[2].encode()).hexdigest() != latest[3]:
-                raise _unknown()
-            source = json.loads(latest[2])
+            source = latest[2]
             version = latest[1]
             if not set(source["installations"]) <= set(plans) or base.reference()["task_id"] not in source["installations"]:
                 raise _unknown()

@@ -106,7 +106,7 @@ def validate_asset(name, body):
             raise conflict(name, "스킬의 이름 또는 설명이 일치하지 않습니다.")
 
 
-def compare(root, release):
+def compare(root, release, *, pending=None):
     basis = origin(root)
     if version_key(release.version) < version_key(basis.version):
         raise Problem("update_older_release", "설치 기준보다 오래된 배포본입니다. 같은 버전 또는 이후 릴리스를 선택하세요.", 3)
@@ -115,6 +115,13 @@ def compare(root, release):
     observed, bodies = {}, {}
     for name in (*basis.assets, HOOKS, CONFIG, "AGENTS.override.md", "AGENTS.md"):
         observed[name], bodies[name] = read_source(root, name)
+    if pending:
+        # 중단 후 현재 파일을 새 사용자 편집으로 섞지 않는다. 실제 대조는 실행 직전에 한 번 더 한다.
+        for name, original in pending.images.items():
+            expected = pending.details["inputs"].get(name)
+            if (name not in bodies or not expected or sha256(original).hexdigest() != expected["sha256"]):
+                raise Problem("update_image_invalid", "직전 파일 사본이 계획과 일치하지 않습니다. 기록을 보존해 주세요.", 3)
+            bodies[name], observed[name] = original, expected
     active = "AGENTS.override.md" if bodies["AGENTS.override.md"] is not None else "AGENTS.md"
     if active != basis.instructions:
         raise conflict(active, "우선 지침이 달라졌습니다. 실제 사용할 지침을 확인하세요.")

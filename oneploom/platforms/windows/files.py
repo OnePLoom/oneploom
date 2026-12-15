@@ -746,6 +746,25 @@ def place_verified_file(source: Path, destination: Path, *, expected: FileObserv
         raise Problem("file_place_failed", "배치 또는 저장 확인에 실패했습니다. 실제 후보와 대상 위치를 대조해 주세요.", 3) from error
 
 
+def write_verified(stream, path, content):
+    """전체 쓰기, 길이 조정, 디스크 flush와 같은 핸들의 재읽기를 순서대로 확인한다."""
+    original, _ = observe_stream(stream, path)
+    stream.seek(0)
+    view = memoryview(content)
+    offset = 0
+    while offset < len(view):
+        written = stream.write(view[offset:])
+        if type(written) is not int or not 0 < written <= len(view) - offset:
+            raise OSError("incomplete file write")
+        offset += written
+    stream.truncate(len(content))
+    stream.flush()
+    os.fsync(stream.fileno())
+    actual, body = observe_stream(stream, path, read_content=True)
+    if (actual.identity, actual.file_id) != (original.identity, original.file_id) or body != content:
+        raise Problem("file_edit_verification_failed", "저장한 파일의 식별 또는 본문이 다릅니다. 복구 기록을 보존합니다.", 3)
+    return actual
+
 def _hash_content(stream):
     """본문만 순회해 해시와 실제 읽은 바이트 수를 반환하고 원래 읽기 위치를 복원한다."""
     position = stream.tell()

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..errors import Problem
+from ..harness.activity import require_stable
 from ..plans.models import PlanDecision
 from ..plans.store import read_current_decision
 from ..platforms.windows.files import directory_identity, protected_directory
@@ -40,6 +41,7 @@ class Relocation:
 
 
 def _check_pending(db):
+    require_stable(db)
     for (plan_id,) in db.execute("SELECT plan_id FROM harness_installations WHERE completed_at IS NULL"):
         decision = read_current_decision(db, plan_id)
         if not decision or decision[3] != PlanDecision.CANCELLED:
