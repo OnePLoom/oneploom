@@ -10,15 +10,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from oneploom.harness import analysis
-from tests.projects.test_changes import ConnectionFixture
+from tests.projects.fixtures import ConnectedFixture
 from tests.harness.test_integration import proposal
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 출력 핸들과 실제 프로세스 종료")
-class AnalysisOutputTests(ConnectionFixture, unittest.TestCase):
+class AnalysisOutputTests(ConnectedFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.old.mkdir()
         (self.root / ".gitignore").write_text("/.oneploom/\n", encoding="utf-8")
 
     def test_child_stdout_returns_full_utf8_proposal_without_persistent_result(self):

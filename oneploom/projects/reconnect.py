@@ -18,7 +18,7 @@ from .exclusion import protected_state_exclusion
 from .layout import LOCAL_DIRECTORY
 from .loading import find_state_database, load_connection
 from .planning import check_project
-from .store import pending_connection_tasks, read_move_source, read_settings
+from .store import approved_wiki_identity, pending_connection_tasks, read_move_source, read_settings
 
 
 CATALOG_PENDING = ("WIKI 재연결은 저장됐습니다. 목록 파일과 사용 중인 창을 확인한 뒤 새 위치에서 "
@@ -78,11 +78,7 @@ def _plan(db, root, requested):
     target = _destination(root, previous, wiki, saved.values, requested)
     identity = directory_identity(target)
     # 직전 변경이 connect였든 위치 이동이었든 당시 확인한 바로 그 WIKI여야 한다.
-    observations = db.execute(
-        "SELECT json_extract(c.after_json,'$.wiki_path'), json_extract(p.context_json,'$.wiki_identity') "
-        "FROM attempt_connections c JOIN attempts a ON a.id=c.attempt_id JOIN plans p ON p.id=a.plan_id "
-        "WHERE c.after_revision=? AND a.state='ended'", (saved.revision,)).fetchall()
-    if observations != [(str(wiki), identity)]:
+    if approved_wiki_identity(db, saved) != identity:
         raise Problem("wiki_changed", "기존 WIKI와 같은 폴더인지 확인할 수 없습니다. 복사본으로 바꾸지 않습니다. --wiki PATH로 원래 WIKI를 지정해 주세요.", 3)
     db_id = db.execute("SELECT db_id FROM metadata").fetchone()[0]
     try:

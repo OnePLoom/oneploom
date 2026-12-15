@@ -13,6 +13,7 @@ import unittest
 from oneploom.platforms.windows.files import directory_identity
 from oneploom.state.database import SCHEMA_VERSION, transaction
 from oneploom.state.initialization import initialize_database
+from tests.projects.fixtures import bind_wiki
 from tests.state.test_initialization import task_plan
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows 프로세스 검사")
@@ -46,7 +47,7 @@ class ProcessTests(unittest.TestCase):
                            ("test", str(root), directory_identity(root)))
         if wiki is not None:
             with transaction(path, db_id="process-db", schema_version=SCHEMA_VERSION, write=True) as db:
-                db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1", (str(wiki),))
+                bind_wiki(db, root, wiki)
 
     def run_cli(self, *args, cwd=None):
         return subprocess.run([sys.executable, "-B", "-m", "oneploom.cli", *args],

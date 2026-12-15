@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from .config import parse_settings
+from .connection import resolve_connection
 from ..errors import Problem
 from ..plans.models import ChangeAction, ChangeTarget, PlanDecision, Requirement
 from ..plans.store import read_current_decision
@@ -47,6 +48,36 @@ def read_move_source(db, root):
     return saved, previous
 
 
+def approved_wiki_identity(db, saved):
+    """현용 변경 번호에 대응하는 완료 기록만 사용한다. 최근 시각이나 같은 이름으로 추정하지 않는다."""
+    row = db.execute(
+        "SELECT json_extract(p.context_json,'$.wiki_identity') "
+        "FROM attempt_connections c JOIN attempts a ON a.id=c.attempt_id "
+        "JOIN plans p ON p.id=a.plan_id JOIN tasks t ON t.id=a.task_id "
+        "WHERE c.after_revision=? AND a.kind='apply' AND a.state='ended' "
+        "AND json_extract(c.after_json,'$.wiki_path')=? AND json_extract(t.target_json,'$.project_id')=?",
+        (saved.revision, saved.values["wiki_path"], saved.project_id),
+    ).fetchone()
+    if row is None or not _is_identity(row[0]):
+        raise Problem("invalid_connection_state", "현재 WIKI와 연결 당시의 확인 기록이 일치하지 않습니다. "
+                      "기존 기록을 보존하고 이 작업 사본의 연결과 복구 상태를 확인해 주세요.", 3)
+    return row[0]
+
+
+def resolve_saved_connection(db, root, saved):
+    """경로가 그대로여도 사용자가 확인한 폴더인지 판별한다. 문서 내용은 비교하지 않는다."""
+    connection = resolve_connection(root, saved.values)
+    if (Path(saved.values["wiki_path"]) != connection.wiki_root
+            or approved_wiki_identity(db, saved) != directory_identity(connection.wiki_root, operating_root=True)):
+        raise Problem("wiki_changed", "등록한 위치의 WIKI 폴더가 바뀌었습니다. 원래 폴더를 되돌리거나 "
+                      "oneploom connect로 사용할 폴더를 다시 확인해 주세요.", 3)
+    return connection
+
+
+def _is_identity(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
 def _binding(db, root, project_id):
     rows = db.execute(
         "SELECT singleton, project_id, project_root, revision, wiki_path, codex_path, "
@@ -60,8 +91,7 @@ def _binding(db, root, project_id):
     if (type(singleton) is not int or singleton != 1 or type(revision) is not int
             or not 0 <= revision < 2**63 or not isinstance(stored_id, str) or not stored_id.strip()
             or any(ord(c) < 32 for c in stored_id)
-            or not isinstance(identity, str) or len(identity) != 64
-            or any(char not in "0123456789abcdef" for char in identity)):
+            or not _is_identity(identity)):
         raise Problem("invalid_connection_state", "현재 연결의 식별 또는 변경 번호 형식이 올바르지 않습니다.")
     if project_id is not None and stored_id != project_id:
         raise Problem("state_mismatch", "상태 DB의 연결이 다른 프로젝트에 속합니다. 기존 기록을 사용하지 않습니다.")
@@ -106,7 +136,16 @@ def parse_connection_change(scope):
     try:
         plan = json.loads(scope)["plans"][0]
         context, details = plan["change"]["context"], plan["change"]["details"]
-        before, after, revision = context["before"], details["after"], context["connection_revision"]
+        revision = context["connection_revision"]
+        if not isinstance(context["before"], dict) or not isinstance(details["after"], dict):
+            raise ValueError("invalid settings")
+        before, after = context["before"].copy(), details["after"].copy()
+        # 같은 위치의 재연결은 경로 대신 바뀐 두 폴더가 변경 근거다.
+        if before.get("wiki_path") == after.get("wiki_path"):
+            previous = before.pop("wiki_identity")
+            if (not _is_identity(previous) or previous == context["wiki_identity"]
+                    or after.pop("wiki_identity") != context["wiki_identity"]):
+                raise ValueError("invalid replacement")
         parse_settings(before)
         parse_settings(after)
         change, = plan["changes"]
@@ -115,17 +154,17 @@ def parse_connection_change(scope):
         if (type(revision) is not int or not 0 <= revision < 2**63 - 1
                 or set(plan["target"]) != {"project_id", "project_root"}
                 or set(context) != {"connection_revision", "before", "wiki_identity"}
-                or not isinstance(context["wiki_identity"], str) or len(context["wiki_identity"]) != 64
-                or any(c not in "0123456789abcdef" for c in context["wiki_identity"])
+                or not _is_identity(context["wiki_identity"])
                 or set(details) != {"after"}
                 or set(plan["request"]) != {"operation", "wiki_path"}
                 or plan["request"]["operation"] != "wiki.connect"
-                or after != before | {"wiki_path": plan["request"]["wiki_path"]} or after == before
+                or after != before | {"wiki_path": plan["request"]["wiki_path"]}
                 or change["target"] != ChangeTarget.CONNECTION or change["action"] != ChangeAction.MODIFY
                 or change["candidate_id"] is not None or change["unit_id"] != unit["id"]
                 or any(unit[name] != Requirement.REQUIRED for name in ("requirement", "apply_verification", "restore_verification"))
                 or unit["dependencies"]
-                or change["details"] != {"table": "current_connection", "before": before, "after": after}):
+                or change["details"] != {"table": "current_connection", "before": context["before"],
+                                         "after": details["after"]}):
             raise ValueError("unsupported connection change")
         return plan, before, after, revision, change, unit
     except (KeyError, TypeError, ValueError, Problem) as error:

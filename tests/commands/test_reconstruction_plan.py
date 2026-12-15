@@ -61,8 +61,7 @@ class PlanParsingTests(unittest.TestCase):
 class PlanTests(ConnectionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
+        self.connect_wiki(self.wiki, clear_codex=True)
         (self.root / ".gitignore").write_text("/.oneploom/\n")
         self.src = self.root / "실행 예제"
         self.src.mkdir()

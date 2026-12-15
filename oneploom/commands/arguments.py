@@ -40,7 +40,7 @@ def parse_args(argv):
     mode.add_argument("--preview", action="store_true", help="기록을 만들지 않고 위치 확인")
     mode.add_argument("--prepare", action="store_true", help="확인할 연결 계획만 저장")
     mode.add_argument("--apply", action="store_true", help="준비한 계획과 사용자 확인 적용")
-    mode.add_argument("--cancel", action="store_true", help="저장된 미확인 연결 계획을 확인하고 취소")
+    mode.add_argument("--cancel", action="store_true", help="미확인 계획 또는 대상 변경으로 적용할 수 없는 연결 계획을 확인하고 취소")
     connection.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     connection.set_defaults(select=False)
     documents = commands.add_parser("docs", help="WIKI 원문 위치 조회와 검토 범위의 변경 대조", allow_abbrev=False,

@@ -51,8 +51,7 @@ class ReconstructionCommandTests(ConnectionFixture, unittest.TestCase):
         super().setUp()
         (self.root / ".gitignore").write_text("/.oneploom/\n")
         (self.root / "core.py").write_text("total = 0\n")
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
+        self.connect_wiki(self.wiki, clear_codex=True)
 
     def test_actual_preview_never_requires_codex_or_creates_records(self):
         before = self.files()

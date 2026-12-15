@@ -8,14 +8,13 @@ from oneploom.errors import Problem
 from tests.harness.fixtures import prepare
 
 from oneploom.harness import followup, installation
-from tests.projects.fixtures import ConnectionFixture
+from tests.projects.fixtures import ConnectedFixture
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 프로젝트 복구")
-class FollowupTests(ConnectionFixture, unittest.TestCase):
+class FollowupTests(ConnectedFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.old.mkdir()
         (self.root / ".gitignore").write_text("/.oneploom/\n", encoding="utf-8")
         plan = prepare(self.root)
         installation.apply(self.root, plan.reference(), evidence={"channel": "terminal", "response": "y"})

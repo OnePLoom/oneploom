@@ -91,12 +91,20 @@ class InternalSetupTests(ConnectRequestFixture, unittest.TestCase):
         with inspect_database(self.path) as db:
             self.assertEqual(db.execute("SELECT wiki_path FROM current_connection").fetchone()[0], str(self.internal))
 
-    def test_internal_connection_can_change_to_external_with_its_own_review(self):
-        self.apply(self.prepare_local())
+    def test_round_trip_needs_its_own_reviews_even_when_returning_to_the_original_folder(self):
+        first = self.prepare_local()
+        self.apply(first)
         second = connect.prepare_request(self.root, str(self.wiki))
         self.assertEqual(load_connection(self.root).wiki_root, self.internal)
         self.apply(second)
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
+        self.assert_rejected("connection_changed", lambda: self.apply(first))
+        external_map = self.mapping.read_bytes()
+        third = connect.prepare_request(self.root, "docs")
+        self.assertEqual(self.apply(third).wiki_root, self.internal)
+        self.assert_rejected("connection_changed", lambda: self.apply(first))
+        self.assertEqual(self.mapping.read_bytes(), external_map)
+        self.assertEqual(connect.resume_connection(self.root).wiki_root, self.internal)
         self.assert_originals()
 
     def test_cancelled_prepare_does_not_activate_and_can_be_prepared_again(self):

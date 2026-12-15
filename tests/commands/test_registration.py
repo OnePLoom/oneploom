@@ -183,8 +183,7 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
     def test_an_explicit_exclusion_covers_a_missing_path_in_the_internal_wiki(self):
         self.wiki = self.root / "docs"
         self.wiki.mkdir()
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?", (str(self.wiki),))
+        self.connect_wiki(self.wiki)
         self.args[4:4] = ["--exclude", str(self.wiki / "REQUIREMENTS.md")]
         self.prepare()
         self.assertEqual(self.query()["reason"], "wiki_target_excluded")

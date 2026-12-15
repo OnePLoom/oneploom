@@ -6,9 +6,8 @@ import stat
 from ..errors import Problem
 from ..platforms.windows.files import protected_root
 from ..state.database import inspect_database
-from .connection import resolve_connection
 from .discovery import resolve_project
-from .store import read_settings
+from .store import read_settings, resolve_saved_connection
 from .layout import LOCAL_DIRECTORY, check_state_layout
 
 
@@ -22,7 +21,7 @@ def load_connection(root: Path):
 
     with protected_root(root), inspect_database(path) as db:
         saved = read_settings(db, root=root)
-    return resolve_connection(root, saved.values)
+        return resolve_saved_connection(db, root, saved)
 
 
 def find_state_database(root):

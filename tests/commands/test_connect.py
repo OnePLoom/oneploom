@@ -69,6 +69,53 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(self.request(["--apply"], data)[0], 0)
         self.assertEqual(self.files(), before)
 
+    def test_same_path_replacement_needs_explicit_confirmation_and_keeps_both_folders(self):
+        first = self.old.rename(self.base / "original")
+        self.old.mkdir()
+        note = self.old / "note.md"
+        note.write_bytes(b"new")
+        self.assert_rejected("wiki_changed", lambda: connect.resume_connection(self.root))
+        code, text, _ = self.invoke(terminal=f"{self.old}\n\n")
+        self.assertEqual(code, 4, text)
+        self.assertIn("같은 위치에 다른 폴더", text)
+        self.assertIn("Enter=취소", text)
+        self.assert_rejected("wiki_changed", lambda: load_connection(self.root))
+        code, plan = self.request(["--prepare"], {"wiki_root": str(self.old)})
+        self.assertEqual(code, 0)
+        self.assertTrue(plan["wiki_replaced"])
+        self.assertEqual(plan["previous_wiki_root"], plan["wiki_root"])
+        data = {"plan_ref": plan["plan_ref"], "decision": "approved", "evidence": self.evidence}
+        self.assertEqual(self.request(["--apply"], data)[0], 0)
+        self.assertEqual(load_connection(self.root).wiki_root, self.old)
+        self.assertEqual(note.read_bytes(), b"new")
+        self.assertEqual((first / "map.json").read_bytes(), b"{}")
+        note.write_bytes(b"edited")
+        before = self.files()
+        self.assertEqual(self.request(["--apply"], data)[0], 0)
+        self.assertIsNone(connect.prepare_request(self.root, str(self.old)))
+        self.assertEqual(self.files(), before)
+        self.assertFalse((self.old / "map.json").exists())
+
+    def test_replaced_pending_target_can_be_cancelled_without_replaying_stale_approval(self):
+        prepared = connect.prepare_request(self.root, str(self.wiki))
+        with patch.object(connect, "_apply_saved", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply(prepared)
+        saved = self.wiki.rename(self.base / "planned")
+        self.wiki.mkdir()
+        self.assert_rejected("connection_changed", lambda: connect.resume_connection(self.root))
+        code, pending = self.request(["--cancel"])
+        self.assertEqual(code, 3)
+        self.assertIn("적용하지 못한", pending["message"])
+        self.wiki.rename(self.base / "replacement")
+        saved.rename(self.wiki)
+        code, error = self.request(["--apply"], {"plan_ref": pending["plan_ref"], "decision": "cancelled",
+                                                 "evidence": self.evidence})
+        self.assertEqual((code, error["reason"]), (3, "connection_already_approved"))
+        self.wiki.rename(saved)
+        self.assertEqual(self.invoke(["--cancel"], terminal="y\n")[0], 0)
+        self.assertEqual(connect.resume_connection(self.root).wiki_root, self.old)
+        self.assertIsNone(connect.read_pending_request(self.root))
+
     def test_preview_never_creates_plan_or_state(self):
         self.path.unlink()
         before = self.files()
@@ -97,7 +144,10 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertIn("[y/n, Enter=진행]", text)
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
         with self.tx() as db:
-            decision, evidence = db.execute("SELECT decision,evidence_json FROM plan_decisions").fetchone()
+            decision, evidence = db.execute(
+                "SELECT d.decision,d.evidence_json FROM plan_decisions d JOIN attempts a ON a.plan_id=d.plan_id "
+                "JOIN attempt_connections c ON c.attempt_id=a.id JOIN current_connection s ON s.revision=c.after_revision"
+            ).fetchone()
         self.assertEqual(decision, "approved")
         saved = json.loads(evidence)
         self.assertEqual(saved["input"], {"channel": "terminal", "response": "Enter (기본값: Yes)"})
@@ -235,7 +285,7 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertIn("같은 명령으로 상태를 다시 확인", text)
         self.assertEqual(load_connection(self.root).wiki_root, self.old)
         with self.tx() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM plan_decisions").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM plan_decisions").fetchone()[0], 1)
         first = self.path.read_bytes()
         code, _ = self.request(["--prepare"], {"wiki_root": str(self.wiki)})
         self.assertEqual(code, 0)

@@ -17,7 +17,7 @@ from oneploom.installation.edit_records import EditPhase, FileEditJournal
 from oneploom.plans.models import DecisionRequest, PlanChange, PlanUnit, TaskPlan, VerificationPlan
 from oneploom.plans.review import read_review, save_review
 from oneploom.plans.store import prepare_plan
-from oneploom.platforms.windows.files import directory_identity, observe_file, protected_file
+from oneploom.platforms.windows.files import observe_file, protected_file
 from tests.projects.fixtures import ConnectionFixture
 
 
@@ -39,7 +39,7 @@ class FileEditingTests(ConnectionFixture, unittest.TestCase):
         before = observe_file(self.target)
         target = {"project_id": "project-a", "project_root": str(self.root)}
         if self.operation == "wiki.reconstruct":
-            target.update(wiki_root=str(self.wiki), wiki_identity=directory_identity(self.wiki))
+            target = self.wiki_target(self.wiki)
         task = TaskPlan(identifier, identifier + "-plan", target,
                         {"operation": self.operation}, "팀 문서 변경", {}, {})
         verification = VerificationPlan(identifier + "-checks", "파일 범위 시험", {}, {}, ())

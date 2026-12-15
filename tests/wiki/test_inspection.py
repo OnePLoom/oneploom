@@ -55,8 +55,7 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
             dict(root="wiki", role="decision", scope="second", path="second.md")]})
         (self.wiki / "시간 계약.md").write_bytes(b"period in ms\n")
         (self.wiki / "second.md").write_bytes(b"other feature\n")
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
+        self.connect_wiki(self.wiki, clear_codex=True)
 
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.root), "-c", "user.name=Example",

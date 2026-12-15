@@ -13,6 +13,10 @@ from ..projects.planning import connection_values
 from ..projects.store import parse_connection_change
 
 
+_CONNECTED = ("WIKI 연결을 저장하고 다시 확인했습니다. 열려 있는 Codex는 그대로 유지됩니다. "
+              "새 연결로 작업하려면 oneploom을 다시 실행해 주세요. 실행 권한은 현재 Codex 설정과 사용자의 선택을 따릅니다.")
+
+
 def read_request(args, stream):
     if args.input is None:
         data = {}
@@ -70,20 +74,24 @@ def _cancel_pending(root, interactive, stream, output):
     details = {"plan_ref": plan.reference()}
     _, before, after, *_ = parse_connection_change(plan.review.scope_json)
     details.update(previous_wiki_root=before.get("wiki_path"), wiki_root=after["wiki_path"])
-    result = _result(root, "plan", "needs_input", "저장된 계획을 확인한 뒤 취소할 수 있습니다.", **details)
+    stale = plan.review.plans[0].decision_id is not None
+    notice = ("승인한 폴더를 같은 위치에서 확인할 수 없어 적용하지 못한 계획입니다." if stale
+              else "현재 WIKI에 접근하지 않고 저장된 계획을 표시합니다.")
+    result = _result(root, "plan", "needs_input", notice, **details)
     if not interactive:
         return result | {"reason": "connection_confirmation_required",
-                         "message": "plan_ref를 실제 사용자 확인과 decision=cancelled로 connect --apply --input에 전달해 주세요."}, 3
+                         "message": notice + " plan_ref를 실제 사용자 확인과 decision=cancelled로 connect --apply --input에 전달해 주세요."}, 3
     print(f"프로젝트: {root}", file=output)
     if "wiki_root" in details:
         print(f"기존 WIKI: {details['previous_wiki_root'] or '없음'}\n계획한 WIKI: {details['wiki_root']}", file=output)
-    print("현재 WIKI에 접근하지 않고 저장된 계획을 표시합니다. 취소해도 기존 연결과 기록, 문서는 보존합니다.", file=output)
-    response, agreed = confirm(stream, output, "이 미확인 연결 계획을 취소할까요?", default=False)
+    print(notice + " 취소해도 기존 연결과 기록, 문서는 보존합니다.", file=output)
+    prompt = "이 미적용 연결 계획을 취소할까요?" if stale else "이 미확인 연결 계획을 취소할까요?"
+    response, agreed = confirm(stream, output, prompt, default=False)
     if not agreed:
         return result | {"status": "cancelled", "message": "취소 요청을 중단했습니다. 기존 계획은 그대로 보존합니다."}, 4
     connect.apply_request(root, plan.reference(), decision=PlanDecision.CANCELLED,
                           evidence={"channel": "terminal", "response": response})
-    return _result(root, "apply", "cancelled", "미확인 연결 계획을 취소했습니다. connect로 새 경로를 준비할 수 있습니다."), 0
+    return _result(root, "apply", "cancelled", "연결 계획을 취소했습니다. connect로 새 경로를 준비할 수 있습니다."), 0
 
 
 def run(root, args, data, stream, output):
@@ -94,14 +102,16 @@ def run(root, args, data, stream, output):
         connected = connect.apply_request(root, data["plan_ref"], decision=data["decision"], evidence=data["evidence"])
         if connected is None:
             return _result(root, "apply", "cancelled", "연결 계획을 취소했습니다. 기존 연결은 보존했습니다."), 4
-        return _ready(root, connected, "WIKI 연결을 저장하고 다시 확인했습니다. 실행 권한은 현재 Codex 설정과 사용자의 선택을 따릅니다.")
+        return _ready(root, connected, _CONNECTED)
 
     wiki = data.get("wiki_root")
     if wiki is None:
         try:
             current = load_connection(root)
         except Problem as error:
-            if error.reason not in ("connection_setup_required", "wiki_not_connected", "wiki_not_found"):
+            if interactive and error.reason in ("wiki_changed", "invalid_wiki", "wiki_not_found"):
+                print(str(error), file=output)
+            elif error.reason not in ("connection_setup_required", "wiki_not_connected", "wiki_not_found"):
                 raise
             current = None
         if interactive:
@@ -121,7 +131,6 @@ def run(root, args, data, stream, output):
             raise Problem("wiki_path_required", "연결할 WIKI 경로를 wiki_root로 전달해 주세요.", 3)
     values, _ = connection_values(root, wiki, {})
     wiki_root = values["wiki_path"]
-    internal = Path(wiki_root).is_relative_to(root)
     if args.preview:
         return _result(root, "plan", "ready", "연결할 위치를 확인했습니다. 계획 저장과 실제 반영은 하지 않았습니다.",
                        wiki_root=wiki_root), 0
@@ -140,8 +149,13 @@ def run(root, args, data, stream, output):
         return _ready(root, current, "이미 같은 WIKI를 사용하고 있습니다. 새 계획과 확인을 만들지 않았습니다.", cleanup=not args.prepare)
     _, before, after, *_ = parse_connection_change(plan.review.scope_json)
     previous, wiki_root = before.get("wiki_path"), after["wiki_path"]
-    result = _result(root, "plan", "ready", "연결 계획을 준비했습니다. 확인 전에는 새 연결을 적용하지 않습니다.",
+    internal = Path(wiki_root).is_relative_to(root)
+    replacement = previous == wiki_root
+    notice = ("같은 위치에 다른 폴더가 있습니다. 기존 WIKI와 별개의 폴더로 연결합니다." if replacement
+              else "연결 계획을 준비했습니다. 확인 전에는 새 연결을 적용하지 않습니다.")
+    result = _result(root, "plan", "ready", notice,
                      wiki_root=wiki_root, previous_wiki_root=previous, plan_ref=plan.reference(),
+                     wiki_replaced=replacement,
                      wiki_location="internal" if internal else "external",
                      resume_policy="승인 뒤 중단되면 다음 시작/연결에서 같은 대상과 조건을 다시 확인하고 남은 저장만 이어갑니다.")
     if args.prepare:
@@ -150,14 +164,18 @@ def run(root, args, data, stream, output):
         return result, 0
     if not interactive:
         return result | {"status": "needs_input", "reason": "connection_confirmation_required",
-                         "message": "준비한 plan_ref를 실제 사용자 선택과 함께 connect --apply --input에 전달해 주세요."}, 3
+                         "message": notice + " 준비한 plan_ref를 실제 사용자 선택과 함께 connect --apply --input에 전달해 주세요."}, 3
     print(f"프로젝트: {root}\n기존 WIKI: {previous or '없음'}\n사용할 WIKI: {wiki_root}", file=output)
+    if replacement:
+        print(notice, file=output)
+    if previous:
+        print("변경 전 WIKI의 문서와 복원 기록은 새 연결로 옮기지 않습니다.", file=output)
     print("연결 기록은 이 작업 사본의 로컬 영역에 저장합니다. 기존 문서와 Codex 전역 설정은 변경하지 않습니다.", file=output)
     print(result["resume_policy"], file=output)
-    response, agreed = confirm(stream, output, "이 연결을 적용할까요?", default=True)
+    response, agreed = confirm(stream, output, "이 연결을 적용할까요?", default=not replacement)
     decision = PlanDecision.APPROVED if agreed else PlanDecision.CANCELLED
     connected = connect.apply_request(root, plan.reference(), decision=decision,
                                       evidence={"channel": "terminal", "response": response})
     if connected is None:
         return result | {"stage": "apply", "status": "cancelled", "message": "연결 계획을 취소했습니다. 기존 연결은 보존했습니다."}, 4
-    return _ready(root, connected, "WIKI 연결을 저장하고 다시 확인했습니다. 실행 권한은 현재 Codex 설정과 사용자의 선택을 따릅니다.")
+    return _ready(root, connected, _CONNECTED)

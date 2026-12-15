@@ -239,8 +239,7 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
 
     def approved_edit(self, first, path, body, *, apply=True):
         identifier = str(uuid4())
-        target = {"project_id": "project-a", "project_root": str(self.root),
-                  "wiki_root": str(self.wiki), "wiki_identity": files.directory_identity(self.wiki)}
+        target = self.wiki_target(self.wiki)
         request = {"operation": "wiki.reconstruct", "analysis_id": first["record"]["id"],
                    "analysis_ref": first["analysis_ref"]}
         task = TaskPlan(identifier, identifier + "-plan", target, request, "문서 반영", {}, {})
@@ -422,8 +421,9 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertNotIn("project_root", blocked)
         self.code.write_bytes(b"limit = 101\n")
         self.assertEqual(self.query(number)["reason"], "resume_source_changed")
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET revision=revision+1")
+        internal = self.root / "docs"
+        internal.mkdir()
+        self.connect_wiki(internal)
         self.assertEqual(self.query(code=0)["records"], [])
         self.assertEqual(self.query(number)["reason"], "resume_not_found")
         self.args[-1] = "--review"

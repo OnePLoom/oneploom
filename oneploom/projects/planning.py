@@ -18,7 +18,7 @@ from ..state.initialization import initialize_database
 from .connection import resolve_connection
 from .discovery import resolve_project
 from .exclusion import protected_state_exclusion
-from .store import SavedSettings, read_settings
+from .store import SavedSettings, approved_wiki_identity, read_settings
 from .layout import LOCAL_DIRECTORY, check_state_layout
 
 
@@ -37,12 +37,17 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
     saved = read_settings(db, root=root)
 
     values, identity = connection_values(root, wiki_path, saved.values)
-    if values == saved.values:
-        return None
+    before = saved.values
+    if values == before:
+        previous = approved_wiki_identity(db, saved)
+        if previous == identity:
+            return None
+        before = before | {"wiki_identity": previous}
+        values["wiki_identity"] = identity
     if saved.revision == 2**63 - 1:
         raise Problem("invalid_connection_state", "현재 연결의 변경 번호를 더 늘릴 수 없습니다. 기록을 보존하고 확인해 주세요.")
 
-    task = _connection_task(root, saved, values, identity, task_id, plan_id)
+    task = _connection_task(root, saved, values, identity, task_id, plan_id, before=before)
     return prepare_connection_plan(db, task, verification_id)
 
 
@@ -162,13 +167,13 @@ def connection_values(root, wiki_path, settings):
     return values, directory_identity(connection.wiki_root)
 
 
-def _connection_task(root, saved, values, identity, task_id, plan_id):
+def _connection_task(root, saved, values, identity, task_id, plan_id, *, before=None):
     return TaskPlan(
         task_id, plan_id,
         {"project_id": saved.project_id, "project_root": str(root)},
         {"operation": "wiki.connect", "wiki_path": values["wiki_path"]},
         "WIKI 연결 변경",
-        {"connection_revision": saved.revision, "before": saved.values,
+        {"connection_revision": saved.revision, "before": saved.values if before is None else before,
          "wiki_identity": identity},
         {"after": values},
     )

@@ -24,8 +24,7 @@ class RequirementsFixture(ConnectionFixture):
         for module in ("git", "discovery", "exclusion"):
             self.enterContext(patch(f"oneploom.projects.{module}._git_environment", environment))
 
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
+        self.connect_wiki(self.wiki, clear_codex=True)
         (self.root / ".gitignore").write_text("/.oneploom/\n")
         src = self.root / "primary"
         src.mkdir()

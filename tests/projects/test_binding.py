@@ -51,8 +51,7 @@ def change_creation_time(path):
 class ProjectBindingTests(ConnectionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1", (str(self.wiki),))
+        self.connect_wiki(self.wiki)
 
     def test_initial_preparation_persists_the_actual_directory(self):
         path = self.base / "first.db"

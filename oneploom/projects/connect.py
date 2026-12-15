@@ -22,7 +22,7 @@ from ..state.handoff_execution import handoff_state
 from ..state.handoff_cleanup import cleanup_handoff
 from ..state.handoff_records import read_handoff_record
 from ..state.setup import find_setup_records, reserve_setup_record
-from .changes import apply_connection
+from .changes import apply_connection, check_planned_wiki
 from .exclusion import protected_state_exclusion
 from .layout import LOCAL_DIRECTORY
 from .loading import find_state_database, load_connection
@@ -137,8 +137,22 @@ def _check_setup(db, root, path):
         raise Problem("setup_task_mismatch", "최초 폴더와 원래 연결 작업이 맞지 않습니다.", 3)
 
 
+def _check_cancellation(root, review, decision):
+    """승인된 계획은 그대로 재개한다. 대상이 사라지거나 교체된 미적용 계획만 취소할 수 있다."""
+    if decision is None or decision[3] != PlanDecision.APPROVED:
+        return
+    plan, _, after, *_ = parse_connection_change(review.scope_json)
+    try:
+        check_planned_wiki(root, after, plan["change"]["context"]["wiki_identity"])
+    except Problem as error:
+        if error.reason in ("connection_changed", "wiki_not_found", "invalid_wiki"):
+            return
+        raise
+    raise Problem("connection_already_approved", "이미 승인한 연결은 취소하지 않습니다. start로 재개한 뒤 새 연결을 준비해 주세요.", 3)
+
+
 def read_pending_request(root: Path):
-    """미확인 계획을 다시 읽는다. WIKI 접근, 생성, 승인이나 중단 재개는 하지 않는다."""
+    """미확인 계획은 대상 접근 없이 읽는다. 승인된 경우에만 재개 가능 여부를 대조한다."""
     check_project(root)
     with directory_ownership(root):
         local = find_state_database(root)
@@ -159,8 +173,7 @@ def read_pending_request(root: Path):
             if review is None:
                 return None
             decision = read_current_decision(db, review.plans[0].plan_id)
-            if decision is not None and decision[3] == PlanDecision.APPROVED:
-                raise Problem("connection_already_approved", "이미 승인한 연결은 취소하지 않습니다. start로 재개한 뒤 새 연결을 준비해 주세요.", 3)
+            _check_cancellation(root, review, decision)
             return ConnectionPlan(path, review)
 
 
@@ -263,6 +276,14 @@ def apply_request(root: Path, reference: dict, *, decision, evidence):
         path = _locate(root, reference)
         with inspect_database(path) as db:
             review = _bound_review(db, root, reference)
+            applied = db.execute(
+                "SELECT c.after_revision, s.revision FROM attempt_connections c JOIN attempts a ON a.id=c.attempt_id "
+                "JOIN current_connection s ON s.singleton=1 WHERE a.plan_id=? AND a.state='ended'",
+                (review.plans[0].plan_id,),
+            ).fetchone()
+            if applied and applied[0] != applied[1]:
+                raise Problem("connection_changed", "이 요청을 적용한 뒤 WIKI 연결이 바뀌었습니다. "
+                              "현재 연결을 유지합니다. 변경하려면 oneploom connect로 다시 확인해 주세요.", 3)
             handoffs = db.execute("SELECT attempt_id FROM handoffs").fetchall()
             frozen = bool(handoffs) and read_handoff_record(db, handoffs[0][0]).phase is not HandoffPhase.ACTIVE
             current = read_current_decision(db, review.plans[0].plan_id)
@@ -274,6 +295,10 @@ def apply_request(root: Path, reference: dict, *, decision, evidence):
             plan, = review.plans
             exclusion = protected_state_exclusion(root) if path == root / LOCAL_DIRECTORY / "state/state.db" else nullcontext()
             with exclusion, transaction(path, db_id=review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
+                if current is not None and current[3] == PlanDecision.APPROVED and decision is PlanDecision.CANCELLED:
+                    if _pending_review(db, root) != review:
+                        raise Problem("plan_changed", "현재 미완료 계획이 아닙니다. 기존 적용 기록을 보존합니다.", 3)
+                    _check_cancellation(root, review, current)
                 save_review(db, review, [DecisionRequest(decision_id, plan.task_id, plan.plan_id, plan.decision_id)],
                             decision=decision, evidence=evidence)
         if decision is PlanDecision.CANCELLED:
