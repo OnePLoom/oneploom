@@ -91,6 +91,20 @@ def interrupt(db, request, reason):
                "WHERE id=? AND kind='backup' AND state='prepared'", (reason, request.id))
 
 
+def unconfirmed(db, identifier=None):
+    """준비를 재개할 수도, 복원본으로 쓸 수도 없는 시도만 찾는다."""
+    rows = db.execute(
+        "SELECT a.id,a.created_at,a.input_json,a.unresolved_reason FROM attempts a "
+        "JOIN tasks t ON t.id=a.task_id WHERE a.kind='backup' AND a.state='unknown' "
+        "AND t.request_json=? AND (? IS NULL OR a.id=?) ORDER BY a.rowid DESC",
+        (json_object({"operation": "project_backup"}), identifier, identifier))
+    for key, created, raw, reason in rows:
+        request = _request(key, created, raw)
+        # 실패 원문이나 경로를 출력하지 않는다.
+        yield {"id": request.id, "reason": reason if reason in ("backup_changed", "backup_replaced")
+               else "backup_unconfirmed"}
+
+
 def registered(db, identifier=None):
     rows = db.execute(
         "SELECT b.id,a.created_at,a.input_json,b.manifest_path,b.manifest_sha256 FROM backups b "

@@ -123,6 +123,8 @@ class ProjectBackupTests(ConnectRequestFixture, unittest.TestCase):
             listing = self.invoke("list")
             self.assertTrue(listing["pending"])
             before = set(self.archives.iterdir())
+            self.assertIn(self.archives / listing["pending_id"], before)
+            self.assertEqual(listing["unconfirmed"], [])
             key = self.invoke("create")["id"]
             self.assertEqual(set(self.archives.iterdir()), before)
             self.assertFalse(self.invoke("list")["pending"])
@@ -138,6 +140,26 @@ class ProjectBackupTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(self.invoke("create", code=3)["reason"], "backup_changed")
         self.assertEqual(self.invoke("verify")["id"], valid)
         self.assertNotEqual(self.invoke("create")["id"], valid)
+
+    def test_unconfirmed_copy_remains_visible_even_without_a_registered_backup(self):
+        self.active.write_bytes(b"original")
+        with patch.object(records, "register", side_effect=KeyboardInterrupt):
+            self.invoke("create", code=4)
+        candidate, = self.archives.iterdir()
+        saved = (candidate / "files/followup/active.md").read_bytes()
+        self.active.write_bytes(b"modified")
+        self.assertEqual(self.invoke("create", code=3)["reason"], "backup_changed")
+        listing = self.invoke("list")
+        self.assertFalse(listing["pending"])
+        self.assertEqual(listing["backups"], [])
+        self.assertEqual(listing["unconfirmed"], [{"id": candidate.name, "reason": "backup_changed"}])
+        self.assertIn(candidate.name, listing["message"])
+        self.assertIn("backup create", listing["message"])
+        self.assertEqual(self.invoke("verify", candidate.name, code=3)["reason"], "backup_unconfirmed")
+        fresh = self.invoke("create")["id"]
+        self.assertEqual(self.invoke("verify")["id"], fresh)
+        self.assertEqual(self.invoke("list")["unconfirmed"], listing["unconfirmed"])
+        self.assertEqual((candidate / "files/followup/active.md").read_bytes(), saved)
 
     def test_interrupted_verification_reclaims_only_the_copies_it_created(self):
         self.active.write_bytes(b"saved")
