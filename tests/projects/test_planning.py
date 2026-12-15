@@ -197,10 +197,10 @@ print(review.scope_json)
     def test_directory_identity_failure_does_not_leave_plan_rows(self):
         from oneploom.projects import planning
         original = planning.directory_identity
-        def fail(path):
+        def fail(path, *, operating_root=False):
             if path == self.wiki:
                 raise Problem("state_access_failed", "폴더 식별 실패")
-            return original(path)
+            return original(path, operating_root=operating_root)
         with patch.object(planning, "directory_identity", side_effect=fail):
             self.assert_rejected("state_access_failed", self.prepare)
 

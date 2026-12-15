@@ -8,6 +8,16 @@ from oneploom.harness import bundle
 
 
 class BundleTests(unittest.TestCase):
+    def test_connection_skill_uses_chat_input_for_both_steps(self):
+        body = bundle.assets()[".agents/skills/oneploom-connect/SKILL.md"].decode()
+        commands = [parse_args(shlex.split(line)[1:]) for line in body.splitlines()
+                    if line.startswith("oneploom connect ")]
+        prepare, apply = commands
+        self.assertTrue(prepare.prepare and apply.apply)
+        for command in commands:
+            self.assertTrue(command.chat and command.json)
+            self.assertEqual(command.input, "-")
+
     def test_document_skill_separates_lookup_from_comparison_and_recording(self):
         body = bundle.assets()[".agents/skills/oneploom-docs/SKILL.md"].decode()
         commands = [parse_args(shlex.split(line.replace("TOKEN", "a" * 64))[1:])

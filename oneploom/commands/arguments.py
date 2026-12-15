@@ -42,6 +42,7 @@ def parse_args(argv):
     mode.add_argument("--apply", action="store_true", help="준비한 계획과 사용자 확인 적용")
     mode.add_argument("--cancel", action="store_true", help="미확인 계획 또는 대상 변경으로 적용할 수 없는 연결 계획을 확인하고 취소")
     connection.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
+    connection.add_argument("--chat", action="store_true", help="대화에서 연결 계획 전체 대신 확인값으로 대조 (--json)")
     connection.set_defaults(select=False)
     documents = commands.add_parser("docs", help="WIKI 원문 위치 조회와 검토 범위의 변경 대조", allow_abbrev=False,
                                     epilog="기본은 위치 조회입니다. 원문과 절의 의미는 직접 확인합니다.")
@@ -200,8 +201,11 @@ def parse_args(argv):
                 parser.error("git options")
             if args.apply is not None and not re.fullmatch("[a-f0-9]{64}", args.apply):
                 parser.error("plan hash")
-        if args.command == "connect" and args.apply and args.input is None:
-            parser.error("apply requires input")
+        if args.command == "connect":
+            if args.apply and args.input is None:
+                parser.error("apply requires input")
+            if args.chat and not args.json:
+                parser.error("chat requires json")
         if args.command == "init" and (args.apply != (args.input is not None)):
             parser.error("init input requires apply")
         if args.command == "resume" and args.session is not None and not args.session.strip():

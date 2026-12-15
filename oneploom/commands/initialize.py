@@ -6,6 +6,7 @@ import json
 from ..errors import Problem
 from ..harness import analysis, installation, integration
 from ..projects.connect import cleanup_request, resume_connection
+from .arguments import parse_args
 from .connect import run as connect_run
 from .prompts import cleanup_notice, confirm
 from .inputs import read_json
@@ -46,8 +47,7 @@ def ensure_connection(root, stream, output):
             print(notice, file=output)
         return connected, 0
     print("\nWIKI 연결\n\n이 작업 사본의 WIKI를 먼저 연결합니다.", file=output)
-    options = Namespace(input=None, json=False, cancel=False, apply=False, preview=False, prepare=False)
-    result, code = connect_run(root, options, {}, stream, output)
+    result, code = connect_run(root, parse_args(["connect"]), {}, stream, output)
     if result.get("cleanup", {}).get("status") == "pending":
         print(result["message"], file=output)
     return (resume_connection(root), 0) if code == 0 else (None, code)

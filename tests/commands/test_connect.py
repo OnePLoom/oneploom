@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from oneploom.cli import main, parse_args
 from oneploom.errors import Problem
+from oneploom.platforms.windows import files
 from oneploom.projects import connect
 from oneploom.projects.loading import load_connection
 from tests.projects.fixtures import ConnectRequestFixture
@@ -20,7 +21,7 @@ from tests.test_cli import Terminal
 
 class ConnectParsingTests(unittest.TestCase):
     def test_invalid_or_conflicting_modes(self):
-        for args in [("--preview", "--prepare"), ("--apply",), ("--project", ""), ("--", "extra"), ("--pre",),
+        for args in [("--preview", "--prepare"), ("--apply",), ("--chat",), ("--project", ""), ("--", "extra"), ("--pre",),
                      ("--cancel", "--preview"), ("--cancel", "--prepare"), ("--cancel", "--apply")]:
             with self.subTest(args=args), self.assertRaises(Problem):
                 parse_args(["connect", *args])
@@ -56,18 +57,51 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(errors, "")
         return code, json.loads(text)
 
-    def test_prepare_and_apply_json_share_exact_scope(self):
-        code, plan = self.request(["--prepare"], {"wiki_root": str(self.wiki)})
-        self.assertEqual(code, 0)
-        self.assertEqual(plan["stage"], "plan")
-        self.assertEqual(load_connection(self.root).wiki_root, self.old)
-        data = {"plan_ref": plan["plan_ref"], "decision": "approved", "evidence": {"channel": "agent", "response": "이 경로로 연결"}}
-        code, result = self.request(["--apply"], data)
-        self.assertEqual(code, 0)
-        self.assertEqual(result["wiki_root"], str(self.wiki))
+    def test_chat_switch_and_reuse_do_not_require_access_above_project_or_wiki(self):
+        original_open = files.open_existing
+
+        def limited(api, path, **kwargs):
+            if not any(path.is_relative_to(base) for base in (self.root, self.old, self.wiki)):
+                raise Problem("file_access_denied", "작업 범위 밖입니다.")
+            return original_open(api, path, **kwargs)
+
+        target = {"wiki_root": str(self.wiki)}
+        with patch.object(files, "open_existing", side_effect=limited), patch.object(connect, "profile_mismatch", return_value=True):
+            code, plan = self.request(["--prepare", "--chat"], target)
+            self.assertEqual((code, plan["stage"]), (0, "plan"))
+            self.assertEqual(load_connection(self.root).wiki_root, self.old)
+            self.assertNotIn("plan_ref", plan)
+            self.assertNotIn("state_root", json.dumps(plan))
+            data = {"review_ref": plan["review_ref"], "decision": "approved",
+                    "evidence": {"channel": "agent", "response": "이 경로로 연결"}}
+            code, result = self.request(["--apply", "--chat"], data)
+            self.assertEqual((code, result["stage"], result["wiki_root"]), (0, "connection", str(self.wiki)))
+            self.assertNotIn("다시 실행", result["message"])
+            before = self.files()
+            # 응답이 유실돼도 이미 끝난 확인으로 새 계획을 적용하지 않는다.
+            self.assertEqual(self.request(["--apply", "--chat"], data)[1]["reason"], "plan_changed")
+            code, same = self.request(["--prepare", "--chat"], target)
+            self.assertEqual((code, same["stage"]), (0, "connection"))
+            self.assertNotIn("review_ref", same)
+            self.assertEqual(self.files(), before)
+
+    def test_chat_approval_cannot_follow_a_new_plan_for_the_same_folder(self):
+        target = {"wiki_root": str(self.wiki)}
+        _, plan = self.request(["--prepare", "--chat"], target)
+        code, pending = self.request(["--cancel", "--chat"])
+        self.assertEqual((code, pending["review_ref"]), (3, plan["review_ref"]))
+        cancel = {"review_ref": pending["review_ref"], "decision": "cancelled",
+                  "evidence": {"channel": "agent", "response": "취소"}}
+        self.assertEqual(self.request(["--apply", "--chat"], cancel)[0], 4)
+        _, new = self.request(["--prepare", "--chat"], target)
+        self.assertNotEqual(plan["review_ref"], new["review_ref"])
+        stale = {"review_ref": plan["review_ref"], "decision": "approved",
+                 "evidence": {"channel": "agent", "response": "승인"}}
         before = self.files()
-        self.assertEqual(self.request(["--apply"], data)[0], 0)
+        code, error = self.request(["--apply", "--chat"], stale)
+        self.assertEqual((code, error["reason"]), (3, "plan_changed"))
         self.assertEqual(self.files(), before)
+        self.assertEqual(load_connection(self.root).wiki_root, self.old)
 
     def test_same_path_replacement_needs_explicit_confirmation_and_keeps_both_folders(self):
         first = self.old.rename(self.base / "original")
@@ -217,6 +251,13 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(result["stage"], "apply")
 
+    def test_chat_rejects_mixed_or_malformed_references_before_lookup(self):
+        for fields in ({"review_ref": "short"}, {"review_ref": None}, {"review_ref": "a" * 64, "plan_ref": {}}):
+            with self.subTest(fields=fields), patch.object(connect, "read_pending_request") as pending:
+                code, _ = self.request(["--apply", "--chat"], fields | {"decision": "approved", "evidence": self.evidence})
+                self.assertEqual(code, 2)
+                pending.assert_not_called()
+
     def test_duplicate_json_keys_and_invalid_bytes_are_not_echoed(self):
         for value in ['{"wiki_root":"PRIVATE_VALUE","wiki_root":"other"}', '{"secret":NaN}']:
             with patch("sys.stdin", io.StringIO(value)), redirect_stdout(io.StringIO()) as output:
@@ -271,6 +312,15 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         code, result = self.request(["--prepare"], {"wiki_root": str(self.wiki)})
         self.assertEqual(code, 3)
         self.assertEqual(result["reason"], "local_setup_confirmation_required")
+        self.assertEqual(self.files(), before)
+
+    def test_first_setup_does_not_use_another_accounts_empty_setup_directory(self):
+        self.path.unlink()
+        before = self.files()
+        with patch.object(connect, "profile_mismatch", return_value=True):
+            code, result = self.request(["--prepare"], {"wiki_root": str(self.wiki), "initialize_local": True})
+        self.assertEqual((code, result["reason"]), (3, "setup_profile_mismatch"))
+        self.assertFalse(list(self.local_data.iterdir()))
         self.assertEqual(self.files(), before)
 
     def test_missing_old_map_can_be_changed_interactively(self):

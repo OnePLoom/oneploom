@@ -13,9 +13,9 @@ from ..plans.models import DecisionRequest, PlanDecision, PlanReference, PlanRev
 from ..plans.review import read_review, save_review
 from ..plans.store import read_current_decision
 from ..plans.validation import is_identifier, json_object
-from ..platforms.windows.files import directory_identity
+from ..platforms.windows.files import directory_identity, protected_root
 from ..platforms.windows.ownership import directory_ownership
-from ..platforms.windows.paths import windows_path
+from ..platforms.windows.paths import profile_mismatch, windows_path
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 from ..state.access import HandoffPhase
 from ..state.handoff_execution import handoff_state
@@ -39,6 +39,10 @@ class ConnectionPlan:
     def reference(self):
         return {"state_root": str(self.state_path.parent), "db_id": self.review.db_id,
                 "plans": [asdict(plan) for plan in self.review.plans], "sha256": self.review.sha256}
+
+    def review_ref(self):
+        """위치와 직전 결정까지 묶어 대화에서 원래 후보를 대조한다. 승인 자체를 뜻하지 않는다."""
+        return hashlib.sha256(json_object(self.reference()).encode()).hexdigest()
 
 
 def _check_owner(db, root):
@@ -94,8 +98,7 @@ def _locate(root, reference):
                 if Path(record.source.path) == requested and record.phase is HandoffPhase.ACTIVE:
                     read_settings(db, root=root)
                     return local
-    records = find_setup_records(root)
-    if len(records) == 1 and records[0] / "state.db" == requested:
+    if _setup_path(root) == requested:
         return requested
     raise Problem("plan_location_mismatch", "계획의 저장 위치를 이 작업 사본의 기록과 연결하지 못했습니다. 임의 DB를 읽지 않습니다.", 3)
 
@@ -123,6 +126,10 @@ def _pending_review(db, root):
 
 
 def _setup_path(root):
+    # 다른 실행 계정의 비어 있는 보존 공간을 사용자의 새 작업 사본으로 판단하지 않는다.
+    if profile_mismatch():
+        raise Problem("setup_profile_mismatch", "실행 계정과 사용자 프로필이 달라 최초 연결 기록을 확인하지 못했습니다. "
+                      "Codex에서 이 연결 명령만 원래 Windows 계정으로 실행하도록 승인한 뒤 다시 확인해 주세요.", 3)
     records = find_setup_records(root)
     if len(records) > 1:
         raise Problem("setup_records_ambiguous", "최초 연결 기록이 여러 개입니다. 임의로 선택하지 않습니다.", 3)
@@ -154,7 +161,7 @@ def _check_cancellation(root, review, decision):
 def read_pending_request(root: Path):
     """미확인 계획은 대상 접근 없이 읽는다. 승인된 경우에만 재개 가능 여부를 대조한다."""
     check_project(root)
-    with directory_ownership(root):
+    with protected_root(root), directory_ownership(root):
         local = find_state_database(root)
         path = local or _setup_path(root)
         if path is None:
@@ -201,7 +208,7 @@ def prepare_request(root: Path, wiki_path: str | None = None, *, initialize_loca
     wiki_path = values["wiki_path"]
     if type(initialize_local) is not bool:
         raise Problem("invalid_connection_request", "새 작업 사본의 초기 준비 여부를 확인해 주세요.", 2)
-    with directory_ownership(root) as abandoned:
+    with protected_root(root), directory_ownership(root) as abandoned:
         # 승인된 중단 작업을 먼저 닫는다. 옛 WIKI 부재만으로 경로 변경을 막지는 않는다.
         _resume(root, require_connection=False)
         local = find_state_database(root)
@@ -272,7 +279,7 @@ def apply_request(root: Path, reference: dict, *, decision, evidence):
         raise Problem("invalid_decision", "approved 또는 cancelled 확인이 필요합니다.", 2) from error
     # 같은 입력은 같은 결정 ID로 연결된다. ID 자체가 사용자 확인을 증명하지는 않는다.
     decision_id = hashlib.sha256(json_object({"plan_ref": reference, "decision": decision.value, "evidence": evidence}).encode()).hexdigest()
-    with directory_ownership(root):
+    with protected_root(root), directory_ownership(root):
         path = _locate(root, reference)
         with inspect_database(path) as db:
             review = _bound_review(db, root, reference)
@@ -376,7 +383,7 @@ def resume_connection(root: Path):
 def cleanup_request(root: Path):
     """연결 완료/관리 재개에서 현재 작업 사본에 기록된 최초 중복 사본만 정리한다."""
     try:
-        with directory_ownership(root), protected_state_exclusion(root):
+        with protected_root(root), directory_ownership(root), protected_state_exclusion(root):
             target = root / LOCAL_DIRECTORY / "state/state.db"
             with inspect_database(target) as db:
                 _check_owner(db, root)

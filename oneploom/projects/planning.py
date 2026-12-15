@@ -164,7 +164,7 @@ def connection_values(root, wiki_path, settings):
     connection = resolve_connection(root, values)
     values["wiki_path"] = str(connection.wiki_root)
     # 문서 연결표가 아닌 실제 WIKI 폴더를 확인한 대상으로 고정한다.
-    return values, directory_identity(connection.wiki_root)
+    return values, directory_identity(connection.wiki_root, operating_root=True)
 
 
 def _connection_task(root, saved, values, identity, task_id, plan_id, *, before=None):
