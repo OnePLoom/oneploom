@@ -18,7 +18,7 @@ class CatalogTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.path = Path(self.temp.name) / "config.json"
+        self.path = Path(self.temp.name).resolve() / "config.json"
 
     def test_catalog_missing_does_not_create_files(self):
         self.assertEqual(read_catalog(self.path), [])
