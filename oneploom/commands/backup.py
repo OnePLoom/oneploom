@@ -13,17 +13,27 @@ from ..state.database import inspect_database
 from ..state.manifest import BackupPresence
 
 
-def _listing(registrations, pending):
-    items = [{"id": request.id, "created_at": request.created} for request, _ in registrations]
+def _listing(db):
+    items = [{"id": request.id, "created_at": request.created} for request, _ in records.registered(db)]
+    pending = records.pending(db)
+    unconfirmed = list(records.unconfirmed(db))
     lines = ["등록된 백업입니다. 최신순이며 실제 복원 여부는 backup verify로 확인하세요."]
     for item in items:
         created = datetime.fromisoformat(item["created_at"]).astimezone()
         lines.append(f"  {created:%Y-%m-%d %H:%M:%S}  {item['id']}")
     if not items:
-        lines = ["등록된 백업이 없습니다. backup create로 현재 복구 자료를 보관하세요."]
+        lines = ["등록된 백업이 없습니다."]
     if pending:
-        lines.append("완료 전 중단된 백업이 있습니다. backup create로 다시 확인하세요.")
+        lines.append(f"준비 중 중단  {pending.id}\noneploom backup create로 같은 자료인지 확인하고 이어가세요.")
+    if unconfirmed:
+        lines.append("등록을 확인하지 못한 시도입니다. 남은 파일은 보존하며 복원에는 쓰지 않습니다.")
+        for item in unconfirmed:
+            reason = {"backup_changed": "원본 또는 사본 변경", "backup_replaced": "폴더 교체"}
+            lines.append(f"  {item['id']}  {reason.get(item['reason'], '자료 확인 필요')}")
+    if not pending and (not items or unconfirmed):
+        lines.append("현재 작업이 끝난 뒤 oneploom backup create로 새 백업을 만드세요.")
     return {"operation": "backup.list", "status": "ok", "backups": items,
+            "pending_id": pending.id if pending else None, "unconfirmed": unconfirmed,
             "pending": pending is not None, "message": "\n".join(lines)}
 
 
@@ -62,10 +72,13 @@ def run(root, args):
                     settings = read_settings(db, root=root)
                     db_id, = db.execute("SELECT db_id FROM metadata").fetchone()
                     if args.action == "list":
-                        return _listing(records.registered(db), records.pending(db))
+                        return _listing(db)
                     if args.action == "verify":
                         selected = next(records.registered(db, args.identifier), None)
                         if not selected:
+                            if args.identifier and next(records.unconfirmed(db, args.identifier), None):
+                                raise Problem("backup_unconfirmed", "등록을 확인하지 못한 사본은 복원할 수 없습니다. "
+                                              "남은 자료를 보존하고 oneploom backup list에서 등록본을 확인하세요.", 3)
                             raise Problem("backup_not_found", "요청한 등록 백업이 없습니다. "
                                           "oneploom backup list로 이 프로젝트의 백업을 확인하세요.", 3)
                 if args.action == "create":
