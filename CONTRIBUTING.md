@@ -406,6 +406,8 @@ py -3 -m venv .venv
 
 기존 `.venv`가 있으면 별도 빌드 환경을 준비한다. Hatchling은 빌드 의존성이며 제품 실행 의존성에 추가하지 않는다. 실제 버전의 wheel 이름과 새 출력 위치를 지정한다. [tools/build_release.py](tools/build_release.py)는 wheel의 제품 파일 목록/본문을 소스와 대조하고 외부 관리 코드, wheel, 고지와 `release.json`을 묶는다. 기존 출력은 덮지 않는다. 해시는 내용 비교 기준이며 배포자 서명이 아니다.
 
+같은 ZIP에서 최초 실행에 필요한 모듈만 추려 `oneploom-install.pyz`와 그 파일의 SHA-256을 포함한 PowerShell 블록 `install.txt`를 만든다. 개발판은 게시하지 않는다. 정식 배포 준비 시 [공식 배포본의 선택과 신뢰](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/management.md#배포본의-선택과-신뢰)에 따라 변경 잠금을 확인하고 `vX.Y.Z` 초안에 ZIP과 pyz를 첨부한 뒤 블록 원문을 대조한다. 이 빌드 명령은 릴리스를 게시하지 않는다.
+
 wheel/관리 ZIP에는 프로젝트별 경로·DB·개발용 skill/hook/원시 로그를 넣지 않는다. 소스 배포(sdist)는 재빌드에 필요한 제품 소스·pyproject·고지·메타데이터를 담는다. Hatch가 포함하는 공개 루트 `.gitignore`도 실제 원본과 대조하며 설치 wheel이나 소비 프로젝트로 복사하지 않는다.
 
 [tests/installation](tests/installation)은 격리한 Windows 프로그램 폴더와 레지스트리에서 설치·복구·제거·프로세스 중단 재개, 사용자 자료/PATH 보존을 확인한다. `test_entry.py`는 실제 설치 exe로 두 프로젝트의 내부/외부 WIKI 분리, 프로젝트 코드 비실행, stdin·상대 입력·Git 제외를 확인한다. `test_package.py`는 배포 목록과 내용 일치, 다른 명령 진입 차단, 재현 빌드와 기존 출력 보존을 검사한다. [tests/projects](tests/projects)의 DB 소유/승인/원자적 반영과 실제 자식 중단 검사도 유지한다.

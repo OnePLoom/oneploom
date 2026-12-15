@@ -51,6 +51,8 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         self.assertEqual(code, 3, prepared)
         self.assertEqual(prepared["changes"]["path_action"], "add")
         self.assertEqual(prepared["changes"]["environments_to_remove"], [])
+        # 온라인으로 다시 받거나 같은 ZIP을 다른 위치에 풀어도 계획과 실제 내용은 같아야 한다.
+        self.release = self.release.rename(self.area / "next")
         value = {"plan_ref": prepared["plan_ref"], "decision": "approved", "evidence": {"channel": "terminal", "response": "y"}}
         with patch("oneploom.installation.maintenance._remove_before", side_effect=PermissionError()):
             code, applied = self.call(["command", "install", "--apply", "--input", "-", "--json"], value)

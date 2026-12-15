@@ -15,7 +15,7 @@ from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.paths import local_app_data
 from ..platforms.windows.security import private_directory
 from .cleanup import environment_inventory, remove_environment
-from .environment import inspect_environment, prepare_environment
+from .environment import inspect_environment, inspect_wheel, prepare_environment
 from .files import observation, prepare_publication, publish_file
 from .registration import read_registration, registration_root
 from .planning import find_records
@@ -193,13 +193,13 @@ def _result(journal, record, *, replayed=False):
             "retained": "사용자 복원본과 필요한 작업 기록은 보존합니다."}
 
 
-def execute_registration(plan, *, progress=None):
-    result = _apply_registration(plan, progress=progress)
+def execute_registration(plan, *, progress=None, wheel=None):
+    result = _apply_registration(plan, progress=progress, wheel=wheel)
     # 적용 잠금을 놓은 뒤 현재 등록을 다시 대조한다. 정리 실패로 적용을 되풀이하지 않는다.
     return result | {"cleanup": cleanup_registration(Path(result["root"]), progress=progress)}
 
 
-def _apply_registration(plan, *, progress=None):
+def _apply_registration(plan, *, progress=None, wheel=None):
     journal = plan.journal
     with directory_ownership(local_app_data()):
         record = journal.record()
@@ -221,6 +221,10 @@ def _apply_registration(plan, *, progress=None):
                 publish_file(journal, detached)
                 journal.detach()
             return _result(journal, record)
+        if wheel is not None and context["wheel"] is not None and Path(context["wheel"]) != wheel:
+            # 재실행마다 임시 경로가 바뀐다. 승인한 내용과 같은 복사본만 이번 실행에서 사용한다.
+            observed = inspect_wheel(wheel, sha256=context["wheel_observation"]["sha256"], version=context["version"])
+            context = context | {"wheel": str(wheel), "wheel_observation": asdict(observed)}
         if not journal.effects():
             try:
                 actual_root = directory_identity(root)
