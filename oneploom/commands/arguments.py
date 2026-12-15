@@ -138,6 +138,17 @@ def parse_args(argv):
     update_mode.add_argument("--retry", action="store_true", help="현재 프로젝트에서 중단한 하네스 갱신 재시도")
     update_mode.add_argument("--restore", action="store_true", help="중단한 하네스 갱신 직전 상태로 복원")
     update.add_argument("--json", action="store_true", help="--check 결과를 JSON으로 반환")
+    detach = commands.add_parser("detach", help="현재 프로젝트에서만 하네스 적용 해제", allow_abbrev=False)
+    detach.add_argument("--project", action="append", metavar="PATH", help="해제할 프로젝트 루트 경로")
+    recovery = detach.add_mutually_exclusive_group()
+    recovery.add_argument("--retry", action="store_true", help="중단한 해제 또는 정리를 이어서 진행")
+    recovery.add_argument("--restore", action="store_true", help="정리 시작 전에 해제 직전 구성으로 복원")
+    mode = detach.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="대상과 현재 진행 상태만 표시")
+    mode.add_argument("--apply", action="store_true", help="검토한 계획과 실행 종료 확인을 --input으로 전달")
+    detach.add_argument("--input", action="append", metavar="FILE|-", help="계획 참조와 실제 확인이 있는 UTF-8 JSON")
+    detach.add_argument("--json", action="store_true", help="대화형 승인 없이 구조화된 결과 출력")
+    detach.set_defaults(select=False)
     backup = commands.add_parser("backup", help="프로젝트 복구 자료의 로컬 백업과 별도 복원 검사",
                                  description="현재 DB와 재개 파일만 다룹니다. 코드와 WIKI 전체는 포함하지 않습니다.",
                                  allow_abbrev=False)
@@ -204,6 +215,11 @@ def parse_args(argv):
             if len(args.codex) != 1 or not args.codex[0].strip():
                 parser.error("codex")
             args.codex = args.codex[0]
+        if args.command == "detach":
+            if args.apply != bool(args.input) or args.input and (len(args.input) != 1 or not args.input[0].strip()):
+                parser.error("detach input")
+            if args.input:
+                args.input = args.input[0]
         if args.command == "git":
             if args.action == "pr":
                 if (args.input is None) == (args.check is None) or (args.check is not None and

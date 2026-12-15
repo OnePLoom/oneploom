@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from ..errors import Problem
 from ..projects.config import parse_json
 
 
@@ -13,3 +14,24 @@ def read_json(source, stream):
     # StringIO처럼 이미 해석된 텍스트 입력도 지원하며 호출자의 스트림 설정은 바꾸지 않는다.
     text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
     return parse_json(text)
+
+
+def harness_approval(source, stream, expected, *, operation):
+    """변경 종류에 맞는 계획 참조, 실행 종료와 실제 응답을 같은 형식으로 검증한다."""
+    try:
+        data = read_json(source, stream)
+        if (not isinstance(data, dict) or set(data) != {"plan_ref", "decision", "sessions_closed", "evidence"}
+                or data["decision"] not in ("approved", "cancelled") or data["plan_ref"] != expected):
+            raise ValueError
+        if data["decision"] == "cancelled":
+            return None
+        evidence = data["evidence"]
+        if (data["sessions_closed"] is not True or not isinstance(evidence, dict)
+                or set(evidence) != {"channel", "response"} or evidence["channel"] not in ("agent", "terminal")
+                or not isinstance(evidence["response"], str)
+                or evidence["response"].strip().casefold() not in ("y", "yes", "승인")):
+            raise ValueError
+        return evidence
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        raise Problem(f"invalid_{operation}_input", "이 선택의 plan_ref와 decision, 실행 종료 확인 sessions_closed, "
+                      "실제 응답 evidence(channel, response)를 확인하세요. 승인은 y, yes 또는 승인을 사용하세요.", 2) from error

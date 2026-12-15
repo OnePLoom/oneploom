@@ -54,6 +54,14 @@ def _run(argv, runtime):
             result, code = self_update.run(args, sys.stdin, sys.stdout)
             if result is None:
                 return code
+        elif args.command == "detach":
+            from .commands import detach
+
+            root = resolve_project(args.project, Path.cwd())
+            if root is None or (args.project and root != Path(args.project).resolve()):
+                raise Problem("project_not_found", "해제할 Git 프로젝트 안에서 실행하거나 detach --project PATH로 "
+                              "해당 프로젝트의 루트 폴더를 지정하세요.", 3)
+            result, code = detach.run(root, args, sys.stdin, sys.stdout)
         elif args.command == "projects":
             result = projects.run(args)
         else:
@@ -119,12 +127,12 @@ def _run(argv, runtime):
                           "project_root": str(root), "wiki_root": str(connection.wiki_root),
                           "codex_path": str(launch.installation.entry_path), "session": launch.session,
                           "permissions": "codex"}
-        if args.command not in ("connect", "docs", "init", "reconstruct", "git", "update"):
+        if args.command not in ("connect", "docs", "init", "reconstruct", "git", "update", "detach"):
             code = 0
     except Problem as error:
         code = error.code
         if operation is None:
-            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct", "git", "backup", "update") else None
+            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct", "git", "backup", "update", "detach") else None
         stage = "apply" if operation == "connect" and args is not None and args.apply else "plan" if operation == "connect" else "prepare"
         result = {"operation": operation, "stage": "catalog" if catalog_action else stage,
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],

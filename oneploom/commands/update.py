@@ -9,7 +9,7 @@ from ..projects.discovery import resolve_project
 from ..updates import execution
 from ..updates.comparison import unit
 from ..updates.records import OPERATION
-from .inputs import read_json
+from .inputs import harness_approval
 from .prompts import confirm
 
 
@@ -68,26 +68,6 @@ def _summary(review, changes, root):
     return "\n".join(lines)
 
 
-def _approval(args, stream, expected):
-    try:
-        data = read_json(args.input, stream)
-        if (not isinstance(data, dict) or set(data) != {"plan_ref", "decision", "sessions_closed", "evidence"}
-                or data["decision"] not in ("approved", "cancelled") or data["plan_ref"] != expected):
-            raise ValueError
-        if data["decision"] == "cancelled":
-            return None
-        evidence = data["evidence"]
-        if (data["sessions_closed"] is not True or not isinstance(evidence, dict)
-                or set(evidence) != {"channel", "response"} or evidence["channel"] not in ("agent", "terminal")
-                or not isinstance(evidence["response"], str)
-                or evidence["response"].strip().casefold() not in ("y", "yes", "승인")):
-            raise ValueError
-        return evidence
-    except (OSError, ValueError, TypeError, RecursionError) as error:
-        raise Problem("invalid_update_input", "이 선택의 plan_ref와 decision, 실행 종료 확인 sessions_closed, "
-                      "실제 응답 evidence(channel, response)를 확인하세요. 승인은 y, yes 또는 승인을 사용하세요.", 2) from error
-
-
 def run(args, release, stream, output):
     root = resolve_project(args.project, Path.cwd())
     if root is None:
@@ -109,7 +89,7 @@ def run(args, release, stream, output):
         raise Problem("update_action_required", message + "\n현재 가능한 선택을 update --check로 확인하세요.", 3)
     reference = refs[action]
     if args.apply:
-        evidence = _approval(args, stream, reference)
+        evidence = harness_approval(args.input, stream, reference, operation="update")
     elif args.json or not stream.isatty() or not output.isatty():
         return result | {"status": "needs_input", "message": "대화형 터미널에서 실행하거나 update --check로 선택과 "
                          "실행 종료를 확인하고 --apply --input으로 승인하세요."}, 3
