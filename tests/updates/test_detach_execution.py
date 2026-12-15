@@ -68,7 +68,7 @@ class DetachExecutionTests(UpdateFixture, unittest.TestCase):
 
     def test_restore_preserves_installed_files_and_rejects_new_occupant(self):
         before = {name: (self.root / name).read_bytes() for name in (DOCS, HANDLER, "AGENTS.md", HOOKS)}
-        self.host.side_effect = Problem("host", "확인 실패", 3)
+        self.host.side_effect = [None, Problem("host", "확인 실패", 3)]
         with self.assertRaisesRegex(Problem, "해제"):
             self.run_action()
         self.host.side_effect = None

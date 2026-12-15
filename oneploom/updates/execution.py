@@ -193,7 +193,7 @@ def _execute(root, inspect_current, action, reference, evidence, notify):
         plan = review.plan
         applied = set(review.applied)
         restore = action == "restore"
-        if not review.pending and plan.operation != DETACH:
+        if not review.pending:
             verify_host(root, plan, previous=True)
         _verify(root, plan, applied)
         journal = begin(plan, review.pending, action, evidence, reference)
