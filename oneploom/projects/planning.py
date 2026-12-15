@@ -42,8 +42,12 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
     if saved.revision == 2**63 - 1:
         raise Problem("invalid_connection_state", "현재 연결의 변경 번호를 더 늘릴 수 없습니다. 기록을 보존하고 확인해 주세요.")
 
-    operation = "wiki.connect"
     task = _connection_task(root, saved, values, identity, task_id, plan_id)
+    return prepare_connection_plan(db, task, verification_id)
+
+
+def prepare_connection_plan(db, task, verification_id):
+    """폴더 이동과 WIKI 선택은 별도 요청으로 기록하고 연결의 검사·저장 단위는 공유한다."""
     ready = PlanCheck(
         "connection-ready", Requirement.REQUIRED, "현재 대상, 승인과 실행 조건 재확인",
         CheckStage.MINIMUM, ExecutionPolicy.FRESH,
@@ -69,12 +73,12 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
         {"apply_reason": "현용 연결과 적용 완료 기록을 같은 트랜잭션으로 저장",
          "restore_reason": "이번 적용 뒤 다른 변경이 없고 복원이 허용된 경우에만 이전 값 복원"},
         (PlanChange("connection-settings", 0, ChangeAction.MODIFY,
-                    {"table": "current_connection", "before": saved.values, "after": values},
+                    {"table": "current_connection", "before": task.context["before"], "after": task.details["after"]},
                     target=ChangeTarget.CONNECTION),),
         apply_checks=(ready.id, applied.id), restore_checks=(restored.id,),
     )
     prepare_plan(db, task, revision=0, verification=verification, units=(unit,))
-    return read_review(db, [task_id], operation=operation)
+    return read_review(db, [task.task_id], operation=task.request["operation"])
 
 
 def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id, task_id, plan_id, verification_id):

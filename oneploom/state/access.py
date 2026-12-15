@@ -69,8 +69,8 @@ def same_location(expected, observed):
             and expected.database_identity == observed.database_identity)
 
 
-def check_operating_state(db):
-    """일반 저장과 운영 설정 소비 전에 현재 인계 상태를 대조한다. 인계 없는 DB도 허용한다."""
+def _active_target(db):
+    """최초 활성화의 근거는 보존하고 확인한 이동이 있으면 경로만 그 위치로 대조한다."""
     if not db.in_transaction:
         raise Problem("state_transaction_required", "운영 가능 여부는 같은 DB 트랜잭션에서 확인해야 합니다.", 3)
     rows = db.execute("SELECT attempt_id,state,target_json,payload_json,payload_sha256,receipt_id,receipt_json,"
@@ -101,5 +101,23 @@ def check_operating_state(db):
     if db.execute("SELECT kind,state,cancel_requested_at,unresolved_reason FROM main.attempts WHERE id=?",
                   (attempt,)).fetchone() != ("handoff", "ended", None, None):
         raise Problem("handoff_attempt_changed", "활성화 기록과 인계 시도의 종료가 일치하지 않습니다.", 3)
-    if not same_location(target, connection_location(db)):
+    moved = db.execute("SELECT state_path FROM project_moves ORDER BY revision DESC LIMIT 1").fetchone()
+    if moved:
+        return validate_location(HandoffLocation(moved[0], target.root_identity, target.database_identity))
+    return target
+
+
+def check_operating_state(db):
+    """일반 저장과 운영 설정 소비 전에 현재 인계 상태를 대조한다. 인계 없는 DB도 허용한다."""
+    target = _active_target(db)
+    if target and not same_location(target, connection_location(db)):
         raise Problem("handoff_location_changed", "활성화한 실제 상태 폴더/DB와 현재 연결이 다릅니다. 사본을 운영 위치로 사용하지 않습니다.", 3)
+
+
+def check_moved_database(db, previous_path):
+    """이동 직전의 경로와 현재의 실제 상태 폴더·DB를 모두 증명할 때만 재연결을 준비한다."""
+    target = _active_target(db)
+    actual = connection_location(db)
+    if (not target or Path(target.path) != previous_path
+            or actual.root_identity != target.root_identity or actual.database_identity != target.database_identity):
+        raise Problem("handoff_location_changed", "기존 상태 폴더와 DB의 이동을 확인할 수 없습니다. 복사본에 원래 연결을 적용하지 않습니다. 원래 작업 폴더와 상태 파일을 확인해 주세요.", 3)

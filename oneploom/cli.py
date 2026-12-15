@@ -31,7 +31,7 @@ def main(argv=None):
     args = None
     root = None
     connection = None
-    catalog_action = len(argv) > 1 and argv[0] == "projects" and argv[1] in ("list", "add", "remove")
+    catalog_action = len(argv) > 1 and argv[0] == "projects" and argv[1] in ("list", "add", "remove", "reconnect")
     operation = f"projects.{argv[1]}" if catalog_action else None
     try:
         args = parse_args(argv)

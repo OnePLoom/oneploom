@@ -6,10 +6,12 @@ from pathlib import Path
 
 from .config import parse_settings
 from ..errors import Problem
-from ..plans.models import ChangeAction, ChangeTarget, Requirement
+from ..plans.models import ChangeAction, ChangeTarget, PlanDecision, Requirement
+from ..plans.store import read_current_decision
 from ..platforms.windows.files import directory_identity
 from ..platforms.windows.paths import windows_path
-from ..state.access import check_operating_state
+from ..state.access import check_moved_database, check_operating_state
+from .layout import LOCAL_DIRECTORY
 
 
 @dataclass
@@ -29,6 +31,23 @@ def read_settings(db, *, root: Path, project_id: str | None = None) -> SavedSett
             (not isinstance(project_id, str) or not project_id.strip() or any(ord(c) < 32 for c in project_id))):
         raise Problem("invalid_state_request", "조회할 프로젝트 식별자와 경로를 확인해 주세요.", 2)
     check_operating_state(db)
+    saved, previous = _binding(db, root, project_id)
+    try:
+        if not previous.samefile(root):
+            raise ValueError("different working copy")
+    except (ValueError, OSError) as error:
+        raise Problem("state_mismatch", "저장된 프로젝트 위치와 다릅니다. 같은 폴더를 옮겼다면 새 위치에서 oneploom을 실행해 확인해 주세요.", 3) from error
+    return saved
+
+
+def read_move_source(db, root):
+    """일반 조회에서 허용하지 않는 경로 변경은 최초 인계한 실물과 대조한다."""
+    saved, previous = _binding(db, root, None)
+    check_moved_database(db, previous / LOCAL_DIRECTORY / "state/state.db")
+    return saved, previous
+
+
+def _binding(db, root, project_id):
     rows = db.execute(
         "SELECT singleton, project_id, project_root, revision, wiki_path, codex_path, "
         "project_identity FROM current_connection"
@@ -49,7 +68,7 @@ def read_settings(db, *, root: Path, project_id: str | None = None) -> SavedSett
     try:
         windows_path(stored_root, absolute=True)
         windows_path(str(root), absolute=True)
-        if not root.is_dir() or not Path(stored_root).samefile(root):
+        if not root.is_dir() or ".." in Path(stored_root).parts:
             raise ValueError("different working copy")
     except (ValueError, OSError) as error:
         raise Problem("state_mismatch", "상태 DB의 작업 사본과 현재 프로젝트를 대조할 수 없습니다. 경로 변경 또는 복구가 필요한지 확인해 주세요.") from error
@@ -65,7 +84,21 @@ def read_settings(db, *, root: Path, project_id: str | None = None) -> SavedSett
         parse_settings(values)
     except Problem as error:
         raise Problem("invalid_connection_state", "저장된 운영 연결의 형식이 올바르지 않습니다. 원본을 보존하고 확인해 주세요.") from error
-    return SavedSettings(revision, values, stored_id)
+    return SavedSettings(revision, values, stored_id), Path(stored_root)
+
+
+def pending_connection_tasks(db):
+    """같은 작업 사본을 확인한 뒤 완료·취소되지 않은 연결만 찾는다."""
+    for task_id, plan_id in db.execute(
+            "SELECT t.id,t.current_change_plan_id FROM tasks t WHERE "
+            "json_extract(t.request_json,'$.operation') ='wiki.connect' AND NOT EXISTS "
+            "(SELECT 1 FROM attempts a JOIN attempt_connections c ON c.attempt_id=a.id "
+            "WHERE a.plan_id=t.current_change_plan_id AND a.state='ended') AND NOT EXISTS "
+            "(SELECT 1 FROM attempts a JOIN handoffs h ON h.attempt_id=a.id "
+            "WHERE a.plan_id=t.current_change_plan_id AND h.state='active')"):
+        decision = read_current_decision(db, plan_id)
+        if decision is None or decision[3] != PlanDecision.CANCELLED:
+            yield task_id
 
 
 def parse_connection_change(scope):

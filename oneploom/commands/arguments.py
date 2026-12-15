@@ -134,6 +134,15 @@ def parse_args(argv):
         action = actions.add_parser(name, help=description, description=description, allow_abbrev=False)
         action.add_argument("--project", action="append", required=True, metavar="PATH", help="프로젝트 루트 경로")
         action.add_argument("--json", action="store_true", help="JSON으로 반환")
+    reconnect = actions.add_parser("reconnect", help="옮긴 작업 사본의 WIKI 연결과 기존 등록 갱신", allow_abbrev=False)
+    reconnect.add_argument("--project", action="append", required=True, metavar="PATH", help="이동 후 프로젝트 루트")
+    reconnect.add_argument("--wiki", action="append", metavar="PATH", help="WIKI도 별도로 옮긴 경우 같은 폴더의 현재 위치")
+    mode = reconnect.add_mutually_exclusive_group()
+    mode.add_argument("--preview", action="store_true", help="저장 없이 이전과 현재 위치 확인")
+    mode.add_argument("--prepare", action="store_true", help="확인할 위치와 plan_ref 반환 (--json)")
+    mode.add_argument("--apply", action="store_true", help="확인한 이동 적용 (--json --input -)")
+    reconnect.add_argument("--input", choices=("-",), help="사용자 확인을 표준 입력으로 전달")
+    reconnect.add_argument("--json", action="store_true", help="질문 없이 JSON으로 반환. 기본은 미리보기")
     tokens = list(argv) if argv else ["start"]
     forwarded = []
     if "--" in tokens:
@@ -152,6 +161,14 @@ def parse_args(argv):
             if len(args.project) != 1 or not args.project[0].strip():
                 parser.error("project")
             args.project = args.project[0]
+        if args.command == "projects" and args.action == "reconnect":
+            if args.wiki is not None:
+                if len(args.wiki) != 1 or not args.wiki[0].strip():
+                    parser.error("wiki")
+                args.wiki = args.wiki[0]
+            if (args.apply != bool(args.input) or (args.prepare or args.apply) and not args.json
+                    or args.apply and args.wiki is not None):
+                parser.error("reconnect")
         if args.command in ("start", "resume") and args.json and not args.preview:
             parser.error("json requires preview")
         if args.command in ("start", "resume", "init", "reconstruct") and args.codex is not None:
