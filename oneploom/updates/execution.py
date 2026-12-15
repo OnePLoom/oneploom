@@ -7,7 +7,7 @@ from hashlib import sha256
 from ..errors import Problem
 from ..harness.integration import read_source
 from ..plans.validation import json_object
-from ..platforms.windows.files import (directory_identity, observe_stream, protected_file,
+from ..platforms.windows.files import (UnstableFileLink, directory_identity, observe_stream, protected_file,
                                       protected_root, write_verified)
 from ..platforms.windows.ownership import directory_ownership, harness_activity
 from ..projects.exclusion import protected_state_exclusion
@@ -165,6 +165,9 @@ def _operate(root, journal, applied, *, restore, notify):
         except (Problem, OSError) as error:
             notify(f"{group} 처리 실패. 확인된 묶음은 {', '.join(complete) or '없음'}입니다. 남은 반영을 멈춥니다.")
             journal.event("failed", unit=group, reason=getattr(error, "reason", "io"))
+            if isinstance(error, UnstableFileLink):
+                # 연결이 안정되기 전에는 묶음 전체의 복원 조건을 확인할 수 없다.
+                raise
             if not restore and plan.operation != DETACH:
                 for name in reversed(names):
                     if name in applied:

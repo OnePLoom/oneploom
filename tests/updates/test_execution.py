@@ -42,6 +42,31 @@ class UpdateTests(UpdateFixture, unittest.TestCase):
             self.assertNotIn("team: true", db.execute("SELECT source_json FROM harness_release").fetchone()[0])
             self.assertEqual(db.execute("SELECT COUNT(*) FROM harness_updates WHERE outcome='applied'").fetchone()[0], 2)
 
+    def test_link_after_flush_preserves_local_edits_and_allows_retry(self):
+        alias = self.base / "other.md"
+        save, sync = execution.write_verified, os.fsync
+
+        def link_once(fd):
+            sync(fd)
+            if not alias.exists():
+                os.link(self.local, alias)
+
+        def save_with_link(stream, path, content):
+            if path != self.local:
+                return save(stream, path, content)
+            with patch.object(os, "fsync", link_once):
+                return save(stream, path, content)
+
+        with patch.object(execution, "write_verified", save_with_link), self.assertRaises(Problem) as caught:
+            self.apply()
+        self.assertEqual(caught.exception.reason, "file_link_restored")
+        self.assertEqual(self.local.read_bytes(), self.original_body)
+        self.assertEqual(alias.read_bytes(), self.original_body)
+        self.assertIsNotNone(read_pending(self.path))
+        alias.unlink()
+        self.assertEqual(self.apply("retry"), "applied")
+        self.assertEqual(self.local.read_bytes(), self.original_body + b"\nUpdate\n")
+
     def test_stale_confirmation_and_open_session_do_not_start_update(self):
         review = execution.inspect(self.root, self.release)
         with using_harness(self.root), using_harness(self.root):

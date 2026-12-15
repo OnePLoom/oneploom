@@ -353,7 +353,7 @@ with patch.object(editing,'_write_body',side_effect=interrupted):
         finally:
             self.target.chmod(stat.S_IREAD | stat.S_IWRITE)
 
-    def test_late_hard_link_during_write_is_reported_not_claimed_isolated(self):
+    def test_link_during_write_restores_original_and_requires_safe_retry(self):
         journal = self.prepare_edit()
         alias = self.root / "late-link.md"
         writer = editing._write_body
@@ -373,11 +373,18 @@ with patch.object(editing,'_write_body',side_effect=interrupted):
             return writer(wrapped, path, body)
         with patch.object(editing, "_write_body", side_effect=with_alias), self.assertRaises(Problem) as caught:
             editing.apply_file_edit(journal, self.content)
-        self.assertEqual(caught.exception.reason, "unsupported_file")
-        self.assertEqual(alias.read_bytes(), self.content)
+        self.assertEqual(caught.exception.reason, "file_link_restored")
+        self.assertEqual(self.target.read_bytes(), self.original)
+        self.assertEqual(alias.read_bytes(), self.original)
         self.assertIsNone(journal.record()[2])
         _, progress, _ = journal.record()
         self.assertEqual((journal.state_root / progress["directory"] / "before").read_bytes(), self.original)
+        with self.assertRaises(Problem):
+            editing.apply_file_edit(journal, self.content)
+        self.assertEqual(alias.read_bytes(), self.original)
+        alias.unlink()
+        self.assertEqual(editing.apply_file_edit(journal, self.content)["status"], "applied")
+        self.assertEqual(self.target.read_bytes(), self.content)
 
     def test_other_process_ownership_does_not_write_or_terminate_it(self):
         journal = self.prepare_edit()
