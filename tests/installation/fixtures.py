@@ -84,7 +84,7 @@ class RegistrationFixture:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, self.registry_name)
 
 
-def make_wheel(directory):
+def make_wheel(directory, *, version=__version__):
     """순수 Python wheel 표준 시험 자료다. 실제 Hatch 빌드는 별도 배포 검사에서 확인한다."""
     source = Path(__file__).resolve().parents[2]
     files = {path.relative_to(source).as_posix(): path.read_bytes()
@@ -93,8 +93,10 @@ def make_wheel(directory):
                                    or path.suffix == ".md" and path.is_relative_to(source / "oneploom/harness/templates")
                                    or path == source / "oneploom/harness/templates/integration.schema.json")
              and not any(part.startswith(".") or part == "__pycache__" for part in path.relative_to(source).parts)}
-    info = f"oneploom-{__version__}.dist-info"
-    files[f"{info}/METADATA"] = f"Metadata-Version: 2.3\nName: oneploom\nVersion: {__version__}\nRequires-Python: >=3.13\n\n".encode()
+    if version != __version__:
+        files["oneploom/_version.py"] = f'__version__ = "{version}"\n'.encode()
+    info = f"oneploom-{version}.dist-info"
+    files[f"{info}/METADATA"] = f"Metadata-Version: 2.3\nName: oneploom\nVersion: {version}\nRequires-Python: >=3.13\n\n".encode()
     files[f"{info}/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: oneploom-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
     files[f"{info}/entry_points.txt"] = b"[console_scripts]\noneploom = oneploom.cli:main\n"
     rows = io.StringIO(newline="")
@@ -104,7 +106,7 @@ def make_wheel(directory):
         writer.writerow((name, "sha256=" + digest, len(body)))
     writer.writerow((f"{info}/RECORD", "", ""))
     files[f"{info}/RECORD"] = rows.getvalue().encode()
-    output = directory / f"oneploom-{__version__}-py3-none-any.whl"
+    output = directory / f"oneploom-{version}-py3-none-any.whl"
     with zipfile.ZipFile(output, "x") as archive:
         for name, body in files.items():
             archive.writestr(name, body)

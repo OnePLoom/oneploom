@@ -7,12 +7,13 @@ import json
 from pathlib import PurePosixPath
 
 from ..errors import Problem
+from ..releases.versions import version_key
 from ..harness import bundle
 from ..harness.integration import read_source
 from ..plans.validation import json_object
 from ..projects.config import parse_json
 from .merge import conflict, merge, text
-from .origin import Origin, origin, version_key
+from .origin import Origin, origin
 
 
 HOOKS = ".codex/hooks.json"

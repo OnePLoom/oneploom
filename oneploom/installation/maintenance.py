@@ -5,14 +5,14 @@ import sqlite3
 import sys
 
 from ..errors import Problem
-from ..platforms.windows.files import FileObservation, directory_identity, prepared_file_removal, protected_directory
+from ..platforms.windows.files import FileObservation, prepared_file_removal, protected_directory
 from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.paths import local_app_data
 from .cleanup import remove_environment
 from .environment import inspect_environment
 from .files import observation
 from .planning import find_records
-from .registration import read_registration
+from .registration import read_registration, verified_registration
 from .store import CleanupPart, CleanupState, EffectKind
 
 
@@ -46,31 +46,16 @@ def _remove_before(root, effect, expected):
 def _current(root, records):
     """현재 등록의 실제 사용과 과거 기록의 같은 루트 소유를 대조한다."""
     registered, receipt = read_registration(root)
-    if (registered is not None and "pending" in registered
-            or any(record["detached_at"] is None and effects for _, record, effects in records)):
-        raise Problem("registration_pending", "이전 등록 작업이 끝나지 않아 내부 자료를 보존합니다.", 3)
-    actual_identity = directory_identity(root)
-    completed = [(journal, record, effects) for journal, record, effects in records
-                 if record["detached_at"] is not None and any(e["kind"] == EffectKind.DIRECTORY
-                    and e["intent"]["path"] == str(root) and e["result"] == {"identity": actual_identity} for e in effects)]
+    completed, produced, version = verified_registration(root, registered, receipt, records)
     current = registered["current"] if registered else None
-    matching = [(journal, record, effects) for journal, record, effects in completed if any(
-        e["kind"] == EffectKind.VERIFICATION and e["result"] == {"matched": True} and e["intent"]["current"] == current
-        for e in effects)]
-    if not matching:
-        raise Problem("registration_owner_unknown", "현재 등록의 완료 기록을 대조하지 못해 내부 자료를 보존합니다.", 3)
     active = current["environment"] if current else None
     if active is not None:
-        installed = inspect_environment(root / active, version=matching[-1][1]["context"]["version"])
+        installed = inspect_environment(root / active, version=version)
         command = observation(root / "bin/oneploom.exe")
         if command is None or command.sha256 != current["command_sha256"] or command.sha256 != installed.sha256:
             raise Problem("command_verification_failed", "현재 명령의 사용을 확인하지 못해 이전 자료를 보존합니다.", 3)
     elif observation(root / "bin/oneploom.exe") is not None:
         raise Problem("registration_owner_unknown", "등록되지 않은 명령 파일이 있어 이전 자료를 보존합니다.", 3)
-    produced = [FileObservation(**e["result"]["observation"]) for _, _, effects in completed for e in effects
-                if e["kind"] in (EffectKind.FILE, EffectKind.DETACH) and e["result"] and e["result"].get("observation")]
-    if receipt is not None and not any(item == receipt for item in produced):
-        raise Problem("registration_changed", "현재 등록 정보가 기록한 결과와 달라 이전 자료를 보존합니다.", 3)
     return completed, active, produced
 
 

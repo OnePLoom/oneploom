@@ -2,7 +2,7 @@
 CREATE TABLE command_registrations (
     task_id TEXT NOT NULL PRIMARY KEY REFERENCES tasks(id),
     plan_id TEXT NOT NULL REFERENCES plans(id),
-    operation TEXT NOT NULL CHECK (operation IN ('install', 'repair', 'remove')),
+    operation TEXT NOT NULL CHECK (operation IN ('install', 'update', 'repair', 'remove')),
     registration_root TEXT NOT NULL CHECK (length(registration_root) > 0),
     completed_at TEXT,
     detached_at TEXT,
