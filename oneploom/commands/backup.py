@@ -1,8 +1,9 @@
 """요청한 작업 사본에서만 로컬 복구 자료를 보관하거나 검증한다."""
 
+from contextlib import contextmanager
 from datetime import datetime
 
-from ..backups import archive, records, restore
+from ..backups import archive, cleanup_records, records, restore
 from ..errors import Problem
 from ..platforms.windows.files import protected_directory, protected_root
 from ..platforms.windows.ownership import directory_ownership
@@ -11,6 +12,7 @@ from ..projects.loading import find_state_database
 from ..projects.store import read_settings
 from ..state.database import inspect_database
 from ..state.manifest import BackupPresence
+from . import backup_cleanup
 
 
 def _listing(db):
@@ -27,12 +29,24 @@ def _listing(db):
         lines.append(f"준비 중 중단  {pending.id}\noneploom backup create로 같은 자료인지 확인하고 이어가세요.")
     if unconfirmed:
         lines.append("등록을 확인하지 못한 시도입니다. 남은 파일은 보존하며 복원에는 쓰지 않습니다.")
+        reason = {"backup_changed": "원본 또는 사본 변경", "backup_replaced": "폴더 교체"}
         for item in unconfirmed:
-            reason = {"backup_changed": "원본 또는 사본 변경", "backup_replaced": "폴더 교체"}
             lines.append(f"  {item['id']}  {reason.get(item['reason'], '자료 확인 필요')}")
-    if not pending and (not items or unconfirmed):
+    if not pending and not items:
         lines.append("현재 작업이 끝난 뒤 oneploom backup create로 새 백업을 만드세요.")
-    return {"operation": "backup.list", "status": "ok", "backups": items,
+    if len(items) > 1:
+        lines.append("이전 백업을 정리하기 전에 oneploom backup cleanup <ID> --check로 영향을 확인하세요.")
+    history = list(cleanup_records.history(db))
+    for item in history:
+        key = item["id"]
+        if item["status"] == "pending":
+            lines.append(f"정리 중단  {key}\n계속하려면 oneploom backup cleanup {key} --resume, "
+                         f"남은 파일을 보존하려면 oneploom backup cleanup {key} --cancel을 실행하세요.")
+        elif item["status"] == "cancelled":
+            lines.append(f"정리 중지  {key}  남은 자료는 보존하며 복원에 쓰지 않습니다.")
+        else:
+            lines.append(f"정리 완료  {key}")
+    return {"operation": "backup.list", "cleanup": history, "status": "ok", "backups": items,
             "pending_id": pending.id if pending else None, "unconfirmed": unconfirmed,
             "pending": pending is not None, "message": "\n".join(lines)}
 
@@ -60,37 +74,48 @@ def _result(action, manifest, snapshot):
             "unresolved_count": unresolved, "message": message}
 
 
-def run(root, args):
+@contextmanager
+def _session(root):
     with protected_root(root), directory_ownership(root), protected_state_exclusion(root):
         path = find_state_database(root)
         if path is None:
             raise Problem("state_not_found", "현재 작업 사본의 DB가 필요합니다. 연결한 프로젝트에서 실행하세요. "
                           "기존 DB가 유실됐다면 남은 자료를 보존하고 빈 DB를 만들지 마세요.", 3)
         with protected_directory(path.parent):
-            try:
-                with inspect_database(path) as db:
-                    settings = read_settings(db, root=root)
-                    db_id, = db.execute("SELECT db_id FROM metadata").fetchone()
-                    if args.action == "list":
-                        return _listing(db)
-                    if args.action == "verify":
-                        selected = next(records.registered(db, args.identifier), None)
-                        if not selected:
-                            if args.identifier and next(records.unconfirmed(db, args.identifier), None):
-                                raise Problem("backup_unconfirmed", "등록을 확인하지 못한 사본은 복원할 수 없습니다. "
-                                              "남은 자료를 보존하고 oneploom backup list에서 등록본을 확인하세요.", 3)
-                            raise Problem("backup_not_found", "요청한 등록 백업이 없습니다. "
-                                          "oneploom backup list로 이 프로젝트의 백업을 확인하세요.", 3)
-                if args.action == "create":
-                    result = archive.create(path, db_id)
-                else:
-                    result = restore.verify(path.parent, selected, db_id, settings.project_id)
-                return _result(args.action, *result)
-            except Problem as error:
-                if error.reason != "file_not_found":
-                    raise
-                raise Problem("backup_incomplete", "필요한 복구 자료가 없습니다. 보관본을 임의로 수정하지 말고 "
-                              "oneploom backup list에서 다른 백업을 확인하세요.", 3) from error
-            except OSError as error:
-                raise Problem("backup_io_failed", "백업 파일을 확인하거나 저장할 수 없습니다. "
-                              "여유 공간과 접근 권한을 확인하고 같은 명령으로 다시 시도하세요.", 3) from error
+            yield path
+
+
+def run(root, args, stream, output):
+    try:
+        if args.action == "cleanup":
+            return backup_cleanup.run(args, lambda: _session(root), stream, output)
+        with _session(root) as path:
+            with inspect_database(path) as db:
+                settings = read_settings(db, root=root)
+                db_id, = db.execute("SELECT db_id FROM metadata").fetchone()
+                if args.action == "list":
+                    return _listing(db)
+                if args.action == "verify":
+                    selected = next(records.registered(db, args.identifier), None)
+                    if not selected:
+                        if args.identifier and next(records.unconfirmed(db, args.identifier), None):
+                            raise Problem("backup_unconfirmed", "등록을 확인하지 못한 사본은 복원할 수 없습니다. "
+                                          "남은 자료를 보존하고 oneploom backup list에서 등록본을 확인하세요.", 3)
+                        raise Problem("backup_not_found", "요청한 등록 백업이 없습니다. "
+                                      "oneploom backup list로 이 프로젝트의 백업을 확인하세요.", 3)
+            if args.action == "create":
+                result = archive.create(path, db_id)
+            else:
+                result = restore.verify(path.parent, selected, db_id, settings.project_id)
+            return _result(args.action, *result)
+    except Problem as error:
+        if args.action == "cleanup" and error.reason in ("file_busy", "file_access_denied"):
+            raise Problem(error.reason, "정리할 파일을 열 수 없습니다. 사용 중인 프로그램을 닫고 접근 권한을 확인한 뒤 "
+                          "oneploom backup list에서 상태를 확인하세요.", 3) from error
+        if error.reason != "file_not_found":
+            raise
+        raise Problem("backup_incomplete", "필요한 복구 자료가 없습니다. 보관본을 임의로 수정하지 말고 "
+                      "oneploom backup list에서 다른 백업을 확인하세요.", 3) from error
+    except OSError as error:
+        raise Problem("backup_io_failed", "백업 파일을 확인하거나 저장할 수 없습니다. "
+                      "여유 공간과 접근 권한을 확인하고 같은 명령으로 다시 시도하세요.", 3) from error

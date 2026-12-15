@@ -8,6 +8,15 @@ from oneploom.harness import bundle
 
 
 class BundleTests(unittest.TestCase):
+    def test_backup_cleanup_skill_separates_preview_and_explicit_input(self):
+        body = bundle.assets()[".agents/skills/oneploom-followup/SKILL.md"].decode()
+        check, apply = [parse_args(shlex.split(line.replace("ID", "a" * 32))[1:])
+                        for line in body.splitlines() if line.startswith("oneploom backup cleanup ")]
+        self.assertTrue(check.check and check.json and not check.apply)
+        self.assertTrue(apply.apply and apply.json)
+        self.assertEqual(apply.identifier, check.identifier)
+        self.assertEqual(apply.input, "-")
+
     def test_connection_skill_uses_chat_input_for_both_steps(self):
         body = bundle.assets()[".agents/skills/oneploom-connect/SKILL.md"].decode()
         commands = [parse_args(shlex.split(line)[1:]) for line in body.splitlines()

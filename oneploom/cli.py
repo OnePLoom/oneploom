@@ -87,7 +87,7 @@ def _run(argv, runtime):
             if args.command == "connect":
                 result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
             elif args.command == "backup":
-                result = backup.run(root, args)
+                result = backup.run(root, args, sys.stdin, sys.stdout)
             elif args.command == "git":
                 with protected_root(root):
                     result, code = git.run(root, args, sys.stdin, sys.stdout)

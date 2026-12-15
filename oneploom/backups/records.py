@@ -105,14 +105,14 @@ def unconfirmed(db, identifier=None):
                else "backup_unconfirmed"}
 
 
-def registered(db, identifier=None):
+def registered(db, identifier=None, *, include_retired=False):
     rows = db.execute(
         "SELECT b.id,a.created_at,a.input_json,b.manifest_path,b.manifest_sha256 FROM backups b "
         "JOIN attempts a ON a.id=b.attempt_id JOIN tasks t ON t.id=a.task_id "
         "WHERE b.id=a.id AND a.state='ended' AND a.kind='backup' AND t.request_json=? "
-        "AND NOT EXISTS (SELECT 1 FROM retired_backups r WHERE r.id=b.id) "
+        "AND (? OR NOT EXISTS (SELECT 1 FROM retired_backups r WHERE r.id=b.id)) "
         "AND (? IS NULL OR b.id=?) ORDER BY b.rowid DESC",
-        (json_object({"operation": "project_backup"}), identifier, identifier))
+        (json_object({"operation": "project_backup"}), include_retired, identifier, identifier))
     for key, created, raw, path, digest in rows:
         request = _request(key, created, raw)
         if path != request.manifest_path:
