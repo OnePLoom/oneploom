@@ -100,6 +100,8 @@ class MaintenanceTests(RegistrationFixture, unittest.TestCase):
         execute_registration(self.approve())
         registered, _ = read_registration(self.root)
         old = self.root / registered["current"]["environment"]
+        # 설치 뒤 처음 사용하는 모듈도 기록되지 않은 캐시를 남기지 않아야 한다.
+        subprocess.run([str(old / "Scripts/python.exe"), "-I", "-c", "import oneploom.commands.self_update"], check=True)
         child = subprocess.Popen([str(old / "Scripts/python.exe"), "-I", "-B", "-c",
                                   "import sys; print('ready', flush=True); sys.stdin.read()"],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -113,8 +115,10 @@ class MaintenanceTests(RegistrationFixture, unittest.TestCase):
         finally:
             child.communicate("", timeout=30)
         self.assertEqual(child.returncode, 0)
-        self.assertEqual(cleanup_registration(self.root)["status"], "complete")
+        self.assertEqual(cleanup_registration(self.root, pending_only=True)["status"], "complete")
         self.assertFalse(old.exists())
+        with patch("oneploom.installation.maintenance._sweep", side_effect=AssertionError("already clean")):
+            self.assertEqual(cleanup_registration(self.root, pending_only=True)["removed"], 0)
 
     def test_observations_require_completed_effects_and_cannot_reopen_removed_paths(self):
         plan = self.approve()

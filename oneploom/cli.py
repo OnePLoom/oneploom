@@ -48,7 +48,13 @@ def _run(argv, runtime):
             operation = args.command
         if os.name != "nt":
             raise Problem("unsupported_platform", "현재 제품 구현의 지원 대상은 Windows입니다.", 5)
-        if args.command == "projects":
+        if args.command == "update":
+            from .commands import self_update
+
+            result, code = self_update.run(args, sys.stdin, sys.stdout)
+            if result is None:
+                return code
+        elif args.command == "projects":
             result = projects.run(args)
         else:
             cwd = Path.cwd()
@@ -113,12 +119,12 @@ def _run(argv, runtime):
                           "project_root": str(root), "wiki_root": str(connection.wiki_root),
                           "codex_path": str(launch.installation.entry_path), "session": launch.session,
                           "permissions": "codex"}
-        if args.command not in ("connect", "docs", "init", "reconstruct", "git"):
+        if args.command not in ("connect", "docs", "init", "reconstruct", "git", "update"):
             code = 0
     except Problem as error:
         code = error.code
         if operation is None:
-            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct", "git", "backup") else None
+            operation = argv[0] if argv and argv[0] in ("start", "resume", "connect", "docs", "init", "followup", "reconstruct", "git", "backup", "update") else None
         stage = "apply" if operation == "connect" and args is not None and args.apply else "plan" if operation == "connect" else "prepare"
         result = {"operation": operation, "stage": "catalog" if catalog_action else stage,
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],

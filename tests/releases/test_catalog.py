@@ -50,12 +50,38 @@ class CatalogTests(unittest.TestCase):
             with patch.object(catalog, "_releases", return_value=rows), self.assertRaises(Problem) as error:
                 catalog.select_release(pending=pending)
             self.assertEqual(error.exception.reason, reason)
-        with patch.object(catalog, "build_opener") as opener:
+        with patch.object(catalog, "build_opener") as opener, patch.object(catalog, "sleep") as sleep:
             opener.return_value.open.side_effect = TimeoutError("private")
             with self.assertRaises(Problem) as error:
                 catalog.select_release()
             self.assertEqual(error.exception.reason, "release_unavailable")
             self.assertNotIn("private", str(error.exception))
+            self.assertEqual(opener.return_value.open.call_count, 2)
+            sleep.assert_called_once()
+
+    def test_one_retry_for_transient_failure_and_none_for_untrusted_data(self):
+        with patch.object(catalog, "_request", side_effect=[TimeoutError(), [], catalog._invalid()]) as request, \
+                patch.object(catalog, "sleep"):
+            self.assertEqual(catalog._get("/releases", catalog.MAX_METADATA), [])
+            with self.assertRaises(Problem):
+                catalog._get("/releases", catalog.MAX_METADATA)
+            self.assertEqual(request.call_count, 3)
+
+    def test_truncated_response_or_full_page_limit_is_not_the_latest(self):
+        with patch.object(catalog, "build_opener") as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.status = 200
+            response.headers = {"Content-Length": "3"}
+            response.read.return_value = b"[]"
+            with self.assertRaises(Problem) as error:
+                catalog.select_release()
+            self.assertEqual(error.exception.reason, "release_metadata")
+        repository = {"id": catalog.REPOSITORY_ID, "full_name": catalog.REPOSITORY}
+        with patch.object(catalog, "MAX_PAGES", 1), patch.object(catalog, "PAGE_SIZE", 1), \
+                patch.object(catalog, "_get", side_effect=[repository, [release("1.0.0")]]):
+            with self.assertRaises(Problem) as error:
+                catalog.select_release()
+            self.assertEqual(error.exception.reason, "release_metadata")
 
     def test_only_asset_may_redirect_to_https_release_host(self):
         handler = catalog._AssetRedirect()

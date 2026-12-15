@@ -1,9 +1,13 @@
 """공식 저장소의 공개 릴리스만 조회한다. 사용자 인증이나 프로젝트 원격은 사용하지 않는다."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
+from http import HTTPStatus
 from http.client import HTTPException
 import json
 import re
+from time import sleep
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -30,6 +34,7 @@ class Asset:
     size: int
     sha256: str
     newer_major: bool
+    checked_at: str = field(default_factory=lambda: datetime.now().astimezone().isoformat(timespec="seconds"))
 
 
 class _AssetRedirect(HTTPRedirectHandler):
@@ -45,7 +50,7 @@ def _invalid():
     return Problem("release_metadata", "공식 릴리스 정보가 불완전합니다. 설치하지 않고 중단합니다. 공식 배포 상태를 확인하세요.", 3)
 
 
-def _get(path, limit, *, binary=False):
+def _request(path, limit, *, binary=False):
     headers = {"Accept": "application/octet-stream" if binary else "application/vnd.github+json",
                "User-Agent": "OnepLoom"}
     try:
@@ -58,11 +63,27 @@ def _get(path, limit, *, binary=False):
             if len(body) > limit or (length is not None and int(length) != len(body)):
                 raise _invalid()
             return body if binary else json.loads(body)
-    except (OSError, HTTPException) as error:
-        raise Problem("release_unavailable", "공식 배포 서버에 연결할 수 없습니다. 네트워크와 GitHub 요청 제한을 확인한 뒤 "
-                      "다시 시도하거나 미리 받은 공식 ZIP을 사용하세요.", 3) from error
     except (ValueError, RecursionError) as error:
         raise _invalid() from error
+
+
+def _get(path, limit, *, binary=False):
+    """시간 초과나 일시적인 서버 장애만 한 번 더 조회한다. 검증 실패는 재시도하지 않는다."""
+    for attempt in range(2):
+        try:
+            return _request(path, limit, binary=binary)
+        except (OSError, HTTPException) as error:
+            if isinstance(error, HTTPError):
+                transient = error.code in (HTTPStatus.BAD_GATEWAY, HTTPStatus.SERVICE_UNAVAILABLE,
+                                           HTTPStatus.GATEWAY_TIMEOUT) and "Retry-After" not in error.headers
+                error.close()
+            else:
+                reason = error.reason if isinstance(error, URLError) else error
+                transient = isinstance(reason, (TimeoutError, ConnectionResetError))
+            if attempt or not transient:
+                raise Problem("release_unavailable", "공식 배포 서버에 연결할 수 없습니다. 네트워크와 GitHub 요청 제한을 확인한 뒤 "
+                              "다시 시도하거나 미리 받은 공식 ZIP을 사용하세요.", 3) from error
+            sleep(1)
 
 
 def _releases():

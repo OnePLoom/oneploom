@@ -64,7 +64,7 @@ def prepare_environment(path: Path, wheel: Path, *, expected, version: str, prog
         if observe_file(wheel) != expected:
             raise Problem("release_changed", "준비한 배포 파일이 바뀌었습니다. 설치를 시작하지 않습니다.", 3)
         try:
-            # venv는 이동하지 않는다. ensurepip가 준비한 로컬 pip만 사용한다.
+            # 지연 로딩한 모듈의 첫 사용이 정리 시 사용자 파일 추가로 보이지 않도록 설치 중 캐시도 준비한다.
             if progress is not None:
                 progress.update("Python 실행 환경 생성")
             venv.EnvBuilder(with_pip=True, symlinks=False).create(path)
@@ -76,7 +76,7 @@ def prepare_environment(path: Path, wheel: Path, *, expected, version: str, prog
             with protected_file(wheel, read_shared=True):
                 result = subprocess.run(
                     [str(python), "-I", "-B", "-X", "utf8", "-m", "pip", "--isolated",
-                     "--disable-pip-version-check", "install", "--no-index", "--no-deps", "--no-compile", str(wheel)],
+                     "--disable-pip-version-check", "install", "--no-index", "--no-deps", "--compile", str(wheel)],
                     cwd=path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
                 )
             if result.returncode:

@@ -197,6 +197,14 @@ class RegistrationJournal:
                               "WHERE effect_id=? AND part=? ORDER BY id DESC LIMIT 1",
                               (effect_id, CleanupPart(part).value)).fetchone()
 
+    def has_retained_files(self):
+        with self.transaction() as db:
+            return db.execute(
+                "SELECT 1 FROM command_cleanup_observations o WHERE o.state=? AND NOT EXISTS ("
+                "SELECT 1 FROM command_cleanup_observations n WHERE n.effect_id=o.effect_id "
+                "AND n.part=o.part AND n.id>o.id) LIMIT 1", (CleanupState.RETAINED.value,)
+            ).fetchone() is not None
+
     def record_cleanup(self, effect_id, part, state, reason=None):
         """같은 보존 결과를 반복 저장하지 않고, 제거 확인 뒤 경로를 재사용하지 않는다."""
         part, state = CleanupPart(part), CleanupState(state)
