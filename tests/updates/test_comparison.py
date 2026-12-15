@@ -1,0 +1,74 @@
+import os
+import unittest
+from unittest.mock import patch
+
+from oneploom.errors import Problem
+from oneploom.harness import bundle
+from oneploom.updates.comparison import compare
+from oneploom.updates.merge import merge
+from .fixtures import DOCS, VERIFY, UpdateFixture
+
+
+class MergeTests(unittest.TestCase):
+    def test_disjoint_changes_keep_user_format_without_conflict_markers(self):
+        result = merge("notes", b"a\nb\nc\n", b"\xef\xbb\xbfA\r\nb\r\nc\r\n", b"a\nb\nC\n")
+        self.assertEqual(result, b"\xef\xbb\xbfA\r\nb\r\nC\r\n")
+
+    def test_collisions_and_sensitive_input_are_not_copied_into_messages(self):
+        for local in (b"local\n", b"password=PRIVATE_VALUE\n"):
+            with self.assertRaises(Problem) as caught:
+                merge("notes", b"base\n", local, b"incoming\n")
+            self.assertNotIn("PRIVATE_VALUE", str(caught.exception))
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 파일과 DB")
+class ComparisonTests(UpdateFixture, unittest.TestCase):
+    def test_only_selected_owned_assets_and_managed_instructions_have_candidates(self):
+        self.install()
+        current = self.root / DOCS
+        current.write_bytes(current.read_bytes() + b"\nTeam\n")
+        original = self.files()
+        targets = self.original | {DOCS: self.original[DOCS].replace(b"\n---\n", b"\nextra: true\n---\n", 1),
+                                   bundle.EXPLAINER: b"not selected"}
+        instructions = bundle.instructions().replace(b"## OnepLoom", b"## Updated OnepLoom")
+        with self.distribution(targets), patch.object(bundle, "instructions", return_value=instructions):
+            plan = compare(self.root, self.release)
+        self.assertEqual(set(plan.after), {DOCS, "AGENTS.md"})
+        self.assertTrue(plan.after[DOCS].endswith(b"\nTeam\n"))
+        self.assertIn(b"extra: true", plan.after[DOCS])
+        self.assertTrue(plan.after["AGENTS.md"].startswith(b"# Team\r\n"))
+        self.assertNotIn(bundle.EXPLAINER, plan.source["assets"])
+        self.assertEqual(original, self.files())
+
+    def test_no_ownership_from_same_names_or_incomplete_source(self):
+        for name, body in bundle.assets().items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+        self.install()
+        with self.assertRaises(Problem) as blocked:
+            compare(self.root, self.release)
+        self.assertEqual(blocked.exception.reason, "update_baseline_unknown")
+
+    def test_hook_update_preserves_other_handlers_and_does_not_claim_team_entry(self):
+        hooks = self.root / ".codex/hooks.json"
+        hooks.parent.mkdir()
+        hooks.write_bytes(b'{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"custom"}]}]}}')
+        self.install()
+        before = hooks.read_bytes()
+        with patch.dict(bundle.HOOKS, {"SessionStart": ("startup|resume", "session-start")}):
+            plan = compare(self.root, self.release)
+        self.assertEqual(plan.after[".codex/hooks.json"], before.replace(b"startup|resume|clear|compact|fork", b"startup|resume"))
+        self.assertEqual(hooks.read_bytes(), before)
+
+    def test_missing_file_and_changed_instruction_priority_are_not_repaired(self):
+        self.install()
+        override = self.root / "AGENTS.override.md"
+        override.write_bytes(b"")
+        with self.assertRaises(Problem):
+            compare(self.root, self.release)
+        override.unlink()
+        (self.root / VERIFY).unlink()
+        with self.assertRaises(Problem):
+            compare(self.root, self.release)
+        self.assertFalse((self.root / VERIFY).exists())

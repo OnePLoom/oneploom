@@ -197,6 +197,7 @@ def prepare(root, *, reviewed=None, explainers=False, git=False, register_projec
                                     "after_sha256": hashlib.sha256(content).hexdigest(), "after_size": len(content)})
                         for i, (name, content) in enumerate(candidates.items()))
         context = {"version": __version__, "candidates": {name: base64.b64encode(body).decode("ascii") for name, body in candidates.items()},
+                   "distribution": bundle.distribution(before, candidates, instructions_path),
                    "preserved": preserved, "instructions_path": instructions_path, "analysis": reviewed.review if reviewed else None,
                    "analysis_settings_key": reviewed.settings_key if reviewed else None}
         with inspect_database(path) as db:

@@ -34,6 +34,31 @@ def assets(*, explainers=False, git=False):
     return result
 
 
+def instructions():
+    return (files(__package__) / "templates/instructions.md").read_bytes()
+
+
+def distribution(before, candidates, instructions_path):
+    """관리 도구가 만든 파일과 항목을 고정한다. 팀이 먼저 둔 동명 자산은 포함하지 않는다."""
+    generated = [name for name in assets(explainers=True, git=True)
+                 if name in candidates and before[name][0] is None]
+    if not instructions_path:
+        return {"files": generated}
+    path = ".codex/hooks.json"
+    entries = {}
+    if path in candidates:
+        original = before[path][1]
+        existing = parse_json(original.decode("utf-8-sig")).get("hooks", {}) if original else {}
+        for event, groups in parse_json(candidates[path].decode("utf-8"))["hooks"].items():
+            if len(groups) > len(existing.get(event, [])):
+                entries[event] = groups[-1]
+    old = before[instructions_path][1] or b""
+    new = candidates.get(instructions_path, b"")
+    template = instructions().replace(b"\r\n", b"\n").strip()
+    managed = BEGIN.encode() not in old and template in new.replace(b"\r\n", b"\n")
+    return {"files": generated, "hooks": entries, "template": template.decode(), "managed_block": managed}
+
+
 def hooks(before, config):
     """공식 JSON에 누락된 전용 이벤트만 더한다. 기존 TOML/JSON 등록은 중복 실행하지 않는다."""
     try:
