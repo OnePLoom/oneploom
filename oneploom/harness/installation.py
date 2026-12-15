@@ -109,7 +109,7 @@ def inspect_assets(root, *, explainers=False, extension=False, git=False):
     return before, candidates, preserved
 
 
-def read_installation(root, *, explainers=False, git=False, check_files=True):
+def read_installation(root, *, explainers=False, git=False, check_files=True, starting=False):
     """기본 설치와 각 선택 기능의 추가 계획을 구별한다."""
     path = find_state_database(root)
     if path is None:
@@ -118,10 +118,14 @@ def read_installation(root, *, explainers=False, git=False, check_files=True):
         read_settings(db, root=root)
         rows = db.execute("SELECT h.task_id,h.completed_at,json_extract(t.request_json,'$.extension') "
                           "FROM harness_installations h JOIN tasks t ON t.id=h.task_id WHERE NOT EXISTS ("
+                          "SELECT 1 FROM harness_detachments WHERE installation_id=h.task_id) AND NOT EXISTS ("
                           "SELECT 1 FROM plan_decisions d WHERE d.plan_id=h.plan_id AND d.decision='cancelled' "
                           "AND NOT EXISTS (SELECT 1 FROM plan_decisions n WHERE n.previous_id=d.id))").fetchall()
         plans = {name: (task, done) for task, done, name in rows}
         if not rows:
+            if starting and db.execute("SELECT 1 FROM harness_detachments LIMIT 1").fetchone():
+                raise Problem("harness_detached", "이 프로젝트는 하네스 적용을 해제했습니다. 일반 대화는 codex로 시작하고 "
+                              "다시 적용하려면 이 폴더에서 oneploom init을 실행하세요.", 3)
             return None
         if None not in plans or len(rows) != len(plans) or set(plans) - {None, "explainers", "git"}:
             raise Problem("harness_plans_ambiguous", "설치 기준이 여러 개입니다. 현재 기록을 확인해 주세요.", 3)

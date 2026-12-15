@@ -12,10 +12,11 @@ from ..installation.edit_records import FileEditJournal
 from ..installation.editing import read_before_image
 from ..plans.models import PlanDecision
 from ..plans.store import read_current_decision
+from ..platforms.windows.metadata import check_data_streams
 from ..projects.config import parse_json
 from ..state.database import inspect_database
 from ..wiki.screening import check_content
-from .comparison import Comparison, CONFIG, HANDLER, HOOKS
+from .comparison import Comparison, CONFIG, DETACH, HANDLER, HOOKS
 from .merge import merge
 from .origin import origin
 
@@ -144,6 +145,8 @@ def compare_detach(root, *, pending=None):
                 candidate = candidate.replace(old, new)
             target = _instructions(name, original, candidate, current)
         if current != target:
+            if target is None and not pending:
+                check_data_streams(root / name)
             changes[name] = target
     if (set(basis.assets) - seen) or (basis.hook_entries and HOOKS not in seen):
         raise conflict("설치 범위")
@@ -152,5 +155,5 @@ def compare_detach(root, *, pending=None):
         if remaining:
             raise Problem("detach_handler_in_use", "사용자가 등록한 훅이 복구 처리기를 사용합니다. "
                           "프로젝트의 hooks.json과 config.toml에서 해당 연결을 먼저 확인하세요.", 3)
-    return Comparison(basis, {"operation": "project.detach"}, {}, observed,
-                      {name: bodies[name] for name in changes}, changes)
+    return Comparison(basis, {}, {}, observed,
+                      {name: bodies[name] for name in changes}, changes, operation=DETACH)

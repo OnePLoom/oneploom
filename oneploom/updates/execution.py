@@ -12,7 +12,9 @@ from ..platforms.windows.files import (directory_identity, observe_stream, prote
 from ..platforms.windows.ownership import directory_ownership, harness_activity
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database
-from .comparison import Comparison, compare, unit
+from . import removal
+from .comparison import Comparison, DETACH, compare, unit
+from .detach import compare_detach, conflict
 from .host import verify_host
 from .records import Pending, UNITS, begin, read_pending
 
@@ -36,6 +38,10 @@ class Review:
         return sha256(json_object(intent).encode()).hexdigest()
 
     def actions(self):
+        if self.pending and self.pending.cleaning:
+            return ("retry",)
+        if not self.pending and self.plan.operation == DETACH:
+            return ("apply",)
         if not self.pending:
             return () if self.plan.origin.version == self.plan.release["version"] else ("apply",)
         return ("restore",) if self.pending.restoring else ("retry", "restore")
@@ -48,40 +54,62 @@ def inspect(root, release):
     pending = read_pending(path)
     if pending and release.options != pending.details["release"]:
         raise Problem("update_release_changed", "중단된 갱신이 있습니다. 시작할 때 선택한 동일한 배포본에서 update --check를 실행하세요.", 3)
-    plan = compare(root, release, pending=pending)
+    return _review(root, compare(root, release, pending=pending), pending)
+
+
+def inspect_detach(root):
+    path = find_state_database(root)
+    if path is None:
+        return None
+    pending = read_pending(path, operation=DETACH)
+    plan = compare_detach(root, pending=pending)
+    if not plan:
+        if pending:
+            raise conflict("설치 기록")
+        return None
+    return _review(root, plan, pending)
+
+
+def _review(root, plan, pending):
     applied = set()
+    changed = conflict if plan.operation == DETACH else _changed
     if pending:
         if pending.details != plan.details():
-            raise _changed("설치 기준 또는 연관 설정")
+            raise changed("설치 기준 또는 연관 설정")
         for name in plan.after:
             actual, body = read_source(root, name)
+            if plan.after[name] is None:
+                if removal.moved(plan, pending, name, actual):
+                    applied.add(name)
+                continue
             before = plan.observed[name]
             if not actual or (actual["identity"], actual["file_id"]) != (before["identity"], before["file_id"]):
-                raise _changed(name)
+                raise changed(name)
             step = pending.steps.get(name)
             if body == plan.after[name] and step in ("writing", "written", "undoing"):
                 applied.add(name)
             elif actual != before or step == "written":
-                raise _changed(name)
+                raise changed(name)
     return Review(plan, pending, frozenset(applied))
 
 
 def _verify(root, plan, applied, *, final=None):
     """관측과 최종 판정 사이에 다른 쓰기가 끼지 않도록 기존 항목을 읽기 공유로 고정한다."""
+    changed = conflict if plan.operation == DETACH else _changed
     with ExitStack() as handles:
         for name, expected in plan.observed.items():
-            if not expected:
+            if not expected or (name in applied and plan.after[name] is None):
                 if read_source(root, name)[0] is not None:
-                    raise _changed(name)
+                    raise changed(name)
                 continue
             stream = handles.enter_context(protected_file(root / name, read_shared=True))
             current, body = observe_stream(stream, root / name, read_content=True)
             if name in applied:
                 if ((current.identity, current.file_id) != (expected["identity"], expected["file_id"])
                         or body != plan.after[name]):
-                    raise _changed(name)
+                    raise changed(name)
             elif asdict(current) != expected:
-                raise _changed(name)
+                raise changed(name)
         if final:
             final()
 
@@ -89,6 +117,14 @@ def _verify(root, plan, applied, *, final=None):
 def _save(root, journal, name, applied, *, undo):
     path = root / name
     plan = journal.plan
+    if plan.after[name] is None:
+        removal.move(root, journal, name, undo=undo)
+        if undo:
+            applied.remove(name)
+        else:
+            applied.add(name)
+        return
+    changed = conflict if plan.operation == DETACH else _changed
     expected = plan.observed[name]
     current, target = plan.before[name], plan.after[name]
     if undo:
@@ -96,7 +132,7 @@ def _save(root, journal, name, applied, *, undo):
     with protected_file(path, write=True) as stream:
         observed, body = observe_stream(stream, path, read_content=True)
         if (body != current or observed.identity != expected["identity"] or observed.file_id != expected["file_id"]):
-            raise _changed(name)
+            raise changed(name)
         journal.event("undoing" if undo else "writing", path=name)
         try:
             actual = write_verified(stream, path, target)
@@ -129,7 +165,7 @@ def _operate(root, journal, applied, *, restore, notify):
         except (Problem, OSError) as error:
             notify(f"{group} 처리 실패. 확인된 묶음은 {', '.join(complete) or '없음'}입니다. 남은 반영을 멈춥니다.")
             journal.event("failed", unit=group, reason=getattr(error, "reason", "io"))
-            if not restore:
+            if not restore and plan.operation != DETACH:
                 for name in reversed(names):
                     if name in applied:
                         _save(root, journal, name, applied, undo=True)
@@ -139,15 +175,25 @@ def _operate(root, journal, applied, *, restore, notify):
 
 
 def execute(root, release, action, reference, evidence, *, notify):
+    return _execute(root, lambda: inspect(root, release), action, reference, evidence, notify)
+
+
+def execute_detach(root, action, reference, evidence, *, notify):
+    return _execute(root, lambda: inspect_detach(root), action, reference, evidence, notify)
+
+
+def _execute(root, inspect_current, action, reference, evidence, notify):
     with (protected_root(root), directory_ownership(root),
           harness_activity(directory_identity(root), updating=True), protected_state_exclusion(root)):
-        review = inspect(root, release)
-        if action not in review.actions() or reference != review.reference(action):
+        review = inspect_current()
+        if not review or action not in review.actions() or reference != review.reference(action):
+            if not review or review.plan.operation == DETACH:
+                raise conflict("해제 대상 또는 진행 상태")
             raise Problem("update_review_changed", "갱신 대상이나 선택이 달라졌습니다. update --check로 다시 확인하세요.", 3)
         plan = review.plan
         applied = set(review.applied)
         restore = action == "restore"
-        if not review.pending:
+        if not review.pending and plan.operation != DETACH:
             verify_host(root, plan, previous=True)
         _verify(root, plan, applied)
         journal = begin(plan, review.pending, action, evidence, reference)
@@ -159,10 +205,19 @@ def execute(root, release, action, reference, evidence, *, notify):
             except Problem as error:
                 journal.event("failed", check="host", reason=error.reason)
                 raise
-            _verify(root, plan, applied, final=lambda: journal.finish(restore=restore))
+
+            def finish():
+                if plan.operation == DETACH and not restore:
+                    removal.cleanup(journal, continuing=bool(review.pending and review.pending.cleaning))
+                journal.finish(restore=restore)
+
+            _verify(root, plan, applied, final=finish)
         except (OSError, Problem) as error:
             reason = getattr(error, "reason", "update_io_failed")
             cause = str(error) if isinstance(error, Problem) else "파일을 저장하지 못했습니다. 사용 중인 파일과 권한을 확인하세요."
+            if plan.operation == DETACH:
+                raise Problem(reason, f"{cause} 해제가 끝나지 않았습니다. 하네스 실행을 보류하고 "
+                              "oneploom detach --check로 가능한 재개 방법을 확인하세요.", 3) from error
             choice = "--restore" if restore else "--retry 또는 --restore"
             raise Problem(reason, f"{cause} 갱신 미완료. 같은 배포본의 update --check로 상태를 확인하고 "
                           f"{choice}를 선택하세요. 완료 전에는 해당 하네스를 사용하지 마세요.", 3) from error
