@@ -51,3 +51,12 @@ CREATE TABLE issue_requests (
     fingerprint TEXT NOT NULL PRIMARY KEY CHECK (length(fingerprint) = 64),
     number INTEGER CHECK (number > 0)
 );
+
+-- 현재 배포 기준에는 공식 입력만 남긴다. 사용자 편집이 들어간 직전 사본은 진행 중에만 보관한다.
+CREATE TABLE harness_release (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+    version TEXT NOT NULL,
+    source_json TEXT NOT NULL CHECK (json_valid(source_json)),
+    sha256 TEXT NOT NULL CHECK (length(sha256)=64)
+);
