@@ -27,6 +27,8 @@ def cleanup_notice(cleanup, *, root=None):
     """완료한 본 작업과 남은 후처리를 구별하고 실제 보존 위치와 다음 행동을 안내한다."""
     if cleanup.get("status") != "pending":
         return ""
+    if any(item.get("reason") == "catalog_move_pending" for item in cleanup["retained"]):
+        return "WIKI는 연결됐지만 목록 갱신이 남았습니다. 목록 파일과 사용 중인 창을 확인한 뒤 oneploom projects reconnect --project . 을 다시 실행해 주세요."
     lines = ["요청한 설정은 유지되며 내부 자료 정리가 남았습니다."]
     location = cleanup.get("source_root") or root
     if location:

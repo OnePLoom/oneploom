@@ -9,6 +9,7 @@ from ..projects.connect import cleanup_request, resume_connection
 from .connect import run as connect_run
 from .prompts import cleanup_notice, confirm
 from .inputs import read_json
+from .reconnect import confirm_move
 from .progress import Progress
 
 
@@ -34,6 +35,8 @@ def ensure_connection(root, stream, output):
     try:
         connected = resume_connection(root)
     except Problem as error:
+        if error.reason == "project_moved" and stream.isatty() and output.isatty():
+            return confirm_move(root, stream, output), 0
         if error.reason not in ("connection_setup_required", "wiki_not_connected") or not stream.isatty():
             raise
     else:

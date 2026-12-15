@@ -1,16 +1,19 @@
 """승인한 WIKI 변경을 현용 연결과 같은 DB 기록에 반영한다."""
 
 from datetime import datetime, timezone
+import json
 from pathlib import Path
+from uuid import uuid4
 
 from ..errors import Problem
-from ..plans.models import PlanDecision, PlanReference, PlanReview
-from ..plans.review import read_review
+from ..plans.models import DecisionRequest, PlanDecision, PlanReference, PlanReview, TaskPlan
+from ..plans.review import read_review, save_review
 from ..plans.store import read_current_decision
 from ..plans.validation import is_identifier, json_object
 from .connection import resolve_connection
 from .discovery import resolve_project
 from ..platforms.windows.files import directory_identity
+from .planning import prepare_connection_plan
 from .store import parse_connection_change, read_settings
 
 
@@ -37,11 +40,11 @@ def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, at
     if Path(target["project_root"]) != root:
         raise Problem("project_mismatch", "계획을 준비한 프로젝트 루트와 적용 대상이 다릅니다.", 3)
     saved = read_settings(db, project_id=target["project_id"], root=root)
-    before_json, after_json = json_object(before), json_object(after)
     input_json = json_object({"scope_hash": review.sha256, "decision_id": decision_id})
     existing = db.execute("SELECT task_id,plan_id,unit_id,kind,input_json,state,unresolved_reason,ended_at "
                           "FROM attempts WHERE id=?", (attempt_id,)).fetchone()
     if existing is not None:
+        before_json, after_json = json_object(before), json_object(after)
         observed = db.execute("SELECT change_id,before_revision,after_revision,before_json,after_json "
                               "FROM attempt_connections WHERE attempt_id=?", (attempt_id,)).fetchone()
         if (existing[:7] != (reference.task_id, reference.plan_id, unit["id"], "apply", input_json, "ended", None)
@@ -68,18 +71,47 @@ def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, at
             or directory_identity(connection.wiki_root) != plan["change"]["context"]["wiki_identity"]):
         raise Problem("connection_changed", "확인한 WIKI 폴더가 다른 대상으로 바뀌었습니다. 기존 연결을 보존하고 현재 경로로 다시 준비해 주세요.", 3)
 
+    _record_application(db, reference, attempt_id, input_json, plan)
+
+
+def record_move(db, plan, *, evidence):
+    """재대조한 두 위치와 실제 응답을 공통 계획·승인·시도에 묶는다. 호출자가 전부 함께 커밋한다."""
+    before = {"project_root": str(plan.previous), "wiki_path": str(plan.previous_wiki)}
+    if plan.codex:
+        before["codex_path"] = str(plan.codex)
+    after = before | {"project_root": str(plan.root), "wiki_path": str(plan.wiki)}
+    task = TaskPlan(str(uuid4()), str(uuid4()),
+                    {"project_id": plan.project_id, "project_root": str(plan.root)},
+                    {"operation": "projects.reconnect", "update_catalog": plan.registered},
+                    "이동한 작업 사본의 WIKI 재연결",
+                    {"connection_revision": plan.revision, "before": before, "wiki_identity": plan.wiki_identity},
+                    {"after": after})
+    review = prepare_connection_plan(db, task, str(uuid4()))
+    reference, = review.plans
+    decision = DecisionRequest(str(uuid4()), task.task_id, task.plan_id, None)
+    save_review(db, review, [decision], decision=PlanDecision.APPROVED, evidence=evidence)
+    request = json_object({"scope_hash": review.sha256, "decision_id": decision.id})
+    _record_application(db, reference, str(uuid4()), request, json.loads(review.scope_json)["plans"][0])
+
+
+def _record_application(db, reference, attempt_id, input_json, plan):
+    change, = plan["changes"]
+    change_id, unit_id = change["id"], change["unit_id"]
+    revision = plan["change"]["context"]["connection_revision"]
+    before, after = change["details"]["before"], change["details"]["after"]
     sequence = db.execute("SELECT coalesce(max(sequence),0)+1 FROM attempts WHERE task_id=?", (reference.task_id,)).fetchone()[0]
     now = datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
     db.execute("INSERT INTO attempts(id,task_id,plan_id,kind,unit_id,sequence,input_json,state,reason,created_at) "
                "VALUES(?,?,?,'apply',?,?,?,'prepared',?,?)",
-               (attempt_id, reference.task_id, reference.plan_id, unit["id"], sequence, input_json, "승인한 WIKI 연결 적용", now))
+               (attempt_id, reference.task_id, reference.plan_id, unit_id, sequence, input_json, "승인한 WIKI 연결 적용", now))
     db.execute("INSERT INTO attempt_changes(attempt_id,plan_id,unit_id,change_id) VALUES(?,?,?,?)",
-               (attempt_id, reference.plan_id, unit["id"], change["id"]))
-    updated = db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1 WHERE singleton=1 AND revision=?",
-                         (after["wiki_path"], revision))
+               (attempt_id, reference.plan_id, unit_id, change_id))
+    updated = db.execute("UPDATE current_connection SET project_root=coalesce(?,project_root),wiki_path=?,"
+                         "revision=revision+1 WHERE singleton=1 AND revision=?",
+                         (after.get("project_root"), after["wiki_path"], revision))
     if updated.rowcount != 1:
         raise Problem("connection_changed", "현용 연결을 갱신하지 못했습니다. 이번 저장을 취소하고 상태를 확인해 주세요.", 3)
     db.execute("INSERT INTO attempt_connections(attempt_id,change_id,before_revision,after_revision,before_json,after_json) "
-               "VALUES(?,?,?,?,?,?)", (attempt_id, change["id"], revision, revision + 1, before_json, after_json))
+               "VALUES(?,?,?,?,?,?)", (attempt_id, change_id, revision, revision + 1, json_object(before), json_object(after)))
     db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE id=? AND revision=0",
                (now, attempt_id))

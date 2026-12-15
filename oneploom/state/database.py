@@ -11,7 +11,7 @@ from ..errors import Problem
 from ..platforms.windows.files import protected_file, protected_database
 from ..platforms.windows.paths import check_local_path, windows_path
 from .header import _check_header
-from .access import check_operating_state
+from .access import check_moved_database, check_operating_state
 
 
 # 첫 배포의 저장 계약 번호. SQLite 자체 PRAGMA schema_version과 구분한다.
@@ -81,6 +81,15 @@ def transaction(path: Path, *, db_id: str, schema_version: int, write: bool = Fa
         if write:
             check_operating_state(connection)
         yield connection
+
+
+@contextmanager
+def move_transaction(path: Path, *, db_id: str, previous_path: Path):
+    """원래 DB와 상태 폴더를 유지한 이동만 허용하고 저장 전 새 운영 위치를 확인한다."""
+    with _validated_transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as db:
+        check_moved_database(db, previous_path)
+        yield db
+        check_operating_state(db)
 
 
 @contextmanager

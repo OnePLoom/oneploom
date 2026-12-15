@@ -36,7 +36,7 @@ class ConnectionStoreTests(unittest.TestCase):
             db.execute("CREATE TABLE metadata(singleton INTEGER PRIMARY KEY, db_id TEXT, schema_version INTEGER)")
             db.execute("INSERT INTO metadata VALUES(1, 'connection-test', 1)")
             empty_handoffs(db)
-            db.execute(self.schema)
+            db.executescript(self.schema)
 
     def row(self, **changes):
         values = dict(singleton=1, project_id="project-a", project_root=str(self.root), revision=3,

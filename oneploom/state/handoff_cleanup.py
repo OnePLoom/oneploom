@@ -10,7 +10,7 @@ from ..errors import Problem
 from ..plans.validation import json_object
 from ..platforms.windows import files
 from ..platforms.windows.ownership import directory_ownership
-from .access import HandoffPhase, connection_location, same_location
+from .access import HandoffPhase, check_operating_state, connection_location, same_location
 from .database import SCHEMA_VERSION, inspect_database, transaction
 from .handoff_copy import _check_no_companions
 from .handoff_format import HandoffCleanupState, HandoffPresence, relative_file
@@ -187,8 +187,7 @@ def cleanup_handoff(target):
                     raise Problem("handoff_record_conflict", "동일한 최초 인계를 확인하지 못해 원본을 보존합니다.", 3)
                 record = read_handoff_record(db, rows[0][0])
                 source_root = str(Path(record.source.path).parent)
-                if record.phase is not HandoffPhase.ACTIVE or not same_location(record.target, connection_location(db)):
-                    raise Problem("handoff_pending", "대상 활성화 전에는 최초 사본을 정리하지 않습니다.", 3)
+                check_operating_state(db)
                 db_id = db.execute("SELECT db_id FROM metadata").fetchone()[0]
             result = _clean(target, db_id, record)
             return result | ({"source_root": source_root} if result["status"] == "pending" else {})

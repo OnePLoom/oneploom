@@ -1,6 +1,7 @@
 """목록에 넣거나 목록에서 선택할 때만 준비한 작업 사본을 확인한다."""
 
 import os
+import sys
 from pathlib import Path
 
 from ..errors import Problem
@@ -9,6 +10,7 @@ from ..platforms.windows.paths import catalog_path, windows_path
 from ..projects import catalog
 from ..projects.discovery import resolve_project
 from ..projects.loading import load_connection
+from . import reconnect
 
 
 def require_installation(root):
@@ -28,6 +30,11 @@ def selected_root(value, cwd):
 
 def run(args):
     result = {"operation": f"projects.{args.action}", "stage": "catalog", "status": "ready"}
+    if args.action == "reconnect":
+        root = resolve_project(args.project, Path.cwd())
+        if root != (Path.cwd() / args.project).resolve():
+            raise Problem("project_mismatch", "옮긴 Git 프로젝트의 루트 폴더를 --project로 지정해 주세요.", 3)
+        return reconnect.run(root, args, sys.stdin, sys.stdout)
     if args.action == "list":
         result["projects"] = catalog.read_catalog(catalog_path())
         result["message"] = ("등록된 프로젝트입니다. 실행할 때 선택한 경로의 준비 상태를 확인합니다."

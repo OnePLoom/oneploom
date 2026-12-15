@@ -27,7 +27,8 @@ from .exclusion import protected_state_exclusion
 from .layout import LOCAL_DIRECTORY
 from .loading import find_state_database, load_connection
 from .planning import check_project, connection_values, prepare_connection, prepare_initial_connection
-from .store import parse_connection_change, read_settings
+from .store import parse_connection_change, pending_connection_tasks, read_settings
+from .reconnect import finish_catalog, pending_catalog
 
 
 @dataclass(frozen=True)
@@ -43,9 +44,11 @@ class ConnectionPlan:
 def _check_owner(db, root):
     check_project(root)
     row = db.execute("SELECT project_id,project_root,project_identity FROM current_connection WHERE singleton=1").fetchone()
-    if (row is None or not isinstance(row[0], str) or not row[0].strip() or not isinstance(row[1], str) or Path(row[1]) != root
+    if (row is None or not isinstance(row[0], str) or not row[0].strip() or not isinstance(row[1], str)
             or row[2] != directory_identity(root)):
-        raise Problem("state_mismatch", "계획의 실제 작업 사본과 현재 프로젝트가 다릅니다.", 3)
+        raise Problem("state_mismatch", "기록의 실제 작업 사본과 다릅니다. 원본을 보존하고 복사한 폴더라면 별도 작업 사본에서 새로 준비해 주세요.", 3)
+    if Path(row[1]) != root:
+        raise Problem("project_moved", "같은 작업 폴더의 위치가 달라졌습니다. 새 위치에서 oneploom projects reconnect --project . 으로 확인해 주세요.", 3)
     return row[0]
 
 
@@ -113,20 +116,10 @@ def _bound_review(db, root, reference):
 def _pending_review(db, root):
     """완료 적용과 취소는 제외한다. 둘 이상이면 임의 계획을 선택하지 않는다."""
     _check_owner(db, root)
-    pending = []
-    for task_id, plan_id in db.execute(
-            "SELECT t.id,t.current_change_plan_id FROM tasks t WHERE "
-            "json_extract(t.request_json,'$.operation') ='wiki.connect' AND NOT EXISTS "
-            "(SELECT 1 FROM attempts a JOIN attempt_connections c ON c.attempt_id=a.id "
-            "WHERE a.plan_id=t.current_change_plan_id AND a.state='ended') AND NOT EXISTS "
-            "(SELECT 1 FROM attempts a JOIN handoffs h ON h.attempt_id=a.id "
-            "WHERE a.plan_id=t.current_change_plan_id AND h.state='active')"):
-        decision = read_current_decision(db, plan_id)
-        if decision is None or decision[3] != PlanDecision.CANCELLED:
-            pending.append(_read_review(db, task_id))
-            if len(pending) > 1:
-                raise Problem("connection_plans_ambiguous", "미완료 연결 계획이 여러 개입니다. 기존 작업을 먼저 확인해 주세요.", 3)
-    return pending[0] if pending else None
+    pending = list(pending_connection_tasks(db))
+    if len(pending) > 1:
+        raise Problem("connection_plans_ambiguous", "미완료 연결 계획이 여러 개입니다. 기존 작업을 먼저 확인해 주세요.", 3)
+    return _read_review(db, pending[0]) if pending else None
 
 
 def _setup_path(root):
@@ -362,6 +355,9 @@ def cleanup_request(root: Path):
             target = root / LOCAL_DIRECTORY / "state/state.db"
             with inspect_database(target) as db:
                 _check_owner(db, root)
+                pending = pending_catalog(db, root)
+            if pending:
+                finish_catalog(root, target, pending)
             return cleanup_handoff(target)
     except (Problem, OSError) as error:
         reason = error.reason if isinstance(error, Problem) else "cleanup_access_failed"

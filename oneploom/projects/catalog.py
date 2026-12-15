@@ -1,5 +1,6 @@
 """현재 사용자의 프로젝트 루트 목록. 선택 결과나 프로젝트 설정은 저장하지 않는다."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -117,26 +118,49 @@ def _save(path, before, entries):
 
 def update(path, root, *, remove=False):
     """프로젝트 확인을 마친 뒤 호출한다. 잠금 안에서 최신 목록에 요청 하나만 합친다."""
-    try:
+    with _edit(path, create=not remove) as entries:
+        index = _find(entries, root, remove=remove)
         if remove:
+            if index is None:
+                return False
+            entries.pop(index)
+        elif index is not None:
+            return False
+        else:
+            entries.append(root.as_posix())
+        return True
+
+
+def move(path, previous, root):
+    """종전 등록이 남아 있을 때만 이전한다. 옛 경로가 다시 쓰이면 그 항목도 남긴다."""
+    with _edit(path, create=False) as entries:
+        index = next((i for i, item in enumerate(entries) if Path(item).as_posix() == previous.as_posix()), None)
+        if index is None:
+            return
+        try:
+            previous.lstat()
+        except FileNotFoundError:
+            entries.pop(index)
+        if _find(entries, root, remove=False) is None:
+            entries.insert(index, root.as_posix())
+
+
+@contextmanager
+def _edit(path, *, create):
+    try:
+        if not create:
             try:
                 path.parent.lstat()
             except FileNotFoundError:
-                return False
-        with protected_directory(path.parent, create=not remove), directory_ownership(path.parent):
+                yield []
+                return
+        with protected_directory(path.parent, create=create), directory_ownership(path.parent):
             before = _snapshot(path, writing=True)
             entries = _entries(before)
-            index = _find(entries, root, remove=remove)
-            if remove:
-                if index is None:
-                    return False
-                entries.pop(index)
-            elif index is not None:
-                return False
-            else:
-                entries.append(root.as_posix())
-            _save(path, before, entries)
-            return True
+            original = entries.copy()
+            yield entries
+            if entries != original:
+                _save(path, before, entries)
     except Problem as error:
         if error.reason == "state_busy":
             raise Problem("project_catalog_busy", "다른 창에서 목록을 변경 중입니다. 완료 후 같은 명령을 다시 실행해 주세요.") from error

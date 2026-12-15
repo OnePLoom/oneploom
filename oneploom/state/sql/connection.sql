@@ -11,3 +11,10 @@ CREATE TABLE current_connection (
         length(project_identity) = 64 AND project_identity NOT GLOB '*[^0-9a-f]*'),
     FOREIGN KEY (singleton) REFERENCES metadata(singleton)
 );
+
+-- 최초 인계 영수증은 그때의 위치에 그대로 둔다. 확인한 이동만 현용 연결과 함께 기록한다.
+CREATE TABLE project_moves (
+    revision INTEGER PRIMARY KEY REFERENCES attempt_connections(after_revision) CHECK (revision > 0),
+    state_path TEXT NOT NULL CHECK (length(state_path) > 0),
+    catalog_pending INTEGER NOT NULL CHECK (catalog_pending IN (0, 1))
+);
