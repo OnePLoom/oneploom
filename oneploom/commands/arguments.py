@@ -15,6 +15,14 @@ class Parser(argparse.ArgumentParser):
         raise Problem("invalid_input", "명령이나 옵션을 확인해 주세요. --help에서 사용법을 볼 수 있습니다.", 2)
 
 
+def single_project_path(paths):
+    if paths is None:
+        return None
+    if len(paths) != 1 or not paths[0].strip():
+        raise Problem("invalid_input", "--project에는 비어 있지 않은 프로젝트 경로를 한 번만 지정해 주세요.", 2)
+    return paths[0]
+
+
 def parse_args(argv):
     parser = Parser(prog="oneploom", description="프로젝트의 WIKI를 연결하고 현재 Codex로 시작합니다.", allow_abbrev=False)
     parser.add_argument("--version", action="version", version=f"OnepLoom {__version__}")
@@ -171,10 +179,7 @@ def parse_args(argv):
         projects.print_help()
         return None
     if hasattr(args, "project"):
-        if args.project is not None:
-            if len(args.project) != 1 or not args.project[0].strip():
-                parser.error("project")
-            args.project = args.project[0]
+        args.project = single_project_path(args.project)
         if args.command == "projects" and args.action == "reconnect":
             if args.wiki is not None:
                 if len(args.wiki) != 1 or not args.wiki[0].strip():

@@ -19,7 +19,8 @@ _LABELS = {"harness": "기본 하네스", "git": "Git 스킬", "explainers": "�
 
 def add_parser(commands):
     parser = commands.add_parser("update", help="현재 작업 사본의 하네스 갱신과 중단 복구", allow_abbrev=False)
-    parser.add_argument("--project", metavar="PATH", help="갱신할 Git 작업 폴더. 생략하면 현재 위치에서 찾습니다.")
+    parser.add_argument("--project", action="append", metavar="PATH",
+                        help="갱신할 Git 작업 폴더. 프로젝트 안에서 실행할 때는 생략할 수 있습니다.")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--retry", action="store_true", help="중단된 같은 배포본의 남은 변경을 재시도")
     action.add_argument("--restore", action="store_true", help="이 요청의 모든 변경을 사용자 편집이 포함된 직전 상태로 복원")
@@ -89,6 +90,9 @@ def _approval(args, stream, expected):
 
 def run(args, release, stream, output):
     root = resolve_project(args.project, Path.cwd())
+    if root is None:
+        raise Problem("project_not_found", "현재 위치에서 Git 프로젝트를 찾지 못했습니다. "
+                      "프로젝트 폴더에서 실행하거나 update 뒤에 --project PATH로 대상 폴더를 지정해 주세요.", 3)
     if release.root.is_relative_to(root):
         raise Problem("update_external_required", "프로젝트 밖에 관리 ZIP을 풀고 해당 경로의 oneploom.py로 실행하세요.", 3)
     review = execution.inspect(root, release)

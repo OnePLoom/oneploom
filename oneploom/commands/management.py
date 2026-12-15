@@ -12,7 +12,7 @@ from ..installation.release import load_release
 from ..installation.maintenance import cleanup_registration
 from ..plans.store import read_current_decision
 from ..platforms.windows.environment import notify_environment
-from .arguments import Parser
+from .arguments import Parser, single_project_path
 from .prompts import cleanup_notice, confirm
 from .inputs import read_json
 from .progress import Progress
@@ -41,6 +41,8 @@ def parse_args(argv):
     if args.operation is None:
         command.print_help()
         return None
+    if args.command == "update":
+        args.project = single_project_path(args.project)
     if args.apply != (args.input is not None):
         parser.error("apply input")
     return args

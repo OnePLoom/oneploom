@@ -1,3 +1,4 @@
+from contextlib import chdir, redirect_stdout
 from dataclasses import replace
 import io
 import json
@@ -16,6 +17,15 @@ class Terminal(io.StringIO):
         return True
 
 
+class UpdateInputTests(unittest.TestCase):
+    def test_rejects_empty_or_repeated_project_before_loading_a_release(self):
+        for options in (["--project", "  "], ["--project", "first", "--project=second"]):
+            with self.subTest(options=options):
+                with self.assertRaises(Problem) as caught:
+                    management.parse_args(["update", *options])
+                self.assertEqual((caught.exception.code, caught.exception.reason), (2, "invalid_input"))
+
+
 @unittest.skipUnless(os.name == "nt", "Windows 관리 명령")
 class ManagementTests(UpdateFixture, unittest.TestCase):
     def setUp(self):
@@ -31,6 +41,24 @@ class ManagementTests(UpdateFixture, unittest.TestCase):
         output = Terminal()
         result, code = update.run(args, self.release, Terminal(answer), output)
         return code, result, output.getvalue()
+
+    def test_implicit_project_requires_a_worktree_at_the_call_site(self):
+        def check_from(folder):
+            with chdir(folder), redirect_stdout(io.StringIO()) as output:
+                code = management.main(["update", "--check", "--json"], release_root=self.release.root)
+            return code, json.loads(output.getvalue())
+
+        self.release.root.mkdir()
+        original = self.files()
+        with patch.object(management, "load_release", return_value=self.release):
+            code, missing = check_from(self.release.root)
+            self.assertEqual((code, missing["status"]), (3, "needs_input"))
+            self.assertEqual(missing["reason"], "project_not_found")
+            self.assertIn("--project", missing["message"])
+            code, found = check_from(self.root / ".agents")
+            self.assertEqual((code, found["status"]), (0, "available"))
+        self.assertEqual(original, self.files())
+        self.host.assert_not_called()
 
     def test_enter_cancels_without_running_codex_then_explicit_yes_applies(self):
         original = self.files()
