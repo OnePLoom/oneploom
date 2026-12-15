@@ -20,8 +20,7 @@ from tests.projects.fixtures import ConnectionFixture
 class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1", (str(self.wiki),))
+        self.connect_wiki(self.wiki)
         self.local = self.root / ".oneploom/local.json"
 
     def local_settings(self, **settings):
@@ -40,6 +39,12 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
         with patch("oneploom.state.setup.local_app_data", side_effect=AssertionError("unexpected lookup")):
             self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
         self.assertEqual(self.files(), before)
+
+    def test_missing_confirmation_for_current_revision_cannot_fall_back_to_the_same_path(self):
+        with self.tx(write=True) as db:
+            db.execute("UPDATE current_connection SET revision=revision+1")
+        self.assert_rejected("invalid_connection_state", lambda: load_connection(self.root))
+        self.assert_rejected("invalid_connection_state", self.prepare)
 
     def test_project_runtime_and_shared_settings_are_absent(self):
         before = self.files()
@@ -150,8 +155,7 @@ class ConnectionLoadingTests(ConnectionFixture, unittest.TestCase):
     def test_internal_wiki_is_read_from_private_database_without_shared_settings(self):
         inside = self.root / "docs"
         inside.mkdir()
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1", (str(inside),))
+        self.connect_wiki(inside)
         before = self.files()
         self.assertEqual(load_connection(self.root).wiki_root, inside)
         self.assertEqual(self.files(), before)

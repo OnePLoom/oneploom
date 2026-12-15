@@ -129,9 +129,10 @@ def file_identity(api, handle):
     return info.volume.to_bytes(8, "little") + bytes(info.file_id)
 
 
-def directory_identity(path: Path) -> str:
-    """폴더의 볼륨/파일 ID와 생성 시각을 묶은 관측값. 사용자 승인이나 영구 ID가 아니다."""
-    with protected_directory(path) as handle:
+def directory_identity(path: Path, *, operating_root=False) -> str:
+    """볼륨/파일 ID와 생성 시각을 대조한다. 운영 루트 자체의 조회에는 상위 폴더를 열지 않는다."""
+    protect = protected_root if operating_root else protected_directory
+    with protect(path) as handle:
         return _observed_identity(file_api(), handle)
 
 

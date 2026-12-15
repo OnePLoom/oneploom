@@ -6,10 +6,9 @@ from pathlib import Path
 
 from ..errors import Problem
 from ..platforms.windows.files import directory_identity, observe_file
-from ..projects.connection import resolve_connection
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database
-from ..projects.store import read_settings
+from ..projects.store import read_settings, resolve_saved_connection
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 from .review_changes import ReviewChanges, code_paths
 from .sources import private_source_reason
@@ -56,7 +55,7 @@ def review_documents(root, connection, entries, *, roles, scope, paths, record):
         raise _changed()
     with inspect_database(database) as db:
         settings = read_settings(db, root=root)
-        if resolve_connection(root, settings.values) != connection:
+        if resolve_saved_connection(db, root, settings) != connection:
             raise _changed()
         db_id, = db.execute("SELECT db_id FROM metadata").fetchone()
         previous = _previous(db, selection)

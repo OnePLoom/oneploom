@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from oneploom.errors import Problem
 from oneploom.harness import analysis, bundle, installation, integration
-from tests.projects.fixtures import ConnectionFixture
+from tests.projects.fixtures import ConnectedFixture
 from tests.harness.fixtures import INSTRUCTIONS
 
 
@@ -25,10 +25,9 @@ def proposal(root, *, fallback=(), selected="AGENTS.md", edits=None):
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 원문 관측과 통합")
-class IntegrationTests(ConnectionFixture, unittest.TestCase):
+class IntegrationTests(ConnectedFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.old.mkdir()
         (self.root / ".gitignore").write_text("/.oneploom/\n", encoding="utf-8")
         self.evidence = {"channel": "terminal", "response": "y"}
 

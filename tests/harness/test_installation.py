@@ -15,14 +15,13 @@ from tests.harness.fixtures import prepare, reviewed
 
 from oneploom.harness import bundle, installation, integration
 from oneploom.installation import editing
-from tests.projects.fixtures import ConnectionFixture
+from tests.projects.fixtures import ConnectedFixture
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 하네스 설치")
-class HarnessInstallationTests(ConnectionFixture, unittest.TestCase):
+class HarnessInstallationTests(ConnectedFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.old.mkdir()
         (self.root / ".gitignore").write_text("/.oneploom/\n", encoding="utf-8")
         self.evidence = {"channel": "terminal", "response": "y"}
 

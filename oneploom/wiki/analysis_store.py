@@ -10,10 +10,9 @@ from ..errors import Problem
 from ..platforms.windows.files import protected_root
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.config import parse_json
-from ..projects.connection import resolve_connection
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database
-from ..projects.store import read_settings
+from ..projects.store import read_settings, resolve_saved_connection
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 from . import part_store
 from .feedback import Feedback, review_changed
@@ -161,7 +160,7 @@ class AnalysisStore:
             raise _changed()
         with protected_root(root), inspect_database(path) as db:
             saved = read_settings(db, root=root)
-            if resolve_connection(root, saved.values) != connection:
+            if resolve_saved_connection(db, root, saved) != connection:
                 raise _changed()
             columns = {row[1] for row in db.execute("PRAGMA table_info(requirement_analyses)")}
             expected = {"source_ref", "analysis_id", "attempts", "model_id", "model_name", "effort",

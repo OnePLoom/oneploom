@@ -58,7 +58,7 @@ def _relative(value):
 
 def _edit_target(db, root, target, operation):
     """승인한 대상과 현용 연결을 함께 확인한다. 임의 출력 루트를 받지 않는다."""
-    connection = db.execute("SELECT project_id,project_root,project_identity,wiki_path "
+    connection = db.execute("SELECT project_id,project_root,project_identity,wiki_path,revision "
                             "FROM current_connection WHERE singleton=1").fetchone()
     if connection is None or connection[1:3] != (str(root), directory_identity(root)):
         raise Problem("project_mismatch", "계획과 실제 프로젝트의 연결이 다릅니다. 기존 파일을 보존합니다.", 3)
@@ -68,7 +68,8 @@ def _edit_target(db, root, target, operation):
     elif operation == "wiki.reconstruct":
         folder = resolve_connection(root, {"wiki_path": connection[3]}).wiki_root
         kind, identity = "wiki", directory_identity(folder)
-        expected.update(wiki_root=str(folder), wiki_identity=identity)
+        # 같은 폴더로 돌아와도 이전 연결에서 승인한 저장을 다시 실행하지 않는다.
+        expected.update(wiki_root=str(folder), wiki_identity=identity, connection_revision=connection[4])
     else:
         raise Problem("invalid_edit_request", "프로젝트 설치 또는 연결된 WIKI의 파일 변경 계획이 필요합니다.", 2)
     if target != expected:

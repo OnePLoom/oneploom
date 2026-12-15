@@ -185,7 +185,7 @@ def _target(store, wiki, inputs, task, histories, registration):
 
 def change_request(store, wiki, inputs, task):
     return {"target": {"project_id": store.project_id, "project_root": str(store.root), "wiki_root": str(wiki),
-                       "wiki_identity": inputs.inventory.wiki_identity},
+                       "wiki_identity": inputs.inventory.wiki_identity, "connection_revision": store.revision},
             "request": {"operation": "wiki.reconstruct", "analysis_id": task.record.id,
                         "analysis_ref": task.record.input_ref, "review_ref": task.reference}}
 

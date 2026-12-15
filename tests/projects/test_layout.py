@@ -17,8 +17,7 @@ class StateLayoutTests(ConnectionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         (self.root / ".gitignore").write_text("/.oneploom/\n", encoding="utf8")
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?,revision=revision+1", (str(self.wiki),))
+        self.connect_wiki(self.wiki)
 
     def inspect_exclusion(self):
         with protected_state_exclusion(self.root):

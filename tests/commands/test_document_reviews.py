@@ -124,8 +124,8 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual((rewritten["baseline"], rewritten["committed"]), ("invalidated", None))
         self.assertTrue(rewritten["needs_review"])
         self.record()
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET revision=revision+1")
+        self.connect_wiki(self.wiki)
+        self.connect_wiki(self.old)
         self.assertEqual(self.query()["baseline"], "invalidated")
 
     def test_excluded_paths_and_missing_documents_never_advance_the_baseline(self):

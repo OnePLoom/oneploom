@@ -17,8 +17,7 @@ class SelectionTests(ConnectionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         (self.root / ".gitignore").write_text("/.oneploom/\n")
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?,codex_path=NULL", (str(self.wiki),))
+        self.connect_wiki(self.wiki, clear_codex=True)
         for name in ("src/primary", "tests/primary", "src/second", "무관한 폴더"):
             folder = self.root / name
             folder.mkdir(parents=True)
@@ -147,8 +146,7 @@ class SelectionTests(ConnectionFixture, unittest.TestCase):
     def test_internal_wiki_exclusion_applies_to_both_documents_and_maps(self):
         wiki = self.root / "docs"
         self.wiki.rename(wiki)
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?", (str(wiki),))
+        self.connect_wiki(wiki)
         filtered = self.query("--choices", "--exclude", "docs/period.md")
         self.assertEqual(filtered["unavailable"], 1)
         self.assertNotIn("period.md", str(filtered))

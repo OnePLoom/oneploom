@@ -13,7 +13,6 @@ from oneploom.installation.edit_records import FileEditJournal
 from oneploom.plans.models import DecisionRequest, PlanChange, PlanUnit, TaskPlan, VerificationPlan
 from oneploom.plans.review import read_review, save_review
 from oneploom.plans.store import prepare_plan
-from oneploom.platforms.windows.files import directory_identity
 from . import test_editing
 
 
@@ -91,6 +90,18 @@ class WikiFileEditingTests(test_editing.FileEditingTests):
         self.assertEqual(self.target.read_bytes(), self.original)
         self.assertFalse((self.wiki / "elsewhere.md").exists())
 
+    def test_returning_to_the_same_folder_cannot_reactivate_an_old_document_write(self):
+        journal = self.prepare_edit()
+        internal = self.root / "docs"
+        internal.mkdir()
+        self.connect_wiki(internal)
+        self.connect_wiki(self.wiki)
+        with self.assertRaises(Problem) as caught:
+            editing.apply_file_edit(journal, self.content)
+        self.assertEqual(caught.exception.reason, "edit_connection_changed")
+        self.assertEqual(self.target.read_bytes(), self.original)
+        self.assertIsNone(journal.record()[2])
+
     def test_replaced_wiki_directory_is_not_the_old_approved_target(self):
         journal = self.prepare_edit()
         self.wiki.rename(self.base / "원래 WIKI")
@@ -120,8 +131,7 @@ class WikiFileEditingTests(test_editing.FileEditingTests):
             db.execute("UPDATE current_connection SET wiki_path=? WHERE singleton=1", (str(wiki),))
         identifier = str(uuid4())
         task = TaskPlan(identifier, identifier + "-plan",
-                        {"project_id": "project-a", "project_root": str(self.root),
-                         "wiki_root": str(wiki), "wiki_identity": directory_identity(wiki)},
+                        self.wiki_target(wiki),
                         {"operation": self.operation}, "새 기능 문서 생성", {}, {})
         change = PlanChange("document", 0, "create", {"path": "features/core.md", "role": "contract", "before": None,
                             "after_sha256": hashlib.sha256(self.content).hexdigest(), "after_size": len(self.content)})

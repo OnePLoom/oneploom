@@ -14,7 +14,7 @@ from .connection import resolve_connection
 from .discovery import resolve_project
 from ..platforms.windows.files import directory_identity
 from .planning import prepare_connection_plan
-from .store import parse_connection_change, read_settings
+from .store import approved_wiki_identity, parse_connection_change, read_settings
 
 
 def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, attempt_id: str):
@@ -44,7 +44,7 @@ def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, at
     existing = db.execute("SELECT task_id,plan_id,unit_id,kind,input_json,state,unresolved_reason,ended_at "
                           "FROM attempts WHERE id=?", (attempt_id,)).fetchone()
     if existing is not None:
-        before_json, after_json = json_object(before), json_object(after)
+        before_json, after_json = json_object(change["details"]["before"]), json_object(change["details"]["after"])
         observed = db.execute("SELECT change_id,before_revision,after_revision,before_json,after_json "
                               "FROM attempt_connections WHERE attempt_id=?", (attempt_id,)).fetchone()
         if (existing[:7] != (reference.task_id, reference.plan_id, unit["id"], "apply", input_json, "ended", None)
@@ -55,7 +55,8 @@ def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, at
     decision = read_current_decision(db, reference.plan_id)
     if decision is None or (decision[0], decision[3], decision[4]) != (decision_id, PlanDecision.APPROVED, review.sha256):
         raise Problem("connection_not_approved", "현재 계획의 유효한 확인이 없습니다. 취소되거나 바뀐 확인을 재사용하지 않습니다.", 3)
-    if saved.revision != revision or saved.values != before:
+    if (saved.revision != revision or saved.values != before
+            or before == after and approved_wiki_identity(db, saved) != change["details"]["before"]["wiki_identity"]):
         raise Problem("connection_changed", "계획 준비 뒤 현재 연결이 달라졌습니다. 새 변경을 덮지 않습니다.", 3)
     if db.execute("SELECT 1 FROM attempts WHERE task_id=? AND state<>'ended' LIMIT 1", (reference.task_id,)).fetchone():
         raise Problem("connection_attempt_unfinished", "이 작업의 이전 실행이 끝났는지 먼저 확인해야 합니다.", 3)
@@ -66,12 +67,22 @@ def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, at
     # DB 값이 같아도 설치 대상이나 WIKI 폴더가 바뀌었으면 옛 확인으로 진행하지 않는다.
     if resolve_project(str(root), root) != root:
         raise Problem("project_mismatch", "현재 프로젝트의 경계를 확인하지 못했습니다.", 3)
-    connection = resolve_connection(root, after)
-    if (str(connection.wiki_root) != after["wiki_path"]
-            or directory_identity(connection.wiki_root) != plan["change"]["context"]["wiki_identity"]):
-        raise Problem("connection_changed", "확인한 WIKI 폴더가 다른 대상으로 바뀌었습니다. 기존 연결을 보존하고 현재 경로로 다시 준비해 주세요.", 3)
-
+    check_planned_wiki(root, after, plan["change"]["context"]["wiki_identity"])
     _record_application(db, reference, attempt_id, input_json, plan)
+
+
+def check_planned_wiki(root, after, identity):
+    """계획한 위치와 실제 폴더를 함께 대조한다. 원래 폴더의 문서 편집은 허용한다."""
+    try:
+        connection = resolve_connection(root, after)
+    except Problem as error:
+        if error.reason not in ("wiki_not_found", "invalid_wiki"):
+            raise
+        raise Problem(error.reason, "계획한 WIKI 폴더가 없습니다. 원래 폴더를 되돌리거나 "
+                      "oneploom connect --cancel로 남은 계획을 취소하고 다시 연결해 주세요.", 3) from error
+    if str(connection.wiki_root) != after["wiki_path"] or directory_identity(connection.wiki_root) != identity:
+        raise Problem("connection_changed", "확인한 WIKI와 다른 폴더입니다. 기존 연결을 보존했습니다. "
+                      "oneploom connect --cancel로 남은 계획을 취소하고 다시 연결해 주세요.", 3)
 
 
 def record_move(db, plan, *, evidence):

@@ -88,8 +88,7 @@ print(review.scope_json)
 
     def test_same_normalized_connection_creates_no_plan(self):
         (self.wiki / "child").mkdir()
-        with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET wiki_path=?", (str(self.wiki),))
+        self.connect_wiki(self.wiki)
         before = self.files()
         self.assertIsNone(self.prepare(wiki=str(self.wiki / "child/..")))
         self.assertEqual(self.files(), before)
@@ -167,7 +166,8 @@ print(review.scope_json)
 
     def test_no_change_does_not_require_another_revision(self):
         with self.tx(write=True) as db:
-            db.execute("UPDATE current_connection SET revision=?,wiki_path=?", (2**63 - 1, str(self.wiki)))
+            db.execute("UPDATE current_connection SET revision=?", (2**63 - 2,))
+        self.connect_wiki(self.wiki)
         before = self.files()
         self.assertIsNone(self.prepare())
         self.assertEqual(self.files(), before)

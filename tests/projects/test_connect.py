@@ -100,7 +100,8 @@ class ConnectRequestTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(load_connection(self.root).wiki_root, self.old)
         self.assertEqual(connect.resume_connection(self.root).wiki_root, self.wiki)
         with inspect_database(self.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM plan_decisions").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM plan_decisions WHERE plan_id=?",
+                                        (prepared.review.plans[0].plan_id,)).fetchone(), (1,))
 
     def test_first_handoff_interruption_resumes_with_same_confirmation(self):
         prepared = self.initial()
