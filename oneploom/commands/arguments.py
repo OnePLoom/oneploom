@@ -121,6 +121,19 @@ def parse_args(argv):
     git.add_argument("--apply", metavar="SHA256", help="방금 검토한 계획의 식별값으로 적용")
     git.add_argument("--check", type=int, metavar="ID", help="저장한 PR 작업의 실제 상태 확인")
     git.set_defaults(select=False)
+    backup = commands.add_parser("backup", help="프로젝트 복구 자료의 로컬 백업과 별도 복원 검사",
+                                 description="현재 DB와 재개 파일만 다룹니다. 코드와 WIKI 전체는 포함하지 않습니다.",
+                                 allow_abbrev=False)
+    backup_actions = backup.add_subparsers(dest="action", required=True)
+    for name, purpose in (("create", "현재 복구 자료를 보관하거나 중단된 생성을 재개"),
+                          ("list", "등록한 백업 목록 확인"),
+                          ("verify", "별도 위치에 복원해 검사하고 현용 DB와 원본 유지")):
+        action = backup_actions.add_parser(name, help=purpose, description=purpose, allow_abbrev=False)
+        action.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
+        action.add_argument("--json", action="store_true", help="JSON으로 결과 반환")
+        action.set_defaults(select=False)
+        if name == "verify":
+            action.add_argument("identifier", nargs="?", metavar="ID", help="목록의 백업 ID. 생략하면 마지막 등록본")
     followup = commands.add_parser("followup", help="프로젝트 복구 표시와 Codex 이벤트 처리", allow_abbrev=False)
     followup.add_argument("mode", choices=("status", "mark", "pre-compact", "post-compact", "session-start"))
     followup.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
