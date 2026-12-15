@@ -163,14 +163,25 @@ def inspect_request(operation, wheel, *, wheel_sha256, version):
             "version": version, "python": str(Path(sys.executable).resolve()), "cleanup": cleanup}
 
 
+def _check_package(record, version, wheel_sha256):
+    context = record["context"]
+    if record["operation"] != CommandOperation.REMOVE and (
+            version != context["version"] or wheel_sha256 != context["wheel_observation"]["sha256"]):
+        raise Problem("registration_release_changed",
+                      f"이전 작업과 배포 자료가 다릅니다. {context['version']} 버전의 같은 공식 ZIP에서 "
+                      f"command {record['operation']} 명령을 다시 실행하세요.", 3)
+
+
 def prepare_request(operation, wheel, *, wheel_sha256, version):
     """같은 사용자 관리 작업의 계획을 준비/재사용하며 사용자 응답 대기 중에는 잠그지 않는다."""
     with directory_ownership(local_app_data()):
         root = registration_root()
         pending = pending_plan(root)
         if pending is not None:
-            if pending.journal.record()["operation"] != operation:
+            record = pending.journal.record()
+            if record["operation"] != operation:
                 raise Problem("registration_pending", "다른 종류의 명령 관리 작업이 남아 있습니다. 먼저 해당 관리 명령으로 재개해 주세요.", 3)
+            _check_package(record, version, wheel_sha256)
             return pending
         context = inspect_request(operation, wheel, wheel_sha256=wheel_sha256, version=version)
         if context["status"] == "unchanged":
@@ -188,7 +199,7 @@ def prepare_request(operation, wheel, *, wheel_sha256, version):
         return RegistrationPlan(RegistrationJournal(path, db_id, task.task_id), review)
 
 
-def confirm_request(reference, *, operation, decision, evidence):
+def confirm_request(reference, *, operation, decision, evidence, release=None):
     """허용된 외부 기록에서 기존 계획/승인을 확인한다. 반환 뒤 실제 실행을 조합한다."""
     try:
         if set(reference) != {"state_root", "db_id", "plans", "sha256"} or len(reference["plans"]) != 1:
@@ -199,9 +210,12 @@ def confirm_request(reference, *, operation, decision, evidence):
         if len(journals) != 1:
             raise ValueError("unknown record")
         journal, = journals
-        if journal.record()["operation"] != operation:
+        record = journal.record()
+        if record["operation"] != operation:
             raise ValueError("operation mismatch")
         decision = PlanDecision(decision)
+        if release is not None and decision == PlanDecision.APPROVED and record["detached_at"] is None:
+            _check_package(record, release.version, release.wheel_sha256)
     except (TypeError, ValueError, KeyError) as error:
         raise Problem("invalid_plan_reference", "준비 결과의 plan_ref와 동일한 관리 명령을 사용해 주세요.", 2) from error
     with directory_ownership(local_app_data()), journal.transaction(write=True) as db:

@@ -62,13 +62,50 @@ def build_release(source: Path, wheel: Path, output: Path) -> Path:
         ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     output.mkdir(parents=True, exist_ok=True)
     result = output / f"oneploom-{version}.zip"
+    _write_zip(result, bodies)
+    return result
+
+
+def _write_zip(result, bodies):
     with zipfile.ZipFile(result, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, body in sorted(bodies.items()):
             entry = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
             entry.compress_type = zipfile.ZIP_DEFLATED
             entry.external_attr = 0o100644 << 16
             archive.writestr(entry, body)
-    return result
+
+
+def build_installer(release):
+    """첫 실행 도구도 동일하게 검사한 ZIP에서 가져온다. 설치 명령은 해당 도구의 해시를 고정한다."""
+    installer = release.with_name("oneploom-install.pyz")
+    block = release.with_name("install.txt")
+    modules = ("__init__", "errors", "releases/__init__", "releases/archive",
+               "releases/bootstrap", "releases/catalog")
+    with zipfile.ZipFile(release) as archive:
+        files = {f"oneploom/{name}.py": archive.read(f"lib/oneploom/{name}.py") for name in modules}
+        files["LICENSE"] = archive.read("LICENSE")
+        version = json.loads(archive.read("release.json"))["version"]
+    files["__main__.py"] = b"from oneploom.releases.bootstrap import main\nraise SystemExit(main())\n"
+    _write_zip(installer, files)
+    digest = hashlib.sha256(installer.read_bytes()).hexdigest()
+    url = f"https://github.com/OnePLoom/oneploom/releases/download/v{version}/{installer.name}"
+    with block.open("x", encoding="ascii", newline="\n") as stream:
+        stream.write(f"""& {{
+    $ErrorActionPreference = 'Stop'
+    $file = New-TemporaryFile
+    try {{
+        Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile $file.FullName
+        $lock = [IO.File]::OpenRead($file.FullName)
+        try {{
+            if ((Get-FileHash -InputStream $lock -Algorithm SHA256).Hash -ne '{digest}') {{
+                throw 'OnepLoom installer hash mismatch. Check the official release.'
+            }}
+            py -3 -I -B -X utf8 $file.FullName
+        }} finally {{ $lock.Dispose() }}
+    }} finally {{ Remove-Item -LiteralPath $file.FullName }}
+}}
+""")
+    return installer, block
 
 
 if __name__ == "__main__":
@@ -76,6 +113,7 @@ if __name__ == "__main__":
         raise SystemExit("사용법: python tools/build_release.py WHEEL OUTPUT_DIRECTORY")
     try:
         result = build_release(Path(__file__).resolve().parents[1], Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+        installer, block = build_installer(result)
     except (ValueError, OSError, KeyError, StopIteration, SyntaxError, zipfile.BadZipFile):
         raise SystemExit("배포 묶음을 만들지 못했습니다. 현재 wheel과 새 출력 위치를 확인해 주세요.") from None
-    print(result.name)
+    print(result.name, installer.name, block.name, sep="\n")
