@@ -34,6 +34,37 @@ class FileTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", source, *map(str, args)],
                               capture_output=True, text=True, timeout=10)
 
+    def test_linked_write_does_not_overwrite_an_unrecognized_body(self):
+        alias = self.folder / "other.json"
+        with protected_file(self.path, write=True) as stream:
+            def changed_after_write(fd):
+                os.link(self.path, alias)
+                stream.seek(0)
+                stream.write(b"other")
+                stream.flush()
+
+            with patch.object(os, "fsync", changed_after_write), self.assertRaises(Problem) as caught:
+                files.write_verified(stream, self.path, b"saved")
+        self.assertEqual(caught.exception.reason, "file_link_unverified")
+        self.assertEqual(self.path.read_bytes(), b"other")
+        self.assertEqual(alias.read_bytes(), b"other")
+
+    def test_linked_restore_sync_failure_is_not_a_confirmed_restore(self):
+        alias = self.folder / "other.json"
+        sync = os.fsync
+
+        def fail_on_restore(fd):
+            if alias.exists():
+                raise OSError("sync")
+            sync(fd)
+            os.link(self.path, alias)
+
+        with protected_file(self.path, write=True) as stream:
+            with patch.object(os, "fsync", fail_on_restore), self.assertRaises(Problem) as caught:
+                files.write_verified(stream, self.path, b"new")
+        self.assertEqual(caught.exception.reason, "file_link_unverified")
+        self.assertTrue(alias.samefile(self.path))
+
     def test_operating_root_reads_writes_without_opening_ancestors(self):
         original_open = files.open_existing
         def limited(api, path, **kwargs):

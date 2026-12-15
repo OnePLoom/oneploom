@@ -19,6 +19,10 @@ READ_BUFFER_SIZE = 128 * 1024  # 내부 읽기 버퍼이며 파일 크기 제한
 _OPERATION_ROOTS = ContextVar("oneploom_file_roots", default=())
 
 
+class UnstableFileLink(Problem):
+    """저장 중 파일 연결이 바뀌었거나 확인되지 않아 추가 쓰기를 중단해야 한다."""
+
+
 class FileInformation(ctypes.Structure):
     """Windows BY_HANDLE_FILE_INFORMATION의 배치. 식별은 열린 파일의 fstat로 조회한다."""
 
@@ -746,9 +750,7 @@ def place_verified_file(source: Path, destination: Path, *, expected: FileObserv
         raise Problem("file_place_failed", "배치 또는 저장 확인에 실패했습니다. 실제 후보와 대상 위치를 대조해 주세요.", 3) from error
 
 
-def write_verified(stream, path, content):
-    """전체 쓰기, 길이 조정, 디스크 flush와 같은 핸들의 재읽기를 순서대로 확인한다."""
-    original, _ = observe_stream(stream, path)
+def _write_and_sync(stream, content):
     stream.seek(0)
     view = memoryview(content)
     offset = 0
@@ -760,10 +762,51 @@ def write_verified(stream, path, content):
     stream.truncate(len(content))
     stream.flush()
     os.fsync(stream.fileno())
-    actual, body = observe_stream(stream, path, read_content=True)
+
+
+def _restore_linked_write(stream, path, identity, previous, content):
+    """처음부터 단일 이름으로 열어 둔 배타 핸들에서 이번 쓰기만 되돌린다."""
+    import msvcrt
+
+    api = file_api()
+    handle = msvcrt.get_osfhandle(stream.fileno())
+
+    def matches(expected):
+        check_handle(api, handle, path, directory=False, single_link=False)
+        stream.seek(0)
+        return _observed_identity(api, handle) == identity and stream.read(len(expected) + 1) == expected
+
+    with protected_parents(api, path):
+        if not matches(content):
+            return False
+        _write_and_sync(stream, previous)
+        return matches(previous)
+
+
+def write_verified(stream, path, content):
+    """같은 핸들로 저장하고 재확인한다. 도중에 생긴 링크는 복원해도 성공이 아니다."""
+    original, previous = observe_stream(stream, path, read_content=True)
+    try:
+        _write_and_sync(stream, content)
+        actual, body = observe_stream(stream, path, read_content=True)
+    except (OSError, Problem) as error:
+        unverified = UnstableFileLink("file_link_unverified", "저장 중 파일의 연결 상태나 직전 본문 복원을 확인하지 못했습니다. "
+                                      "현재 파일과 사본을 보존하고 하드 링크와 본문을 비교한 뒤 복구 상태를 확인해 주세요.", 3)
+        try:
+            linked = os.fstat(stream.fileno()).st_nlink > 1
+            restored = linked and _restore_linked_write(stream, path, original.identity, previous, content)
+        except (OSError, Problem) as recovery_error:
+            raise unverified from recovery_error
+        if not linked:
+            raise
+        if not restored:
+            raise unverified from error
+        raise UnstableFileLink("file_link_restored", "저장 중 하드 링크가 생겨 이 파일의 직전 본문을 복원하고 중단했습니다. "
+                               "연결된 경로를 확인하고 단일 이름으로 정리한 뒤 다시 시도해 주세요.", 3) from error
     if (actual.identity, actual.file_id) != (original.identity, original.file_id) or body != content:
         raise Problem("file_edit_verification_failed", "저장한 파일의 식별 또는 본문이 다릅니다. 복구 기록을 보존합니다.", 3)
     return actual
+
 
 def _hash_content(stream):
     """본문만 순회해 해시와 실제 읽은 바이트 수를 반환하고 원래 읽기 위치를 복원한다."""
