@@ -128,15 +128,57 @@ def _cleanup(journal, progress, result, work):
     """완료된 파일 저장에 더는 필요 없는 작업용 완성본만 제거한다. 원문 사본은 유지한다."""
     if progress.get("after_removed") or "after" not in progress:
         return {**result, "cleanup": "complete"}
+    reason = None
     try:
         with prepared_file_removal(work / "after", expected=observation(progress["after"])) as remove:
             remove()
     except Problem as error:
         if error.reason != "file_not_found":
-            return {**result, "cleanup": "pending", "cleanup_reason": error.reason}
-    progress["after_removed"] = True
-    journal.save(progress)
+            reason = error.reason
+    updated = progress.copy()
+    if reason:
+        updated["cleanup_reason"] = reason
+    else:
+        updated.pop("cleanup_reason", None)
+        updated["after_removed"] = True
+    if updated != progress:
+        try:
+            journal.save(updated)
+        except Problem as error:
+            # 적용 결과는 이미 확정됐다. 다음 정리에서 파일이 없으면 관측만 마친다.
+            reason = error.reason
+    if reason:
+        return {**result, "cleanup": "pending", "cleanup_reason": reason}
     return {**result, "cleanup": "complete"}
+
+
+def retry_copies(root, db_id, pending):
+    """현재 프로젝트의 확정된 사본만 재확인한다. 사용자 파일이나 WIKI를 다시 열지 않는다."""
+    if not pending:
+        return ()
+    reasons = []
+    try:
+        with directory_ownership(root), protected_state_exclusion(root):
+            for attempt, change in pending:
+                journal = FileEditJournal(root / ".oneploom/state", db_id, attempt, change)
+                try:
+                    intent, progress, result = journal.record()
+                    if progress.get("after_removed"):
+                        continue
+                    after = observation(progress.get("after"))
+                    if (not result or not progress.get("directory_identity")
+                            or str(root) != intent.get("project_root")
+                            or (after.sha256, after.size) != (intent.get("after_sha256"), intent.get("after_size"))):
+                        raise Problem("invalid_edit_record", "보관 위치와 완성본의 기록을 확인할 수 없습니다.", 3)
+                    with _work_directory(journal, intent, progress) as work:
+                        outcome = _cleanup(journal, progress, result, work)
+                    if outcome["cleanup"] == "pending":
+                        reasons.append(outcome["cleanup_reason"])
+                except Problem as error:
+                    reasons.append(error.reason)
+    except Problem as error:
+        reasons.append(error.reason)
+    return tuple(reasons)
 
 
 def finish_interrupted_edit(journal, outcome):

@@ -10,9 +10,12 @@ from ..codex.discovery import discover_codex
 from ..codex.models import read_model_catalog
 from ..codex.options import parse_options
 from ..errors import Problem
+from ..installation.edit_records import pending_copies
+from ..installation.editing import retry_copies
 from ..installation.wiki_edits import InterruptedAmendment, document_history
 from ..platforms.windows.files import directory_identity, protected_root
 from ..projects.loading import load_connection
+from ..state.database import SCHEMA_VERSION, transaction
 from ..wiki.analysis_store import AnalysisStore
 from ..wiki.changes import collect_changes
 from ..wiki.completion import assess
@@ -219,7 +222,18 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
     selected.change_limit = scope.change_limit
     if args.resume and not args.commit_notes and task.remaining and not args.json and sys.stdin.isatty():
         selected.edit = True
-    return _collect(root, connection, selected, store=store, pending=task, analysis=analysis, session=session)
+    pending = ()
+    if args.draft and args.apply:
+        with transaction(root / ".oneploom/state/state.db", db_id=store.db_id, schema_version=SCHEMA_VERSION) as db:
+            pending = pending_copies(db, "wiki")
+    result, code = _collect(root, connection, selected, store=store, pending=task, analysis=analysis, session=session)
+    if pending and code == 0:
+        retained = retry_copies(root, store.db_id, pending)
+        if retained:
+            result["cleanup_reasons"] = retained
+            if result.get("cleanup") != "pending":
+                result.update(cleanup="pending", message=result["message"] + " 이전 작업 사본은 다음 문서 저장 때 다시 확인합니다.")
+    return result, code
 
 
 def run(root, args):

@@ -12,6 +12,11 @@ CREATE TABLE file_edits (
     FOREIGN KEY (attempt_id, change_id) REFERENCES attempt_changes(attempt_id, change_id)
 );
 
+-- 완료된 저장 중 작업용 완성본의 정리가 남은 항목만 다음 관리 작업에서 찾는다.
+CREATE INDEX file_edits_pending_copies ON file_edits(json_extract(intent_json,'$.target'))
+    WHERE result_json IS NOT NULL AND json_type(progress_json,'$.after')='object'
+    AND json_type(progress_json,'$.after_removed') IS NULL;
+
 CREATE TRIGGER file_edits_owner BEFORE INSERT ON file_edits BEGIN
     SELECT CASE WHEN NOT EXISTS (
         SELECT 1 FROM attempts a JOIN changes c ON c.plan_id=a.plan_id AND c.unit_id=a.unit_id
@@ -22,7 +27,9 @@ END;
 CREATE TRIGGER file_edits_immutable BEFORE UPDATE ON file_edits BEGIN
     SELECT CASE WHEN NEW.attempt_id<>OLD.attempt_id OR NEW.change_id<>OLD.change_id
         OR NEW.intent_json<>OLD.intent_json OR (OLD.result_json IS NOT NULL AND NEW.result_json IS NOT OLD.result_json)
-        OR (OLD.result_json IS NOT NULL AND json_remove(NEW.progress_json,'$.after_removed')<>json_remove(OLD.progress_json,'$.after_removed'))
+        OR (OLD.result_json IS NOT NULL AND json_remove(NEW.progress_json,'$.after_removed','$.cleanup_reason')
+            <>json_remove(OLD.progress_json,'$.after_removed','$.cleanup_reason'))
+        OR (json_type(OLD.progress_json,'$.after_removed') IS NOT NULL AND NEW.progress_json<>OLD.progress_json)
         THEN RAISE(ABORT, '파일 저장의 입력과 확정 결과를 바꿀 수 없습니다') END;
 END;
 CREATE TRIGGER file_edits_preserve BEFORE DELETE ON file_edits BEGIN
