@@ -1,6 +1,7 @@
 """실제 WIKI 입력을 최초 준비 또는 기존 연결의 변경 계획으로 만든다."""
 
 from contextlib import ExitStack
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,11 +19,12 @@ from ..state.initialization import initialize_database
 from .connection import resolve_connection
 from .discovery import resolve_project
 from .exclusion import protected_state_exclusion
+from .folders import check_destination, inspect_parent
 from .store import SavedSettings, approved_wiki_identity, read_settings
 from .layout import LOCAL_DIRECTORY, check_state_layout
 
 
-def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, verification_id):
+def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, verification_id, create_under=None):
     """기존 DB의 쓰기 트랜잭션에서 계획만 저장한다. 같은 정상 연결이면 None이다.
 
     호출자는 DB 위치/소유와 쓰기 허용, 기존 미완료 요청과 이번 요청의 관계를 먼저
@@ -36,9 +38,12 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
     check_project(root)
     saved = read_settings(db, root=root)
 
-    values, identity = connection_values(root, wiki_path, saved.values)
+    values, observed = connection_values(root, wiki_path, saved.values, first=create_under is not None)
+    if observed.get("wiki_parent_identity") != create_under or create_under and saved.revision:
+        raise Problem("connection_changed", "처음 확인한 WIKI 위치가 바뀌었습니다. 경로를 다시 확인해 주세요.", 3)
     before = saved.values
     if values == before:
+        identity = observed["wiki_identity"]
         previous = approved_wiki_identity(db, saved)
         if previous == identity:
             return None
@@ -47,7 +52,7 @@ def prepare_connection(db, root: Path, wiki_path: str, *, task_id, plan_id, veri
     if saved.revision == 2**63 - 1:
         raise Problem("invalid_connection_state", "현재 연결의 변경 번호를 더 늘릴 수 없습니다. 기록을 보존하고 확인해 주세요.")
 
-    task = _connection_task(root, saved, values, identity, task_id, plan_id, before=before)
+    task = _connection_task(root, saved, values, observed, task_id, plan_id, before=before)
     return prepare_connection_plan(db, task, verification_id)
 
 
@@ -86,7 +91,8 @@ def prepare_connection_plan(db, task, verification_id):
     return read_review(db, [task.task_id], operation=task.request["operation"])
 
 
-def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id, task_id, plan_id, verification_id):
+def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id, task_id, plan_id, verification_id,
+                               create_under=None):
     """명시적으로 허용된 새 DB에 연결 기준과 첫 변경 계획을 함께 준비한다.
 
     호출자가 새 clone/기록 유실/이전 중단, 상태 위치와 생성 허용을 먼저 구분한다.
@@ -106,8 +112,10 @@ def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id,
         check_project(root)
         project_identity = directory_identity(root)
         initial = SavedSettings(0, {}, str(uuid4()))
-        values, identity = connection_values(root, wiki_path, initial.values)
-        task = _connection_task(root, initial, values, identity, task_id, plan_id)
+        values, observed = connection_values(root, wiki_path, initial.values, first=create_under is not None)
+        if observed.get("wiki_parent_identity") != create_under:
+            raise Problem("connection_changed", "첫 WIKI 위치가 달라졌습니다. 경로를 다시 확인해 주세요.", 3)
+        task = _connection_task(root, initial, values, observed, task_id, plan_id)
 
         def prepare(db):
             db.execute("INSERT INTO current_connection(singleton,project_id,project_root,revision,project_identity) "
@@ -115,7 +123,7 @@ def prepare_initial_connection(path: Path, root: Path, wiki_path: str, *, db_id,
             # 파일 생성 전 관측과 같은 요청인지 기존 prepare_task가 대조한다.
             # 작업 사본/WIKI 폴더가 바뀌면 구조와 연결 기준까지 같은 트랜잭션에서 취소된다.
             return prepare_connection(db, root, wiki_path, task_id=task_id, plan_id=plan_id,
-                                      verification_id=verification_id)
+                                      verification_id=verification_id, create_under=create_under)
 
         if path.is_relative_to(root):
             if not path.is_relative_to(root / LOCAL_DIRECTORY):
@@ -151,7 +159,7 @@ def check_project(root):
     check_state_layout(root)
 
 
-def connection_values(root, wiki_path, settings):
+def connection_values(root, wiki_path, settings, *, first=False):
     # 사용자 상대 입력은 터미널의 CWD가 아닌 확인한 프로젝트 루트에서 해석한다.
     try:
         windows_path(wiki_path)
@@ -160,20 +168,29 @@ def connection_values(root, wiki_path, settings):
     candidate = Path(wiki_path)
     if not candidate.is_absolute():
         candidate = root / candidate
+    candidate = Path(os.path.abspath(candidate))
+    check_destination(root, candidate)
     values = settings | {"wiki_path": str(candidate)}
-    connection = resolve_connection(root, values)
+    try:
+        connection = resolve_connection(root, values)
+    except Problem as error:
+        if error.reason != "wiki_not_found" or not first or settings:
+            raise
+        return values, {"wiki_parent_identity": inspect_parent(root, candidate)}
+    if connection.wiki_root != candidate:
+        raise Problem("unsupported_wiki_location", "링크나 별칭 대신 WIKI의 실제 폴더를 지정해 주세요.", 5)
     values["wiki_path"] = str(connection.wiki_root)
     # 문서 연결표가 아닌 실제 WIKI 폴더를 확인한 대상으로 고정한다.
-    return values, directory_identity(connection.wiki_root, operating_root=True)
+    return values, {"wiki_identity": directory_identity(connection.wiki_root, operating_root=True)}
 
 
-def _connection_task(root, saved, values, identity, task_id, plan_id, *, before=None):
+def _connection_task(root, saved, values, observed, task_id, plan_id, *, before=None):
     return TaskPlan(
         task_id, plan_id,
         {"project_id": saved.project_id, "project_root": str(root)},
         {"operation": "wiki.connect", "wiki_path": values["wiki_path"]},
         "WIKI 연결 변경",
         {"connection_revision": saved.revision, "before": saved.values if before is None else before,
-         "wiki_identity": identity},
+         **observed},
         {"after": values},
     )

@@ -97,7 +97,8 @@ class DatabaseInitializationTests(unittest.TestCase):
         with self.tx() as db:
             objects = db.execute("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'view')").fetchall()
             tables = {name for kind, name in objects if kind == "table"}
-            self.assertEqual(len(tables), 58)
+            self.assertEqual(len(tables), 59)
+            self.assertIn("wiki_creations", tables)
             self.assertTrue({"harness_detachments", "harness_release", "harness_updates", "harness_images", "harness_events"} <= tables)
             self.assertIn("project_moves", tables)
             self.assertTrue({"git_settings", "issue_requests", "pr_work"} <= tables)

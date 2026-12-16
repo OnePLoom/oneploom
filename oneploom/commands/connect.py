@@ -9,7 +9,7 @@ from .prompts import cleanup_notice, confirm
 from .inputs import read_json
 from ..plans.models import PlanDecision
 from ..projects import connect
-from ..projects.loading import load_connection
+from ..projects.loading import find_state_database, load_connection
 from ..projects.planning import connection_values
 from ..projects.store import parse_connection_change
 
@@ -82,10 +82,12 @@ def _cancel_pending(root, interactive, stream, output, *, chat):
     if plan is None:
         return _result(root, "plan", "ready", "취소할 미확인 연결 계획이 없습니다. 기존 연결은 유지합니다."), 0
     details = _review(plan, chat)
-    _, before, after, *_ = parse_connection_change(plan.review.scope_json)
+    task, before, after, *_ = parse_connection_change(plan.review.scope_json)
     details.update(previous_wiki_root=before.get("wiki_path"), wiki_root=after["wiki_path"])
     stale = plan.review.plans[0].decision_id is not None
-    notice = ("승인한 폴더를 같은 위치에서 확인할 수 없어 적용하지 못한 계획입니다." if stale
+    notice = ("연결을 마치지 못한 계획입니다. 이미 만들어진 폴더와 파일은 그대로 둡니다."
+              if "wiki_parent_identity" in task["change"]["context"] else
+              "승인한 폴더를 같은 위치에서 확인할 수 없어 적용하지 못한 계획입니다." if stale
               else "현재 WIKI에 접근하지 않고 저장된 계획을 표시합니다.")
     result = _result(root, "plan", "needs_input", notice, **details)
     if not interactive:
@@ -147,11 +149,11 @@ def run(root, args, data, stream, output):
             wiki = str(current.wiki_root)
         if not wiki:
             raise Problem("wiki_path_required", "연결할 WIKI 경로를 wiki_root로 전달해 주세요.", 3)
-    values, _ = connection_values(root, wiki, {})
-    wiki_root = values["wiki_path"]
     if args.preview:
+        values, observed = connection_values(root, wiki, {}, first=find_state_database(root) is None)
+        wiki_root = values["wiki_path"]
         return _result(root, "plan", "ready", "연결할 위치를 확인했습니다. 계획 저장과 실제 반영은 하지 않았습니다.",
-                       wiki_root=wiki_root), 0
+                       wiki_root=wiki_root, create_wiki="wiki_parent_identity" in observed), 0
     initial = data.get("initialize_local", False)
     try:
         plan = connect.prepare_request(root, wiki, initialize_local=initial)
@@ -165,15 +167,21 @@ def run(root, args, data, stream, output):
     if plan is None:
         current = load_connection(root)
         return _ready(root, current, "이미 같은 WIKI를 사용하고 있습니다. 새 계획과 확인을 만들지 않았습니다.", cleanup=not args.prepare)
-    _, before, after, *_ = parse_connection_change(plan.review.scope_json)
+    task, before, after, *_ = parse_connection_change(plan.review.scope_json)
+    create = "wiki_parent_identity" in task["change"]["context"]
     previous, wiki_root = before.get("wiki_path"), after["wiki_path"]
     internal = Path(wiki_root).is_relative_to(root)
     replacement = previous == wiki_root
-    notice = ("같은 위치에 다른 폴더가 있습니다. 기존 WIKI와 별개의 폴더로 연결합니다." if replacement
-              else "연결 계획을 준비했습니다. 확인 전에는 새 연결을 적용하지 않습니다.")
+    notice = "연결 계획을 준비했습니다. 확인 전에는 새 연결을 적용하지 않습니다."
+    if create:
+        notice = "승인하면 표시한 위치에 빈 폴더 하나를 만들고 WIKI로 연결합니다."
+    elif replacement:
+        notice = "같은 위치에 다른 폴더가 있습니다. 기존 WIKI와 별개의 폴더로 연결합니다."
+    if internal:
+        notice += " 이 폴더에 저장할 문서는 프로젝트의 Git에 포함될 수 있습니다."
     result = _result(root, "plan", "ready", notice,
                      wiki_root=wiki_root, previous_wiki_root=previous, **_review(plan, args.chat),
-                     wiki_replaced=replacement,
+                     wiki_replaced=replacement, create_wiki=create,
                      wiki_location="internal" if internal else "external",
                      resume_policy="승인 뒤 중단되면 다음 시작/연결에서 같은 대상과 조건을 다시 확인하고 남은 저장만 이어갑니다.")
     if args.prepare:
@@ -184,13 +192,14 @@ def run(root, args, data, stream, output):
         return result | {"status": "needs_input", "reason": "connection_confirmation_required",
                          "message": notice + " 준비한 계획의 확인값과 실제 사용자 선택을 같은 모드의 --apply --input에 전달해 주세요."}, 3
     print(f"프로젝트: {root}\n기존 WIKI: {previous or '없음'}\n사용할 WIKI: {wiki_root}", file=output)
-    if replacement:
+    if replacement or create or internal:
         print(notice, file=output)
     if previous:
         print("변경 전 WIKI의 문서와 복원 기록은 새 연결로 옮기지 않습니다.", file=output)
     print("연결 기록은 이 작업 사본의 로컬 영역에 저장합니다. 기존 문서와 Codex 전역 설정은 변경하지 않습니다.", file=output)
     print(result["resume_policy"], file=output)
-    response, agreed = confirm(stream, output, "이 연결을 적용할까요?", default=not replacement)
+    prompt = "이 폴더를 만들고 연결할까요?" if create else "이 연결을 적용할까요?"
+    response, agreed = confirm(stream, output, prompt, default=not replacement)
     decision = PlanDecision.APPROVED if agreed else PlanDecision.CANCELLED
     connected = connect.apply_request(root, plan.reference(), decision=decision,
                                       evidence={"channel": "terminal", "response": response})

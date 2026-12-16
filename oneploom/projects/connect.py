@@ -24,6 +24,7 @@ from ..state.handoff_records import read_handoff_record
 from ..state.setup import find_setup_records, reserve_setup_record
 from .changes import apply_connection, check_planned_wiki
 from .exclusion import protected_state_exclusion
+from .folders import create_or_resume, require_new_copy
 from .layout import LOCAL_DIRECTORY
 from .loading import find_state_database, load_connection
 from .planning import check_project, connection_values, prepare_connection, prepare_initial_connection
@@ -149,6 +150,9 @@ def _check_cancellation(root, review, decision):
     if decision is None or decision[3] != PlanDecision.APPROVED:
         return
     plan, _, after, *_ = parse_connection_change(review.scope_json)
+    if "wiki_parent_identity" in plan["change"]["context"]:
+        # 미적용 생성 계획을 취소해도 이미 생긴 폴더나 파일은 삭제하지 않는다.
+        return
     try:
         check_planned_wiki(root, after, plan["change"]["context"]["wiki_identity"])
     except Problem as error:
@@ -190,11 +194,11 @@ def _reuse_plan(db, root, path, wiki_path):
     if pending is None:
         return None
     plan, before, after, revision, *_ = parse_connection_change(pending.scope_json)
-    values, identity = connection_values(root, wiki_path, saved.values)
+    context = plan["change"]["context"]
+    values, observed = connection_values(root, wiki_path, saved.values, first="wiki_parent_identity" in context)
     if after != values or saved.revision != revision or saved.values != before:
         raise Problem("connection_plan_pending", "다른 미완료 계획이 있습니다. connect --cancel로 기존 계획을 확인/취소한 뒤 새 경로를 준비해 주세요.", 3)
-    context = plan["change"]["context"]
-    if context["wiki_identity"] != identity:
+    if not observed.items() <= context.items():
         raise Problem("connection_changed", "준비 뒤 실제 WIKI 폴더가 달라졌습니다. connect --cancel로 기존 계획을 확인/취소하고 다시 준비해 주세요.", 3)
     return ConnectionPlan(path, pending)
 
@@ -204,14 +208,21 @@ def prepare_request(root: Path, wiki_path: str | None = None, *, initialize_loca
     check_project(root)
     if not isinstance(wiki_path, str) or not wiki_path.strip():
         raise Problem("wiki_path_required", "연결할 WIKI 경로가 필요합니다.", 3)
-    values, _ = connection_values(root, wiki_path, {})
-    wiki_path = values["wiki_path"]
     if type(initialize_local) is not bool:
         raise Problem("invalid_connection_request", "새 작업 사본의 초기 준비 여부를 확인해 주세요.", 2)
+    # 입력 오류가 이전 승인의 재개를 일으키지 않도록 위치를 먼저 확인한다.
+    values, observed = connection_values(root, wiki_path, {}, first=find_state_database(root) is None)
+    wiki_path = values["wiki_path"]
+    create_under = observed.get("wiki_parent_identity")
     with protected_root(root), directory_ownership(root) as abandoned:
         # 승인된 중단 작업을 먼저 닫는다. 옛 WIKI 부재만으로 경로 변경을 막지는 않는다.
         _resume(root, require_connection=False)
         local = find_state_database(root)
+        if local and create_under:
+            if load_connection(root).wiki_root == Path(wiki_path):
+                return None
+            raise Problem("connection_changed", "기존 연결을 확인했습니다. 새 폴더를 만들지 않습니다. "
+                          "oneploom connect에서 현재 WIKI를 확인해 주세요.", 3)
         path = local or _setup_path(root)
         if path is not None:
             exclusion = protected_state_exclusion(root) if local else nullcontext()
@@ -225,16 +236,17 @@ def prepare_request(root: Path, wiki_path: str | None = None, *, initialize_loca
             exclusion = protected_state_exclusion(root) if local else nullcontext()
             with exclusion, transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as db:
                 identifiers = dict(task_id=str(uuid4()), plan_id=str(uuid4()), verification_id=str(uuid4()))
-                review = prepare_connection(db, root, wiki_path, **identifiers)
+                review = prepare_connection(db, root, wiki_path, **identifiers, create_under=create_under)
             return ConnectionPlan(path, review) if review else None
         if not initialize_local:
             raise Problem("local_setup_confirmation_required", "로컬 DB가 없습니다. 새 작업 사본의 첫 준비인지, 기존 기록이 유실된 것인지 먼저 확인해 주세요.", 3)
+        require_new_copy(root)
         if abandoned:
             raise Problem("state_recovery_required", "이전 실행의 비정상 종료가 관측됐습니다. 남은 기록을 확인한 뒤 새 준비를 진행해 주세요.", 3)
         with reserve_setup_record(root, str(uuid4())) as folder:
             path = folder / "state.db"
             identifiers = dict(db_id=str(uuid4()), task_id=folder.name, plan_id=str(uuid4()), verification_id=str(uuid4()))
-            review = prepare_initial_connection(path, root, wiki_path, **identifiers)
+            review = prepare_initial_connection(path, root, wiki_path, **identifiers, create_under=create_under)
         return ConnectionPlan(path, review)
 
 
@@ -248,9 +260,20 @@ def _apply_saved(root, path, review, decision_id):
         if decision is None or (decision[0], decision[3], decision[4]) != (decision_id, PlanDecision.APPROVED, review.sha256):
             raise Problem("connection_not_approved", "같은 범위의 최신 승인이 아닙니다. 기존 결정을 되살리지 않습니다.", 3)
         handoffs = db.execute("SELECT attempt_id FROM handoffs").fetchall()
+        folder = nullcontext()
+        plan, *_ = parse_connection_change(review.scope_json)
+        if "wiki_parent_identity" in plan["change"]["context"] and not handoffs:
+            saved = read_settings(db, root=root, project_id=plan["target"]["project_id"])
+            if not saved.revision and not saved.values:
+                pending = _pending_review(db, root)
+                if path == local or pending is None or pending.sha256 != review.sha256:
+                    raise Problem("plan_changed", "현재 작업 사본의 첫 연결 계획을 다시 확인해 주세요.", 3)
+                recorded = db.execute("SELECT decision_id,wiki_identity FROM wiki_creations WHERE plan_id=?",
+                                      (task.plan_id,)).fetchone()
+                folder = create_or_resume(path, review, decision_id, plan, recorded)
     with protected_state_exclusion(root, prepare=path != local):
         if path == local or not handoffs:
-            with transaction(path, db_id=review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
+            with folder, transaction(path, db_id=review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
                 apply_connection(db, root, review, decision_id=decision_id, attempt_id=identifier)
         if path != local:
             handoff_id = "handoff-" + identifier

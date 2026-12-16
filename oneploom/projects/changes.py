@@ -12,6 +12,7 @@ from ..plans.store import read_current_decision
 from ..plans.validation import is_identifier, json_object
 from .connection import resolve_connection
 from .discovery import resolve_project
+from .folders import check_created_folder
 from ..platforms.windows.files import directory_identity
 from .planning import prepare_connection_plan
 from .store import approved_wiki_identity, parse_connection_change, read_settings
@@ -67,7 +68,11 @@ def apply_connection(db, root: Path, review: PlanReview, *, decision_id: str, at
     # DB 값이 같아도 설치 대상이나 WIKI 폴더가 바뀌었으면 옛 확인으로 진행하지 않는다.
     if resolve_project(str(root), root) != root:
         raise Problem("project_mismatch", "현재 프로젝트의 경계를 확인하지 못했습니다.", 3)
-    check_planned_wiki(root, after, plan["change"]["context"]["wiki_identity"])
+    context = plan["change"]["context"]
+    if "wiki_parent_identity" in context:
+        check_created_folder(db, reference.plan_id, decision_id, Path(after["wiki_path"]), context["wiki_parent_identity"])
+    else:
+        check_planned_wiki(root, after, context["wiki_identity"])
     _record_application(db, reference, attempt_id, input_json, plan)
 
 

@@ -10,6 +10,7 @@ from ..platforms.windows.ownership import directory_ownership
 from ..state.database import inspect_database
 from ..state.setup import find_setup_records
 from .connection import resolve_connection
+from .folders import inspect_parent
 from .discovery import resolve_project
 from .loading import find_state_database
 from .store import parse_connection_change, read_settings
@@ -60,8 +61,12 @@ def load_setup_review(root: Path) -> tuple[Path, PlanReview]:
                 context = plan["change"]["context"]
                 if before != saved.values or revision != saved.revision:
                     raise Problem("connection_changed", "계획 준비 뒤 연결 기준이 달라졌습니다. 같은 계획으로 처리하지 않습니다.", 3)
-                connection = resolve_connection(root, after)
-                if (str(connection.wiki_root) != after["wiki_path"]
-                        or directory_identity(connection.wiki_root) != context["wiki_identity"]):
+                if "wiki_parent_identity" in context:
+                    matches = inspect_parent(root, Path(after["wiki_path"])) == context["wiki_parent_identity"]
+                else:
+                    connection = resolve_connection(root, after)
+                    matches = (str(connection.wiki_root) == after["wiki_path"]
+                               and directory_identity(connection.wiki_root) == context["wiki_identity"])
+                if not matches:
                     raise Problem("connection_changed", "계획의 WIKI 폴더가 달라졌습니다. 현재 조건을 다시 확인해 주세요.", 3)
     return path, review
