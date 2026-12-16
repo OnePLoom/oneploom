@@ -56,7 +56,8 @@ class Integration:
 def validate(root, proposal, *, observed_sources=None):
     """보고된 지침 후보의 원문/순서와 수정 범위를 검사한다. 호스트의 설정 해석을 대신하지 않는다."""
     try:
-        if not isinstance(proposal, dict) or set(proposal) != {"fallback_names", "instructions_path", "sources", "findings", "edits", "unresolved"}:
+        fields = {"fallback_names", "instructions_path", "include_writing", "sources", "findings", "edits", "unresolved"}
+        if not isinstance(proposal, dict) or set(proposal) != fields or not isinstance(proposal["include_writing"], bool):
             raise _InvalidProposal("후보의 필수 필드 구성이 맞지 않습니다.")
         unresolved = proposal["unresolved"]
         if not isinstance(unresolved, list):
@@ -91,7 +92,8 @@ def validate(root, proposal, *, observed_sources=None):
             observed, body = (sources[name], bodies[name]) if name in sources else read_source(root, name)
             reported_hash = source["sha256"].lower() if isinstance(source["sha256"], str) else source["sha256"]
             if reported_hash != (observed["sha256"] if observed else None):
-                raise Problem("harness_inputs_changed", "Codex가 읽은 원문과 현재 파일이 다릅니다. 기존 파일을 보존하고 init으로 현재 내용을 다시 검토해 주세요.", 3)
+                raise Problem("harness_inputs_changed", "Codex가 보고한 파일 해시가 현재 원본과 일치하지 않습니다. "
+                              "파일은 변경하지 않았습니다. 편집 중인 내용을 확인한 뒤 init으로 다시 검토해 주세요.", 3)
             sources[name], bodies[name] = observed, body
         if not set(names) <= set(sources):
             raise _InvalidProposal("지침 선택에 필요한 후보 파일의 존재 또는 부재 관측이 빠졌습니다.")
@@ -110,7 +112,7 @@ def validate(root, proposal, *, observed_sources=None):
         if proposal["instructions_path"] != selected:
             raise _InvalidProposal("수정 대상이 실제 파일 순서로 선택되는 우선 지침과 다릅니다.")
         editable = {selected, *nested, *bundle.assets()}
-        edits, occupied = {}, {}
+        edits, occupied, reviewed = {}, {}, []
         for change in proposal["edits"]:
             if not isinstance(change, dict) or set(change) != {"path", "before", "after", "reason", "impact"}:
                 raise _InvalidProposal("변경 구간의 필수 필드 구성이 맞지 않습니다.")
@@ -127,6 +129,14 @@ def validate(root, proposal, *, observed_sources=None):
             _text(change["reason"])
             _text(change["impact"])
             body = bodies[name] or b""
+            # 선택한 지침에 처음 추가할 때만 검토 화면과 저장 후보에 같은 문장을 넣는다.
+            if (proposal["include_writing"] and name == selected and not old and bundle.BEGIN.encode() not in body
+                    and new.count(bundle.BEGIN) == new.count(bundle.END) == 1):
+                guide, _ = bundle.split_writing(bundle.instructions())
+                if guide and guide.decode() not in new.splitlines():
+                    new = new.replace(bundle.END, guide.decode() + "\n" + bundle.END)
+                    change = change | {"after": new}
+            reviewed.append(change)
             # 기존 BOM과 줄바꿈은 유지하며 원문에서 지정한 구간만 바꾼다.
             body.decode("utf-8-sig")
             newline = "\r\n" if b"\r\n" in body else "\n"
@@ -174,7 +184,7 @@ def validate(root, proposal, *, observed_sources=None):
         if used != set(range(len(proposal["edits"]))):
             raise _InvalidProposal("어떤 필수 동작의 검토에도 연결되지 않은 변경 구간이 있습니다.")
         conflicts = {i for finding in findings if finding["disposition"] == "conflict" for i in finding["edit_indexes"]}
-        for index, change in enumerate(proposal["edits"]):
+        for index, change in enumerate(reviewed):
             old = change["before"].replace("\r\n", "\n")
             new = change["after"].replace("\r\n", "\n")
             if old and old not in new and index not in conflicts:
@@ -190,8 +200,9 @@ def validate(root, proposal, *, observed_sources=None):
                 if text.count(bundle.BEGIN) != 1 or text.count(bundle.END) != 1 or text.index(bundle.BEGIN) > text.index(bundle.END):
                     raise _InvalidProposal("OnepLoom 관리 구역이 중복됐거나 시작과 끝 표식이 맞지 않습니다.")
             candidates[name] = body
-        review = proposal | {"sources": [{"path": name, "sha256": value["sha256"] if value else None}
-                                        for name, value in sources.items()]}
+        review = proposal | {"edits": reviewed, "sources": [
+            {"path": name, "sha256": value["sha256"] if value else None} for name, value in sources.items()
+        ]}
         return Integration(selected, sources, candidates, review)
     except (ValueError, TypeError, KeyError, UnicodeError, RecursionError) as error:
         detail = str(error) if isinstance(error, _InvalidProposal) else "반환 형식 또는 문자 인코딩이 올바르지 않습니다."

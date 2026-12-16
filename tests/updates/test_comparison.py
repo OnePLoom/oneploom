@@ -5,7 +5,7 @@ from unittest.mock import patch
 from oneploom.errors import Problem
 from oneploom.harness import bundle
 from oneploom.updates.comparison import compare
-from oneploom.updates.merge import merge
+from oneploom.updates.merge import merge, merge_instructions
 from .fixtures import DOCS, VERIFY, UpdateFixture
 
 
@@ -19,6 +19,30 @@ class MergeTests(unittest.TestCase):
             with self.assertRaises(Problem) as caught:
                 merge("notes", b"base\n", local, b"incoming\n")
             self.assertNotIn("PRIVATE_VALUE", str(caught.exception))
+
+    def test_team_controls_writing_during_a_release_update(self):
+        previous = bundle.instructions().strip()
+        guide, = (line for line in previous.splitlines() if line.startswith("- **글쓰기** ".encode()))
+        revised = guide + b" Updated."
+        incoming = previous.replace(guide, revised).replace(b"## OnepLoom", b"## Updated OnepLoom")
+        installed = b"# Team\n" + previous + b"\n"
+        for local in (guide, b"- Team voice", b""):
+            with self.subTest(local=local):
+                body = installed.replace(guide + b"\n", local + b"\n" if local else b"").replace(b"\n", b"\r\n")
+                expected = body.replace(b"## OnepLoom", b"## Updated OnepLoom").replace(guide, revised)
+                self.assertEqual(merge_instructions("AGENTS.md", previous, body, incoming, managed=True), expected)
+
+    def test_custom_instructions_ignore_only_optional_writing_changes(self):
+        previous = bundle.instructions().strip()
+        revised = previous.replace("**글쓰기** ".encode(), "**글쓰기** Revised ".encode())
+        team = b"# Team instructions\r\n"
+        without_guide = previous.split("- **글쓰기** ".encode())[0].rstrip() + b"\n" + bundle.END.encode()
+        self.assertEqual(merge_instructions("AGENTS.override.md", without_guide, team, previous, managed=False), team)
+        self.assertEqual(merge_instructions("AGENTS.override.md", previous, team, revised, managed=False), team)
+        with self.assertRaises(Problem) as blocked:
+            changed = revised.replace(b"oneploom-verify", b"new-verify")
+            merge_instructions("AGENTS.override.md", previous, team, changed, managed=False)
+        self.assertEqual(blocked.exception.reason, "update_conflict")
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 파일과 DB")

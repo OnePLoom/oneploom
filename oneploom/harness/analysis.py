@@ -69,7 +69,8 @@ def analyze(root, *, codex_path=None, arguments=()):
     prompt += "\n<observed_sources>\n" + json.dumps(
         [{"path": name, "exists": before is not None} for name, before in guards.items()],
         ensure_ascii=False) + "\n</observed_sources>\n"
-    prompt += "\n<oneploom_contract>\n" + (source / "instructions.md").read_text(encoding="utf-8") + "\n</oneploom_contract>\n"
+    _, required = bundle.split_writing(bundle.instructions())
+    prompt += "\n<oneploom_contract>\n" + required.decode("utf-8") + "\n</oneploom_contract>\n"
     prompt += "\n<available_assets>\n" + json.dumps({name: body.decode("utf-8") for name, body in bundle.assets().items()}, ensure_ascii=False) + "\n</available_assets>\n"
     # 고정 스키마는 배포 자산을 읽고, 결과는 공식 stdout으로 받는다.
     # Windows 임시 핸들은 부모/자식이 모두 닫히면 강제 종료 뒤에도 제거된다.

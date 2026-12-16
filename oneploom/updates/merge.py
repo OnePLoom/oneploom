@@ -3,6 +3,7 @@
 from difflib import SequenceMatcher
 
 from ..errors import Problem
+from ..harness import bundle
 from ..wiki.screening import check_content
 
 
@@ -21,6 +22,29 @@ def _edits(original, changed):
     return [(start, end, changed[left:right])
             for tag, start, end, left, right in SequenceMatcher(None, original, changed, autojunk=False).get_opcodes()
             if tag != "equal"]
+
+
+def merge_instructions(name, previous, current, incoming, *, managed):
+    if not current or not current.strip():
+        raise conflict(name, "활성 지침을 확인할 수 없습니다.")
+    old, previous_rules = bundle.split_writing(previous)
+    new, incoming_rules = bundle.split_writing(incoming)
+    if not managed:
+        if previous_rules != incoming_rules:
+            raise conflict(name, "기존 규칙에 맞춰 통합한 지침입니다. 새 필수 동작과 의미를 대조해야 합니다.")
+        return current
+    begin, end = bundle.BEGIN.encode(), bundle.END.encode()
+    if current.count(begin) != 1 or current.count(end) != 1 or current.index(begin) >= current.index(end):
+        raise conflict(name, "설치한 지침 구간이 이동했거나 누락됐습니다.")
+    start, stop = current.index(begin), current.index(end) + len(end)
+    block = current[start:stop]
+    if old != new and old not in block.splitlines():
+        # 팀이 바꾸거나 지운 글쓰기 기준은 유지하고 나머지 배포 변경만 병합한다.
+        if old and new:
+            incoming = incoming.replace(b"\n" + new + b"\n", b"\n" + old + b"\n")
+        else:
+            previous, incoming = previous_rules, incoming_rules
+    return current[:start] + merge(name, previous, block, incoming) + current[stop:]
 
 
 def merge(name, previous, current, incoming):

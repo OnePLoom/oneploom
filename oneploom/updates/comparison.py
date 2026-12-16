@@ -10,7 +10,7 @@ from ..releases.versions import version_key
 from ..harness import bundle, hook_edits, hooks
 from ..harness.integration import read_source
 from ..plans.validation import json_object
-from .merge import conflict, merge, text
+from .merge import conflict, merge, merge_instructions, text
 from .origin import Origin, origin
 
 
@@ -45,21 +45,6 @@ class Comparison:
                 "inputs": self.observed, "source_sha256": sha256(json_object(self.source).encode()).hexdigest(),
                 "outputs": {name: sha256(body).hexdigest() if body is not None else None
                             for name, body in self.after.items()}}
-
-
-def _instructions(basis, body, template):
-    name = basis.instructions
-    if not body or not body.strip():
-        raise conflict(name, "활성 지침을 확인할 수 없습니다.")
-    if not basis.managed_block:
-        if template != basis.template:
-            raise conflict(name, "기존 규칙에 맞춰 통합한 지침입니다. 새 필수 동작과 의미를 대조해야 합니다.")
-        return body
-    begin, end = bundle.BEGIN.encode(), bundle.END.encode()
-    if body.count(begin) != 1 or body.count(end) != 1 or body.index(begin) >= body.index(end):
-        raise conflict(name, "설치한 지침 구간이 이동했거나 누락됐습니다.")
-    i, j = body.index(begin), body.index(end) + len(end)
-    return body[:i] + merge(name, basis.template, body[i:j], template) + body[j:]
 
 
 def _hooks(basis, body, config):
@@ -126,7 +111,8 @@ def compare(root, release, *, pending=None):
     active = "AGENTS.override.md" if bodies["AGENTS.override.md"] is not None else "AGENTS.md"
     if active != basis.instructions:
         raise conflict(active, "우선 지침이 달라졌습니다. 실제 사용할 지침을 확인하세요.")
-    proposed = {active: _instructions(basis, bodies[active], template)}
+    instructions = merge_instructions(active, basis.template, bodies[active], template, managed=basis.managed_block)
+    proposed = {active: instructions}
     proposed[HOOKS], hooks = _hooks(basis, bodies[HOOKS], bodies[CONFIG])
     for name, previous in basis.assets.items():
         current = bodies[name]

@@ -16,7 +16,7 @@ from tests.harness.fixtures import INSTRUCTIONS
 def proposal(root, *, fallback=(), selected="AGENTS.md", edits=None):
     changes = edits if edits is not None else [{"path": selected, "before": "", "after": INSTRUCTIONS.decode(),
                                                "reason": "부족한 조건부 연결 추가", "impact": "현재 내용은 보존"}]
-    return {"fallback_names": list(fallback), "instructions_path": selected,
+    return {"fallback_names": list(fallback), "instructions_path": selected, "include_writing": False,
             "sources": [{"path": name, "sha256": (integration.read_source(root, name)[0] or {}).get("sha256")}
                         for name in dict.fromkeys(("AGENTS.override.md", "AGENTS.md", *fallback))],
             "findings": [{"requirement": name, "disposition": "add", "reason": "필수 연결을 추가한다.",
@@ -40,7 +40,14 @@ class IntegrationTests(ConnectedFixture, unittest.TestCase):
         (self.root / "AGENTS.md").write_bytes(b"# Team\n")
         with self.assertRaises(Problem):
             self.plan()
-        plan = self.plan(proposal(self.root, selected="AGENTS.override.md"))
+        data = proposal(self.root, selected="AGENTS.override.md")
+        _, required = bundle.split_writing(INSTRUCTIONS)
+        data["edits"][0]["after"] = required.decode()
+        data["include_writing"] = True
+        checked = integration.validate(self.root, data)
+        self.assertEqual(checked.review["edits"][0]["after"], INSTRUCTIONS.decode())
+        self.assertEqual(data["edits"][0]["after"], required.decode())
+        plan = installation.prepare(self.root, reviewed=checked)
         installation.apply(self.root, plan.reference(), evidence=self.evidence)
         self.assertEqual((self.root / "AGENTS.override.md").read_bytes(), INSTRUCTIONS)
         self.assertEqual((self.root / "AGENTS.md").read_bytes(), b"# Team\n")
@@ -56,11 +63,15 @@ class IntegrationTests(ConnectedFixture, unittest.TestCase):
         self.assertEqual((self.root / "TEAM_GUIDE.md").read_bytes(), b"# Team guide\n")
 
     def test_fallback_is_updated_without_creating_agents(self):
-        (self.root / "TEAM_GUIDE.md").write_bytes(b"# Team guide\n")
-        plan = self.plan(proposal(self.root, fallback=("TEAM_GUIDE.md",), selected="TEAM_GUIDE.md"))
+        original = b"# Team guide\nUse English and asterisk bullets.\n"
+        (self.root / "TEAM_GUIDE.md").write_bytes(original)
+        data = proposal(self.root, fallback=("TEAM_GUIDE.md",), selected="TEAM_GUIDE.md")
+        _, required = bundle.split_writing(INSTRUCTIONS)
+        data["edits"][0]["after"] = required.decode()
+        plan = self.plan(data)
         installation.apply(self.root, plan.reference(), evidence=self.evidence)
         self.assertFalse((self.root / "AGENTS.md").exists())
-        self.assertTrue((self.root / "TEAM_GUIDE.md").read_bytes().startswith(b"# Team guide\n"))
+        self.assertEqual((self.root / "TEAM_GUIDE.md").read_bytes(), original + required)
 
     def test_wrong_selected_file_and_missing_higher_priority_input_are_rejected(self):
         (self.root / "AGENTS.override.md").write_bytes(b"effective")
@@ -281,6 +292,8 @@ class IntegrationTests(ConnectedFixture, unittest.TestCase):
             self.assertNotIn("--trust", command)
             self.assertNotIn("--ignore-user-config", command)
             self.assertIn("oneploom_contract", options["input_text"])
+            self.assertIn("include_writing", schema["required"])
+            self.assertNotIn("**글쓰기**", options["input_text"])
             self.assertIn('"project_doc_fallback_filenames": ["TEAM_GUIDE.md"]', options["input_text"])
             self.assertNotIn("DO_NOT_COPY_CONFIG_VALUE", options["input_text"])
             options["stdout"].write(json.dumps(proposal(self.root, fallback=("TEAM_GUIDE.md",))).encode("utf-8"))
