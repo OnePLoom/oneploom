@@ -94,6 +94,8 @@ def parse_args(argv):
     reconstruct.add_argument("--chat", action="store_true", help="복원 스킬에서 현재 대화의 모델과 동의 범위 확인 (--json)")
     approval = reconstruct.add_mutually_exclusive_group()
     approval.add_argument("--approve-analysis", action="append", metavar="REF", help="--json에서 사용자가 전송에 동의한 분석 번호")
+    reconstruct.add_argument("--confirm-chat-hooks", action="store_true",
+                             help="표시된 시작 훅이 모두 일반 대화용 알림일 때만 --approve-analysis와 함께 사용")
     approval.add_argument("--continue-analysis", action="append", metavar="REF", help="동일 대화에서 직접 요청한 후속 복원의 확인 번호")
     reconstruct.add_argument("--model-id", action="append", metavar="ID", help="계획 또는 분석에서 현재 목록의 모델 ID 선택")
     reconstruct.add_argument("--effort", action="append", metavar="LEVEL", help="선택한 모델이 지원하는 추론 강도")
@@ -324,6 +326,8 @@ def parse_args(argv):
                 raise Problem("invalid_analysis", "요구사항 단독 분석은 현재 자료만 사용합니다. --summary는 조회에만 쓰세요.", 2)
             if args.no_history and not (args.full or args.plan):
                 raise Problem("invalid_history", "--no-history는 상세 문서 분석이나 --plan에 사용하세요.", 2)
+            if args.confirm_chat_hooks and not args.approve_analysis:
+                raise Problem("invalid_approval", "시작 알림 확인은 --approve-analysis로 전송에 동의할 때만 사용하세요.", 2)
             if args.approve_analysis is not None:
                 if not (args.analyze and args.json and len(args.approve_analysis) == 1
                         and args.approve_analysis[0].strip()):

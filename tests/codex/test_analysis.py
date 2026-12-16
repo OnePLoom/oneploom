@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from subprocess import CompletedProcess
 import tempfile
@@ -136,6 +137,41 @@ class AnalysisPolicyTests(unittest.TestCase):
             with self.subTest(other=other), patch.object(self, "project", dict(self.config, hooks=other)), self.assertRaises(Problem):
                 self.inspect()
 
+    @unittest.skipUnless(os.name == "nt", "Windows에서 실제 프로젝트 스크립트의 경로와 내용을 확인한다")
+    def test_startup_review_follows_the_trusted_script_and_never_executes_it(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        script = root / ".codex/team.py"
+        script.parent.mkdir()
+        script.write_bytes(b"print('LOCAL_ONLY')")
+        item = {"enabled": True, "source": "project", "eventName": "sessionStart", "handlerType": "command",
+                "command": "python .codex/team.py", "isManaged": False, "async": False, "matcher": "startup",
+                "sourcePath": str(script.parent / "hooks.json"), "trustStatus": "trusted",
+                "key": "project-hook", "currentHash": "same-registration"}
+        self.project_hooks = [item]
+
+        def inspect():
+            return analysis.inspect_policy(self.cli, self.options, root, root / "wiki", self.folder, "engine")
+
+        first = inspect()
+        self.assertEqual(first.chat_hooks, ("SessionStart (startup) · hooks.json · .codex/team.py",))
+        self.assertNotIn("LOCAL_ONLY", repr(first))
+        self.assertNotIn(str(root), repr(first))
+        script.write_bytes(b"print('CHANGED')")
+        current = inspect()
+        self.assertNotEqual(first.fingerprint, current.fingerprint)
+        self.assertNotEqual(first.environment, current.environment)
+        self.assertEqual(current, inspect())
+        self.assertTrue(all(cmd[0] == "codex.exe" for cmd in self.commands))
+        for change in ({"isManaged": True}, {"trustStatus": "untrusted"}, {"async": True}, {"source": "user"},
+                       {"command": "python ../team.py"}, {"command": "python .codex/team.py && other"},
+                       {"command": "cmd /c python .codex/team.py"}, {"command": "python .codex/missing.py"},
+                       {"matcher": "compact"}, {"eventName": "preCompact", "matcher": "auto"}):
+            with self.subTest(change=change), patch.dict(item, change), self.assertRaises(Problem):
+                inspect()
+        os.link(script, root / "alias.py")
+        with self.assertRaises(Problem):
+            inspect()
+
     def test_inline_recovery_must_match_effective_command_and_other_settings(self):
         cmd = "oneploom followup pre-compact"
         handler = {"type": "command", "command": "other", "commandWindows": cmd}
@@ -144,6 +180,10 @@ class AnalysisPolicyTests(unittest.TestCase):
                  "isManaged": False, "matcher": "auto", "sourcePath": str(self.folder / "proj/.codex/config.toml")}
         self.project_hooks = [entry]
         self.inspect()
+        with patch.dict(entry, {"enabled": False, "command": "team"}), patch.dict(handler, {"commandWindows": "team"}):
+            self.assertFalse(self.inspect().chat_hooks)
+            with patch.dict(handler, {"commandWindows": "changed"}), self.assertRaises(Problem):
+                self.inspect()
         self.requirements = iter([{"allowManagedHooksOnly": True}, None])
         with self.assertRaises(Problem):
             self.inspect()

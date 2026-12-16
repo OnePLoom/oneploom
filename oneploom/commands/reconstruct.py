@@ -267,7 +267,7 @@ def run(root, args):
             if error.reason == "codex_user_context_required":
                 return reconstruction_plan.user_context_required(args, error)
             if error.reason == "codex_query_failed":
-                return reconstruction_plan.lookup_failed()
+                return reconstruction_plan.lookup_failed(options)
             raise
         if args.chat:
             store = AnalysisStore.open(root, connection)
@@ -516,6 +516,10 @@ def print_result(result):
         return
     if result["stage"] == "analysis_consent":
         requirements.display_consent(result)
+        if result.get("chat_hooks"):
+            print(result["hook_review"])
+            for label in result["chat_hooks"]:
+                print(f"  {label}")
         return
     if result["stage"] == "requirements":
         _print_targets(result)

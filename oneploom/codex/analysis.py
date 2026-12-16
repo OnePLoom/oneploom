@@ -1,6 +1,5 @@
 """복원 전용 Codex 실행. 일반 시작/재개의 인수와 사용자의 설정 파일은 바꾸지 않는다."""
 
-from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -13,6 +12,7 @@ from ..harness import hooks
 from ..platforms.windows.files import protected_file, observe_stream
 from ..projects.config import parse_json
 from ..wiki.screening import MAX_INPUT_BYTES, check_content, suspect_text
+from . import analysis_hooks
 from .analysis_catalog import catalog_option, prepare_catalog
 from .metadata import MetadataSession, listing
 
@@ -28,6 +28,7 @@ class Policy:
     fingerprint: str
     instructions: tuple[str, ...]
     environment: str = ""
+    chat_hooks: tuple[str, ...] = ()
 
 
 def _uncertain():
@@ -67,46 +68,6 @@ def _arguments(options):
     return (*options.query_arguments, "--profile", options.profile, *_RESTRICTIONS)
 
 
-def _check_project_hooks(host, root, project):
-    """새 비대화형 분석에서 호출될 수 없는 사용자 훅만 별도로 구분한다."""
-    events = {key.casefold(): key for key in hooks.HOOKS}
-    possible = {"SessionStart": {"startup", "compact"}, "PreCompact": {"auto"}, "PostCompact": {"auto"}}
-    entries = listing(host, root, "hooks")
-    inline = Counter()
-    registered = {}
-    for item in entries:
-        if item["enabled"] is False:
-            continue
-        event = events.get(item["eventName"].casefold())
-        source = Path(item["sourcePath"])
-        if (item["enabled"] is not True or item["isManaged"] is not False or not event
-                or item["handlerType"] != "command" or item["source"] != "project"
-                or source not in (root / ".codex/hooks.json", root / ".codex/config.toml")):
-            raise _uncertain()
-        matcher, command = item.get("matcher"), item["command"]
-        if command == "oneploom followup " + hooks.HOOKS[event][1] and not item.get("async"):
-            registered.setdefault(event, []).append(item)
-        elif (not isinstance(command, str) or not command.strip()
-              or hooks.matches(event, matcher) & possible[event]):
-            raise _uncertain()
-        if source.name == "config.toml":
-            inline[event, matcher, command] += 1
-    # TOML은 config/read에도 나타난다. 실제 등록으로 확인한 항목만 설정 비교에서 분리한다.
-    configured, state = hooks.configured_hooks(project)
-    for event, groups in configured.items():
-        for group in groups:
-            for handler in group["hooks"]:
-                if handler["type"] != "command":
-                    raise _uncertain()
-                command = handler.get("commandWindows") or handler["command"]
-                inline[event, group.get("matcher"), command] -= 1
-    if any(inline.values()):
-        raise _uncertain()
-    # 복구의 누락을 여기서 보완하지 않는다. 중복 등록이나 불명확한 조건은 전송 전 보류한다.
-    hooks.missing(registered)
-    return entries, state
-
-
 def _check_tools(host, directory, config):
     features = config["features"]
     if (any(features.get(key) is not False for key in _DISABLED)
@@ -135,7 +96,8 @@ def inspect_policy(installation, options, root, wiki, directory, model):
             raise _uncertain()
         with MetadataSession(installation.command, root, arguments=args) as host:
             project = host.request("config/read", {"cwd": str(root), "includeLayers": False})["config"]
-            entries, state = _check_project_hooks(host, root, project)
+            entries = listing(host, root, "hooks")
+            state, scripts = analysis_hooks.inspect_project(root, project, entries)
             policy = host.request("configRequirements/read", {})["requirements"]
         with MetadataSession(installation.command, directory, arguments=args) as host:
             config = host.request("config/read", {"cwd": str(directory), "includeLayers": False})["config"]
@@ -158,12 +120,17 @@ def inspect_policy(installation, options, root, wiki, directory, model):
                 if not isinstance(value, str) or suspect_text(value):
                     raise _uncertain()
                 instructions.append("Codex 설정 " + key)
-        payload = json.dumps([config, requirements, installation.command, name, digest, entries], sort_keys=True)
+        conditions = [config, requirements, installation.command, name, digest, entries]
+        if scripts:
+            conditions.append(scripts)
+        payload = json.dumps(conditions, sort_keys=True)
     except (KeyError, OSError, ValueError, TypeError, AttributeError, Problem) as error:
+        if isinstance(error, Problem) and error.reason == "analysis_policy_unverified":
+            raise
         raise _uncertain() from error
     catalog = prepare_catalog(installation.command, directory, args, model, common)
     return Policy(sha256((payload + catalog).encode()).hexdigest(), tuple(instructions),
-                  sha256(payload.encode()).hexdigest())
+                  sha256(payload.encode()).hexdigest(), tuple(label for label, _ in scripts))
 
 
 def _interrupted():
