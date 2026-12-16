@@ -52,4 +52,6 @@ def find_state_database(root):
             return None
         return path
     except OSError as error:
-        raise Problem("state_access_failed", "상태 위치를 확인하지 못했습니다. 부재로 처리하거나 새 DB를 만들지 않습니다.") from error
+        raise Problem("state_access_failed", "로컬 기록에 접근하지 못해 새 DB를 만들지 않았습니다. "
+                      "기존 계정에서 .oneploom/state의 접근 권한을 확인한 뒤 "
+                      "oneploom connect --preview로 연결을 확인해 주세요.") from error

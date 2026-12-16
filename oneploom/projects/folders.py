@@ -1,10 +1,10 @@
 """첫 연결에서 승인받은 WIKI 한 폴더의 생성과 중단 후 재확인."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
 from ..errors import Problem
-from ..platforms.windows.files import directory_identity, protected_directory, protected_parent
+from ..platforms.windows.files import directory_identity, protected_directory, protected_parent, protected_root
 from ..state.database import SCHEMA_VERSION, transaction
 from .layout import LOCAL_DIRECTORY
 
@@ -47,8 +47,9 @@ def _require_absent(path):
 
 def inspect_parent(root, path):
     check_destination(root, path)
+    boundary = protected_root(root) if path.is_relative_to(root) else nullcontext()
     try:
-        with protected_parent(path) as identity:
+        with boundary, protected_parent(path) as identity:
             _require_absent(path)
             return identity
     except Problem as error:

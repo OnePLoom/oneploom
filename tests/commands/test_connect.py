@@ -211,7 +211,7 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertNotIn("이 연결을 적용할까요?", text)
         self.assertEqual(self.files(), before)
 
-    def test_required_path_reprompts_and_first_setup_keeps_no_default(self):
+    def test_missing_database_with_old_state_does_not_suggest_a_new_location(self):
         self.path.unlink()
         before = self.files()
         code, text, _ = self.invoke(terminal="\n" + str(self.wiki) + "\n\n")
@@ -277,11 +277,114 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(applied["wiki_root"], str(self.wiki))
         self.assertEqual(call([], {})["wiki_root"], str(self.wiki))
 
-    def test_interactive_first_setup_confirms_creation_then_connection(self):
+    def fresh_project(self):
         self.path.unlink()
         self.path.parent.rmdir()
         self.path.parent.parent.rmdir()
-        code, text, _ = self.invoke(terminal="\n" + str(self.wiki) + "\ny\n\n")
+        return self.root / "docs"
+
+    def test_first_chat_proposal_is_not_a_connection_or_permission_to_create(self):
+        folder = self.fresh_project()
+        code, result = self.request(["--preview"])
+        self.assertEqual((code, result["reason"], result["status"]), (3, "wiki_path_required", "needs_input"))
+        self.assertEqual(result["suggested_wiki_root"], str(folder))
+        self.assertNotIn("wiki_root", result)
+        self.assertTrue(result["create_wiki"])
+        self.assertIn("Git", result["message"])
+        for missing in ({}, {"initialize_local": True}, {"wiki_root": ""}, {"wiki_root": "docs"}):
+            self.assertNotEqual(self.request(["--prepare", "--chat"], missing)[0], 0)
+        self.assertFalse(list(self.local_data.iterdir()))
+        data = {"wiki_root": "docs", "initialize_local": True}
+        code, plan = self.request(["--prepare", "--chat"], data)
+        self.assertEqual((code, plan["create_wiki"], plan["wiki_location"]), (0, True, "internal"))
+        self.assertFalse(folder.exists())
+        code, saved = self.request(["--apply", "--chat"], {"review_ref": plan["review_ref"], "decision": "approved",
+                                  "evidence": {"channel": "agent", "response": "만들고 연결해 주세요."}})
+        self.assertEqual((code, saved["stage"], saved["wiki_root"]), (0, "connection", str(folder)))
+        self.assertEqual(list(folder.iterdir()), [])
+        with patch("oneploom.commands.connect.first_wiki", side_effect=AssertionError):
+            self.assertEqual(self.request(["--preview"])[1]["wiki_root"], str(folder))
+
+    def test_first_terminal_selection_needs_setup_consent_and_keeps_unanswered_plan(self):
+        from oneploom.commands.initialize import ensure_connection
+        folder = self.fresh_project()
+        for answers, status in (("N\n", 4), ("\n\n", 4), ("\n", 3)):
+            code, text, _ = self.invoke(terminal=answers)
+            self.assertEqual(code, status)
+            self.assertIn(f"Enter: {folder}", text)
+            self.assertIn("Git", text)
+            self.assertFalse(folder.exists())
+            self.assertFalse(list(self.local_data.iterdir()))
+        code, text, _ = self.invoke(terminal="\ny\n")
+        self.assertEqual(code, 3)
+        self.assertIn("이 폴더를 만들고 연결할까요?", text)
+        self.assertFalse(folder.exists())
+        output = io.StringIO()
+        connected, code = ensure_connection(self.root, Terminal("\n\n"), output)
+        self.assertIn("완료하지 않은 연결 계획", output.getvalue())
+        self.assertEqual((code, connected.wiki_root), (0, folder))
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_ambiguous_and_external_locations_require_a_choice(self):
+        folder = self.fresh_project()
+        folder.mkdir()
+        self.assertIsNone(self.request(["--preview"])[1]["suggested_wiki_root"])
+        other = self.root / "자료"
+        other.mkdir()
+        (other / "REQUIREMENTS.md").write_text("원문", encoding="utf8")
+        code, result = self.request(["--preview"])
+        self.assertIsNone(result["suggested_wiki_root"])
+        self.assertCountEqual(result["wiki_candidates"], [str(folder), str(other)])
+        folder.rmdir()
+        self.assertEqual(self.request(["--preview"])[1]["suggested_wiki_root"], str(other))
+        (self.root / "README.md").write_text("[팀 위키](../private/wiki)", encoding="utf8")
+        code, result = self.request(["--preview"])
+        self.assertIsNone(result["suggested_wiki_root"])
+        self.assertNotIn("private", str(result))
+        code, text, _ = self.invoke(terminal="\n" + str(self.wiki) + "\ny\ny\n")
+        self.assertIn("필수 입력, 기본값 없음", text)
+        self.assertEqual((code, load_connection(self.root).wiki_root), (0, self.wiki))
+        self.assertFalse(folder.exists())
+        self.assertEqual((other / "REQUIREMENTS.md").read_text(encoding="utf8"), "원문")
+
+    def test_local_guide_and_lost_registration_do_not_fall_back_to_new_docs(self):
+        folder = self.fresh_project()
+        guide = self.root / "README.md"
+        guide.write_text("[WIKI](manual/home.md)", encoding="utf8")
+        self.assertIsNone(self.request(["--preview"])[1]["suggested_wiki_root"])
+        manual = self.root / "manual"
+        manual.mkdir()
+        (manual / "home.md").touch()
+        self.assertEqual(self.request(["--preview"])[1]["suggested_wiki_root"], str(manual))
+        with patch("oneploom.projects.suggestions.read_catalog", return_value=[str(self.root)]):
+            self.assertIsNone(self.request(["--preview"])[1]["suggested_wiki_root"])
+        self.assertFalse(folder.exists())
+        self.assertFalse(list(self.local_data.iterdir()))
+
+    def test_first_preview_stays_inside_project_when_codex_uses_a_different_account(self):
+        from oneploom.harness import bundle
+        folder = self.fresh_project()
+        (self.root / "AGENTS.md").write_bytes(bundle.instructions())
+        original = files.open_existing
+
+        def limited(api, path, **kwargs):
+            self.assertTrue(path.is_relative_to(self.root))
+            return original(api, path, **kwargs)
+
+        with patch.object(files, "open_existing", side_effect=limited), patch.object(connect, "profile_mismatch", return_value=True), \
+                patch("oneploom.projects.suggestions.read_catalog", side_effect=AssertionError):
+            code, result = self.request(["--preview"])
+            self.assertEqual((code, result["suggested_wiki_root"]), (3, str(folder)))
+            self.assertIn("프로젝트 안에서만", result["message"])
+            self.assertTrue(self.request(["--preview"], {"wiki_root": "docs"})[1]["create_wiki"])
+            code, result = self.request(["--prepare", "--chat"], {"wiki_root": "docs", "initialize_local": True})
+            self.assertEqual((code, result["reason"]), (3, "setup_profile_mismatch"))
+        self.assertFalse(list(self.local_data.iterdir()))
+        self.assertFalse(folder.exists())
+
+    def test_interactive_first_setup_confirms_creation_then_connection(self):
+        self.fresh_project()
+        code, text, _ = self.invoke(terminal=str(self.wiki) + "\ny\n\n")
         self.assertEqual(code, 0)
         self.assertIn("기존 기록의 유실이 아닌", text)
         self.assertIn("승인 뒤 중단되면", text)

@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from ..errors import Problem
@@ -12,6 +13,7 @@ from ..projects import connect
 from ..projects.loading import find_state_database, load_connection
 from ..projects.planning import connection_values
 from ..projects.store import parse_connection_change
+from ..projects.suggestions import WikiChoice, first_wiki
 
 
 _CONNECTED = ("WIKI 연결을 저장하고 다시 확인했습니다. 열려 있는 Codex에서 새 WIKI를 사용할 수 있으면 "
@@ -106,6 +108,49 @@ def _cancel_pending(root, interactive, stream, output, *, chat):
     return _result(root, "apply", "cancelled", "연결 계획을 취소했습니다. connect로 새 경로를 준비할 수 있습니다."), 0
 
 
+def _location(root, interactive):
+    try:
+        current = load_connection(root)
+    except Problem as error:
+        if error.reason == "connection_setup_required":
+            try:
+                pending = connect.read_pending_request(root)
+            except Problem as problem:
+                if problem.reason != "setup_profile_mismatch":
+                    raise
+                # 다른 실행 계정의 빈 목록을 참고하지 않는다. 계획 저장에는 원래 계정이 필요하다.
+                choice = first_wiki(root, project_only=True)
+                return replace(choice, message=choice.message + " 프로젝트 안에서만 확인했습니다. "
+                               "연결을 준비할 때 원래 계정의 기존 기록을 확인합니다.")
+            if pending is None:
+                return first_wiki(root)
+            plan, _, after, *_ = parse_connection_change(pending.review.scope_json)
+            create = "wiki_parent_identity" in plan["change"]["context"]
+            return WikiChoice("완료하지 않은 연결 계획입니다. 다른 위치를 쓰려면 oneploom connect --cancel로 "
+                              "기존 계획을 먼저 취소해 주세요.", Path(after["wiki_path"]), create=create)
+        if error.reason == "wiki_not_connected" or (interactive and error.reason in
+                                                     ("wiki_changed", "invalid_wiki", "wiki_not_found")):
+            return WikiChoice(str(error))
+        raise
+    return WikiChoice("", current.wiki_root, connected=True)
+
+
+def _ask_location(choice, stream, output):
+    print("\nWIKI 폴더 선택\n\n상대 경로와 절대 경로를 사용할 수 있습니다. 상대 경로는 프로젝트 루트 기준입니다.", file=output)
+    if choice.message:
+        print(choice.message, file=output)
+    for path in choice.candidates:
+        print(f"  - {path}", file=output)
+    default = f"Enter: {choice.suggested}" if choice.suggested else "필수 입력, 기본값 없음"
+    while True:
+        wiki = _ask(stream, output, f"\n연결할 WIKI 폴더 ({default}; n/q: 취소): ")
+        if wiki.lower() in ("n", "no", "q"):
+            return None
+        if wiki or choice.suggested:
+            return wiki or str(choice.suggested)
+        print("WIKI 폴더 경로를 입력해 주세요. n 또는 q로 취소할 수 있습니다.", file=output)
+
+
 def run(root, args, data, stream, output):
     interactive = not args.json and args.input != "-" and stream.isatty()
     if args.cancel:
@@ -126,29 +171,18 @@ def run(root, args, data, stream, output):
 
     wiki = data.get("wiki_root")
     if wiki is None:
-        try:
-            current = load_connection(root)
-        except Problem as error:
-            if interactive and error.reason in ("wiki_changed", "invalid_wiki", "wiki_not_found"):
-                print(str(error), file=output)
-            elif error.reason not in ("connection_setup_required", "wiki_not_connected", "wiki_not_found"):
-                raise
-            current = None
+        choice = _location(root, interactive)
         if interactive:
-            default = f"Enter: {current.wiki_root}" if current else "필수 입력, 기본값 없음"
-            print("\nWIKI 폴더 선택\n\n상대 경로와 절대 경로를 사용할 수 있습니다. 상대 경로는 프로젝트 루트 기준입니다.", file=output)
-            while True:
-                wiki = _ask(stream, output, f"\n연결할 WIKI 폴더 ({default}; n/q: 취소): ")
-                if wiki.lower() in ("n", "no", "q"):
-                    return _result(root, "plan", "cancelled", "경로 입력을 취소했습니다. 기존 연결과 저장된 계획은 유지합니다."), 4
-                if wiki or current:
-                    wiki = wiki or str(current.wiki_root)
-                    break
-                print("WIKI 폴더 경로를 입력해 주세요. n 또는 q로 취소할 수 있습니다.", file=output)
-        elif current:
-            wiki = str(current.wiki_root)
-        if not wiki:
-            raise Problem("wiki_path_required", "연결할 WIKI 경로를 wiki_root로 전달해 주세요.", 3)
+            wiki = _ask_location(choice, stream, output)
+            if wiki is None:
+                return _result(root, "plan", "cancelled", "경로 입력을 취소했습니다. 기존 연결과 저장된 계획은 유지합니다."), 4
+        elif not choice.connected:
+            return _result(root, "plan", "needs_input", choice.message + " 선택한 위치를 wiki_root로 전달해 주세요.",
+                           reason="wiki_path_required", create_wiki=choice.create,
+                           suggested_wiki_root=str(choice.suggested) if choice.suggested else None,
+                           wiki_candidates=[str(path) for path in choice.candidates]), 3
+        else:
+            wiki = str(choice.suggested)
     if args.preview:
         values, observed = connection_values(root, wiki, {}, first=find_state_database(root) is None)
         wiki_root = values["wiki_path"]

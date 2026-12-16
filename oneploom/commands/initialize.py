@@ -40,7 +40,7 @@ def ensure_connection(root, stream, output):
     except Problem as error:
         if error.reason == "project_moved" and stream.isatty() and output.isatty():
             return confirm_move(root, stream, output), 0
-        if error.reason not in ("connection_setup_required", "wiki_not_connected") or not stream.isatty():
+        if error.reason not in ("connection_setup_required", "wiki_not_connected", "connection_not_approved") or not stream.isatty():
             raise
     else:
         cleanup = cleanup_request(root)
