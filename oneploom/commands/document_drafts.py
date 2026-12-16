@@ -9,7 +9,6 @@ from ..errors import Problem
 from ..installation.editing import apply_file_edit
 from ..installation.wiki_edits import BatchSource, approve_documents, document_history
 from ..platforms.windows.files import protected_root, read_observed_file
-from ..platforms.windows.ownership import analysis_ownership, directory_ownership
 from ..wiki import detail_changes
 from ..wiki.amendments import requirement_target
 from ..wiki.documents import check_document_target
@@ -193,7 +192,7 @@ def run(connection, args, store, inputs, task, result, histories, interrupted):
             raise _changed()
         return plan, 0
     evidence = drafts.approval(plan, args, display=display)
-    with analysis_ownership(task.record.source_ref), directory_ownership(root), directory_ownership(wiki):
+    with drafts.approved_workspace(root, wiki, task):
         inputs.check_current(root, connection, task.scope.features)
         if document_history(store, task.record, draft=True) != (histories, interrupted):
             raise _changed()

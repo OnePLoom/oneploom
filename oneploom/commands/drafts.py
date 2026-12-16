@@ -1,5 +1,6 @@
 """현재 문서의 변경안을 보여 주고 실제 사용자 확인이 있는 범위만 저장한다."""
 
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 import json
@@ -274,6 +275,14 @@ def _check_registration(wiki, inputs):
         raise _changed()
 
 
+@contextmanager
+def approved_workspace(root, wiki, task):
+    """사용자 승인 뒤에만 두 루트를 다시 열고, 원문 대조부터 저장 확인까지 보호한다."""
+    with protected_root(root), protected_root(wiki):
+        with analysis_ownership(task.record.source_ref), directory_ownership(root), directory_ownership(wiki):
+            yield
+
+
 def run(connection, args, store, inputs, task, result, histories, interrupted):
     root, wiki = store.root, connection.wiki_root
     registration = interrupted if isinstance(interrupted, InterruptedRegistration) else None
@@ -296,7 +305,7 @@ def run(connection, args, store, inputs, task, result, histories, interrupted):
         plan.update(status="unchanged", message="지금 반영할 변경이 없습니다. 기존 문서와 의견을 유지했습니다.")
     elif args.apply:
         evidence = approval(plan, args)
-        with analysis_ownership(task.record.source_ref), directory_ownership(root), directory_ownership(wiki):
+        with approved_workspace(root, wiki, task):
             inputs.check_current(root, connection, task.scope.features)
             if index:
                 check_first_document(root, wiki, inputs.inventory, task.scope, resuming=bool(registration))

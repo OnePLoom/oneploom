@@ -17,6 +17,16 @@ from .edit_records import EditPhase, FileEditJournal, observation
 from .editing import read_before_image
 
 
+def _read_backup(journal, intent, progress):
+    try:
+        return read_before_image(journal, intent, progress)
+    except Problem as error:
+        if error.reason != "file_access_denied":
+            raise
+        raise Problem("wiki_backup_access_denied", "수정 전 사본을 열 수 없습니다. 문서를 저장했던 "
+                      "Windows 계정으로 같은 기록을 다시 확인하세요. 사본은 그대로 두세요.", 3) from error
+
+
 def _source_changed():
     return Problem("resume_source_changed", "복원으로 저장한 문서와 현재 원문이 다릅니다. 문서와 검토 의견을 "
                    "보존했습니다. 현재 내용과 달라진 범위를 확인한 뒤 요구사항을 다시 검토하세요.", 3)
@@ -40,7 +50,7 @@ class DocumentHistory:
             return None
         if observation(self.intent["before"]).size > MAX_INPUT_BYTES:
             raise _source_changed()
-        return read_before_image(self.first, self.intent, self.progress)
+        return _read_backup(self.first, self.intent, self.progress)
 
 
 @dataclass(frozen=True)
@@ -61,7 +71,7 @@ class InterruptedAmendment:
         if (actual.file_id, actual.identity) != (before.file_id, before.identity):
             raise _source_changed()
         if phase in (EditPhase.WRITING, EditPhase.RESTORING):
-            read_before_image(self.journal, intent, self.progress)
+            _read_backup(self.journal, intent, self.progress)
             if phase == EditPhase.WRITING and (actual.sha256, actual.size) == (
                     intent["after_sha256"], intent["after_size"]):
                 return EditPhase.APPLIED
@@ -123,7 +133,7 @@ class InterruptedRegistration:
                 or (current.identity, current.file_id) != (before.identity, before.file_id)
                 or (current.sha256, current.size) != (edit.intent["after_sha256"], edit.intent["after_size"])):
             raise _source_changed()
-        return before, read_before_image(edit.journal, edit.intent, edit.progress)
+        return before, _read_backup(edit.journal, edit.intent, edit.progress)
 
 
 def _registration(db, store, state, rows):
@@ -168,7 +178,7 @@ class BatchSource:
                 or (current.sha256, current.size) != (intent["after_sha256"], intent["after_size"])
                 or self.edit.progress["phase"] not in (EditPhase.WRITING, EditPhase.APPLIED)):
             raise _source_changed()
-        return first, read_before_image(self.edit.journal, intent, self.edit.progress)
+        return first, _read_backup(self.edit.journal, intent, self.edit.progress)
 
     def original(self, current, body=None):
         before, body = self.before(current, body)

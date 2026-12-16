@@ -14,6 +14,7 @@ from ..installation.edit_records import pending_copies
 from ..installation.editing import retry_copies
 from ..installation.wiki_edits import InterruptedAmendment, document_history
 from ..platforms.windows.files import directory_identity, protected_root
+from ..platforms.windows.paths import profile_mismatch
 from ..projects.loading import load_connection
 from ..state.database import SCHEMA_VERSION, transaction
 from ..wiki.analysis_store import AnalysisStore
@@ -224,11 +225,18 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
         selected.edit = True
     pending = ()
     if args.draft and args.apply:
-        with transaction(root / ".oneploom/state/state.db", db_id=store.db_id, schema_version=SCHEMA_VERSION) as db:
+        # 수정 전 사본은 만든 계정만 다시 열 수 있다. 별도 실행 계정에 저장을 맡기지 않는다.
+        if profile_mismatch():
+            return reconstruction_plan.user_context_required(args, Problem(
+                "wiki_save_profile_mismatch", "현재 Windows 실행 계정으로 저장하면 원래 계정에서 "
+                "수정 전 사본을 열 수 없어 저장을 시작하지 않았습니다.", 3))
+        path = root / ".oneploom/state/state.db"
+        with protected_root(root), transaction(path, db_id=store.db_id, schema_version=SCHEMA_VERSION) as db:
             pending = pending_copies(db, "wiki")
     result, code = _collect(root, connection, selected, store=store, pending=task, analysis=analysis, session=session)
     if pending and code == 0:
-        retained = retry_copies(root, store.db_id, pending)
+        with protected_root(root):
+            retained = retry_copies(root, store.db_id, pending)
         if retained:
             result["cleanup_reasons"] = retained
             if result.get("cleanup") != "pending":
@@ -240,7 +248,12 @@ def run(root, args):
     if args.commit_notes and not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise Problem("terminal_required", "커밋 설명은 직접 연 로컬 터미널에서만 선택하세요. 출력 리디렉션은 지원하지 않습니다.", 3)
     if not args.commit_notes and (args.resume or args.draft or (args.review and not args.scope)):
-        return _from_record(root, load_connection(root), args)
+        try:
+            return _from_record(root, load_connection(root), args)
+        except Problem as error:
+            if error.reason != "wiki_backup_access_denied" or not profile_mismatch():
+                raise
+            return reconstruction_plan.user_context_required(args, error)
     selecting = args.plan or args.analyze or args.commit_notes
     collecting = args.analyze or args.review is not None
     if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting or collecting):
@@ -472,6 +485,8 @@ def _print_completion(outcome):
 
 
 def print_result(result):
+    if result.get("required") == "user_context":
+        return
     if result["stage"] in ("document_draft", "requirement_draft"):
         handler = document_drafts if result["stage"] == "document_draft" else drafts
         handler.display(result)
