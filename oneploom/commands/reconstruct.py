@@ -247,16 +247,18 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
 def run(root, args):
     if args.commit_notes and not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise Problem("terminal_required", "커밋 설명은 직접 연 로컬 터미널에서만 선택하세요. 출력 리디렉션은 지원하지 않습니다.", 3)
-    if not args.commit_notes and (args.resume or args.draft or (args.review and not args.scope)):
+    if not args.commit_notes and (args.resume or args.draft or args.review):
+        connection = load_connection(root)
         try:
-            return _from_record(root, load_connection(root), args)
+            if args.review and args.scope:
+                return _collect(root, connection, args, store=None)
+            return _from_record(root, connection, args)
         except Problem as error:
             if error.reason != "wiki_backup_access_denied" or not profile_mismatch():
                 raise
             return reconstruction_plan.user_context_required(args, error)
     selecting = args.plan or args.analyze or args.commit_notes
-    collecting = args.analyze or args.review is not None
-    if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting or collecting):
+    if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
                 "message": "WIKI 복원 준비 · 조회만 하며 AI 분석이나 저장을 시작하지 않습니다.",
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
