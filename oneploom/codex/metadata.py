@@ -181,3 +181,24 @@ def resolve_session(installation, root, selected, options):
         if by_name and response["thread"].get("name") != selected:
             raise Problem("codex_thread_changed", "조회 중 대화 이름이 달라졌습니다. ID 또는 재개 선택 화면으로 다시 확인해 주세요.", 3)
         return actual
+
+
+def listing(host, root, category):
+    """요청한 폴더의 실제 등록만 받는다. 두 형식 병용 권고와 로드 실패는 구별한다."""
+    params = {"cwds": [str(root)]}
+    if category == "skills":
+        params["forceReload"] = True
+    entry, = host.request(category + "/list", params)["data"]
+    items = entry[category]
+    if Path(entry["cwd"]) != root or entry["errors"] or not isinstance(items, list):
+        raise ValueError(category)
+    warnings = entry.get("warnings") or []
+    if warnings:
+        directory = root / ".codex"
+        sources = {directory / "hooks.json", directory / "config.toml"}
+        advisory = (f"loading hooks from both {directory / 'hooks.json'} and {directory / 'config.toml'}; "
+                    "prefer a single representation for this layer")
+        if (category != "hooks" or warnings != [advisory]
+                or not sources.issubset({Path(item["sourcePath"]) for item in items})):
+            raise ValueError(category)
+    return items

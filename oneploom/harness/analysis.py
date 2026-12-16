@@ -14,7 +14,7 @@ from ..errors import Problem
 from ..platforms.windows.process import run_console
 from ..projects.config import parse_json
 from ..projects.loading import load_connection
-from . import bundle, integration
+from . import bundle, host, integration
 from .installation import inspect_assets
 
 
@@ -45,14 +45,21 @@ def _instruction_options(arguments):
     return result
 
 
+def environment(connection, codex_path, arguments):
+    """분석·승인·적용 뒤 등록 확인에서 같은 실행 파일과 프로필을 사용한다."""
+    executable = discover_codex(explicit_path=codex_path, saved_path=connection.codex_path)
+    settings = [value for value in arguments if value.partition("=")[0] in _ANALYSIS_SETTINGS]
+    return executable.command, settings
+
+
 def analyze(root, *, codex_path=None, arguments=()):
     """모델/프로필은 상속한다. 분석의 셸은 읽기 전용이고 결과는 비공개 임시 위치로 받는다."""
     connection = load_connection(root)
     parse_options(arguments, root=root, wiki_root=connection.wiki_root, cwd=Path.cwd())
     # 형식/이름 충돌처럼 모델이 필요 없는 실패는 사용량이 생기기 전에 확인한다.
-    inspect_assets(root)
-    executable = discover_codex(explicit_path=codex_path, saved_path=connection.codex_path)
-    settings = [value for value in arguments if value.partition("=")[0] in _ANALYSIS_SETTINGS]
+    before, candidates, _ = inspect_assets(root)
+    executable, settings = environment(connection, codex_path, arguments)
+    host.check_installation(executable, root, settings, bundle.added_hooks(before, candidates))
     guards = {name: integration.read_source(root, name)[0]
               for name in ("AGENTS.override.md", "AGENTS.md", ".codex/config.toml", ".codex/hooks.json", *bundle.assets())}
     source = files(__package__) / "templates"
@@ -68,7 +75,7 @@ def analyze(root, *, codex_path=None, arguments=()):
     # Windows 임시 핸들은 부모/자식이 모두 닫히면 강제 종료 뒤에도 제거된다.
     schema_path = source / "integration.schema.json"
     with tempfile.TemporaryFile(mode="w+b", prefix="integration-", dir=root / ".oneploom/state") as output:
-        command = (*executable.command, "exec", *settings, "--cd", str(root), "--sandbox=read-only",
+        command = (*executable, "exec", *settings, "--cd", str(root), "--sandbox=read-only",
                    "--ephemeral", "--output-schema", str(schema_path), "-")
         try:
             code = run_console(command, root, input_text=prompt, stdout=output)

@@ -11,6 +11,19 @@ from .fixtures import DOCS, UpdateFixture
 
 @unittest.skipUnless(os.name == "nt", "Windows 설치 사본")
 class DetachPlanTests(UpdateFixture, unittest.TestCase):
+    def test_detach_preserves_the_spelling_and_order_of_later_team_edits(self):
+        path = self.root / HOOKS
+        path.parent.mkdir(exist_ok=True)
+        before = b'\xef\xbb\xbf{\r\n "hooks" : { "SessionStart" : [] }, "user" : 1.0\r\n}\r\n'
+        path.write_bytes(before)
+        self.install()
+        team = b'{"hooks" : [ {"type" : "command", "command" : "notify"} ]}'
+        saved = path.read_bytes().replace(b'"SessionStart" : [', b'"SessionStart" : [' + team + b',')
+        path.write_bytes(saved)
+        plan = compare_detach(self.root)
+        self.assertEqual(plan.after[HOOKS], before.replace(b'[]', b'[' + team + b']'))
+        self.assertEqual(path.read_bytes(), saved)
+
     def test_shared_files_and_later_edits(self):
         hooks = self.root / HOOKS
         hooks.parent.mkdir(exist_ok=True)

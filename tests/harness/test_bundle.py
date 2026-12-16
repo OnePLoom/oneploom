@@ -81,7 +81,7 @@ command = "oneploom followup session-start"
         actual = json.loads(body)
         self.assertEqual(actual["hooks"]["PreToolUse"], original["hooks"]["PreToolUse"])
         self.assertEqual(actual["future"], original["future"])
-        self.assertNotIn("SessionStart", actual["hooks"])
+        self.assertEqual(actual["hooks"]["SessionStart"][0]["matcher"], "clear|compact|fork")
         self.assertEqual(bundle.hooks(body, config), body)
 
     def test_duplicate_hook_sources_and_invalid_config_are_not_overwritten(self):

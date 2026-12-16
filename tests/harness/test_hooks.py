@@ -1,0 +1,127 @@
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from oneploom.codex.metadata import listing
+from oneploom.errors import Problem
+from oneploom.harness import bundle, hooks, host
+
+
+def group(matcher, command="oneploom followup session-start", **options):
+    return {"matcher": matcher, "hooks": [{"type": "command", "command": command, **options}]}
+
+
+def settings(*groups):
+    return json.dumps({"hooks": {"SessionStart": groups}}).encode()
+
+
+class HookTests(unittest.TestCase):
+    def test_only_uncovered_cases_added_and_repeat_has_no_changes(self):
+        first = group("^(startup|clear)$")
+        second = group("resume", "team", commandWindows='"C:\\Program Files\\OnepLoom\\oneploom.exe" followup session-start')
+        original = settings(first, second)
+        result = bundle.hooks(original, None)
+        self.assertEqual(json.loads(result)["hooks"]["SessionStart"], [first, second, group("compact|fork")])
+        self.assertEqual(bundle.hooks(result, None), result)
+        entries = bundle.added_hooks({".codex/hooks.json": (None, original)}, {".codex/hooks.json": result})
+        self.assertEqual(entries["SessionStart"], group("compact|fork"))
+
+    def test_disabled_ambiguous_overlapping_or_wrong_modes_do_not_get_another_handler(self):
+        for initial in ([group("startup"), group("resume|startup")], [group("(", "oneploom followup session-start")],
+                        [group(".*", "oneploom followup pre-compact")], [group("startup", enabled=False)],
+                        [group("*", **{"async": True})], [group("*", "oneploom followup session-start --project other")],
+                        [group("startup", "cmd /c oneploom followup session-start")],
+                        [group("resume", "python -m oneploom.cli followup session-start")]):
+            with self.subTest(initial=initial), self.assertRaises(Problem) as caught:
+                bundle.hooks(settings(*initial), None)
+            self.assertEqual(caught.exception.reason, "hooks_conflict")
+        with self.assertRaises(Problem):
+            bundle.hooks(None, b"[features]\nhooks=false")
+
+    def test_win_override_and_custom_format_are_preserved(self):
+        original = (b'\xef\xbb\xbf{\r\n\t"options"  : [42,{"note":"}"}],\r\n\t"hooks": { "SessionStart" : ['
+                    b'{"hooks":[{"type":"command","command":"oneploom followup session-start",'
+                    b'"commandWindows":"user-action"}]}] }\r\n}\r\n')
+        saved = bundle.hooks(original, None)
+        self.assertTrue(saved.startswith(original.split(b"] }")[0]))
+        self.assertEqual(saved.count(b"\r\n"), original.count(b"\r\n"))
+        entries = json.loads(saved)["hooks"]["SessionStart"]
+        self.assertEqual(entries[1], group("startup|resume|clear|compact|fork"))
+        self.assertEqual(bundle.hooks(saved, None), saved)
+
+    def test_all_matching_and_split_sources_are_reused(self):
+        for matcher in ("*", "", ".*", "^(?:startup|clear|resume|fork|compact)$"):
+            existing = group(matcher)
+            result = bundle.hooks(settings(existing), None)
+            self.assertEqual(json.loads(result)["hooks"]["SessionStart"], [existing])
+        config = (b'[[hooks.SessionStart]]\nmatcher="startup|clear"\n[[hooks.SessionStart.hooks]]\n'
+                  b'type="command"\ncommand="user"\ncommand_windows="oneploom followup session-start"')
+        given = settings(group("resume|compact|fork"))
+        result = bundle.hooks(given, config)
+        self.assertEqual(json.loads(result)["hooks"]["SessionStart"], json.loads(given)["hooks"]["SessionStart"])
+        self.assertEqual(bundle.hooks(result, config), result)
+
+
+class HostTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path("work")
+        self.directory = self.root / ".codex"
+        self.entry = {"eventName": "sessionStart", "command": "oneploom followup session-start",
+                      "handlerType": "command", "matcher": "startup", "isManaged": False,
+                      "enabled": True, "trustStatus": "trusted", "sourcePath": str(self.directory / "hooks.json")}
+
+    def test_two_sources_advisory_only_when_both_loaded(self):
+        inline = self.directory / "config.toml"
+        advisory = (f"loading hooks from both {self.directory / 'hooks.json'} and {inline}; "
+                    "prefer a single representation for this layer")
+        items = [self.entry, dict(self.entry, matcher="resume|clear|compact|fork", sourcePath=str(inline))]
+        response = {"cwd": str(self.root), "hooks": items, "errors": [], "warnings": [advisory]}
+        with patch("oneploom.harness.host.MetadataSession") as session:
+            reader = session.return_value
+            reader.request.return_value = {"data": [response]}
+            loaded = listing(reader, self.root, "hooks")
+            self.assertNotIn("SessionStart", hooks.missing(host.registrations(self.root, loaded, require_trust=True)))
+            for changes in ({"hooks": items[:1]}, {"warnings": [advisory, "other"]}, {"errors": ["wrong"]}):
+                reader.request.return_value = {"data": [dict(response, **changes)]}
+                with self.assertRaises(ValueError):
+                    listing(reader, self.root, "hooks")
+
+    def test_preflight_checks_same_name_and_other_sources_without_running_commands(self):
+        expected = hooks.missing({"SessionStart": [self.entry]})
+        with patch("oneploom.harness.host.MetadataSession") as session:
+            reader = session.return_value.__enter__.return_value
+            items, skills = [self.entry], []
+            reader.request.side_effect = lambda *_: {"config": {}, "requirements": {}, "data": [
+                {"cwd": str(self.root), "errors": [], "hooks": items, "skills": skills}]}
+            host.check_installation(("codex",), self.root, (), expected)
+            skills.append({"path": "other/SKILL.md", "name": "oneploom-docs", "enabled": True})
+            with self.assertRaises(Problem):
+                host.check_installation(("codex",), self.root, (), expected)
+            skills.clear()
+            for change in ({"enabled": False}, {"isManaged": True}, {"sourcePath": "other/hooks.json"},
+                           {"matcher": "resume"}, {"command": "oneploom followup post-compact"}):
+                items[:] = [dict(self.entry, **change)]
+                with self.subTest(change=change), self.assertRaises(Problem):
+                    host.check_installation(("codex",), self.root, (), expected)
+            self.assertEqual({call.args[0] for call in reader.request.call_args_list},
+                             {"config/read", "configRequirements/read", "hooks/list", "skills/list"})
+
+    def test_managed_only_policy_and_unavailable_profile_do_not_retry_with_default_settings(self):
+        with patch("oneploom.harness.host.MetadataSession") as session:
+            reader = session.return_value.__enter__.return_value
+            reader.request.return_value = {"config": {}, "requirements": {"allowManagedHooksOnly": True}}
+            with self.assertRaisesRegex(Problem, "관리자"):
+                host.check_installation(("codex",), self.root, (), {})
+            session.reset_mock()
+            reader.request.side_effect = Problem("codex_query_failed", "test")
+            with self.assertRaisesRegex(Problem, "프로필"):
+                host.check_installation(("codex",), self.root, ("--profile=team",), {})
+            session.assert_called_once_with(("codex",), self.root, arguments=("--profile=team",))
+
+    def test_discovery_does_not_authorize_a_hook(self):
+        items = [dict(self.entry, trustStatus="untrusted")]
+        self.assertTrue(host.registrations(self.root, items, require_trust=False))
+        with self.assertRaises(Problem) as caught:
+            host.registrations(self.root, items, require_trust=True)
+        self.assertEqual(caught.exception.reason, "update_hook_review")

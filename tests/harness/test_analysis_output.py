@@ -27,7 +27,7 @@ class AnalysisOutputTests(ConnectedFixture, unittest.TestCase):
         executable = SimpleNamespace(command=(sys.executable, "-B", "-c", script))
         state = self.root / ".oneploom/state"
         before = sorted(p.name for p in state.iterdir())
-        with patch.object(analysis, "discover_codex", return_value=executable):
+        with patch.object(analysis, "discover_codex", return_value=executable), patch.object(analysis.host, "check_installation"):
             reviewed = analysis.analyze(self.root)
         self.assertEqual(reviewed.instructions_path, "AGENTS.md")
         self.assertEqual(sorted(p.name for p in state.iterdir()), before)
@@ -50,7 +50,7 @@ def stop(command, cwd, **options):
     output.flush()
     assert Path(output.name).exists()
     os._exit(37)
-with patch.object(analysis, 'discover_codex', return_value=SimpleNamespace(command=('unused.exe',))), patch.object(analysis, 'run_console', side_effect=stop):
+with patch.object(analysis, 'discover_codex', return_value=SimpleNamespace(command=('unused.exe',))), patch.object(analysis, 'run_console', side_effect=stop), patch.object(analysis.host, 'check_installation'):
     analysis.analyze(Path(sys.argv[1]))
 """
         source = Path(__file__).resolve().parents[2]

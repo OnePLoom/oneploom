@@ -34,6 +34,7 @@ class Installation:
     review: PlanReview
     completed: bool
     pending: tuple = ()
+    started: bool = False
 
     def reference(self):
         return {"task_id": self.review.plans[0].task_id, "db_id": self.review.db_id, "sha256": self.review.sha256}
@@ -139,7 +140,10 @@ def read_installation(root, *, explainers=False, git=False, check_files=True, st
         if json.loads(review.scope_json)["plans"][0]["request"].get("component") != "harness":
             raise Problem("harness_plan_mismatch", "기록이 프로젝트 하네스 준비를 가리키지 않습니다.", 3)
         pending = pending_copies(db, "code")
-    plan = Installation(path, review, completed is not None, pending)
+        started = completed is None and db.execute(
+            "SELECT 1 FROM attempts WHERE plan_id=? AND kind='apply' LIMIT 1", (review.plans[0].plan_id,)
+        ).fetchone() is not None
+    plan = Installation(path, review, completed is not None, pending, started)
     if explainers and not plan.scope()["request"].get("explainers"):
         if not completed:
             raise Problem("harness_plan_pending", "기본 설치가 진행 중입니다. init으로 먼저 마친 뒤 "
