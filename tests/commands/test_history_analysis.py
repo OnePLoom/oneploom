@@ -1,5 +1,6 @@
 """실제 Git 이력으로 문서별 원문·동의·저장 경계를 검사한다."""
 
+from dataclasses import replace
 import json
 import os
 import subprocess
@@ -169,10 +170,12 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
 
     def test_note_selection_and_approval_have_separate_boundaries_and_no_raw_copies(self):
         self.approve()
+        self.policy.return_value = replace(self.policy.return_value, fingerprint="changed",
+                                           chat_hooks=("SessionStart · .codex/team.py",))
         self.args = self.args[:3]
         self.assertEqual(self.query("--resume", "1", "--commit-notes", code=2)["reason"], "invalid_commit_notes")
         self.notes("\n", code=4)
-        self.notes("1\n2\n\n", code=4)
+        self.assertIn(".codex/team.py", self.notes("1\n2\n\n", code=4))
         self.assertEqual(self.send.call_count, 3)
         self.assertIn("당시 반올림", self.notes("1\n2\ny\n"))
         self.assertEqual(self.send.call_count, 4)

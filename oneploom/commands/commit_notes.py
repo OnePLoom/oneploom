@@ -12,9 +12,8 @@ from ..wiki import commit_notes, details
 from ..wiki.changes import private_text
 from ..wiki.history import read_descriptions
 from ..wiki.requirements import valid_statement
-from .prompts import confirm
 from .reconstruction_plan import print_model
-from .requirements import check_environment
+from .requirements import check_environment, confirm_transfer
 
 
 def _pick(label, options, *, single=False):
@@ -88,8 +87,7 @@ def run(args, connection, session, choice, inputs, task, result):
         for source in selection.sources:
             print(f"  {source['root']}/{source['path']} · {source['first']}행부터 {len(source['text'].splitlines())}줄")
         print("후보는 로컬에 저장됩니다. WIKI 반영은 별도입니다.")
-        _, ok = confirm(sys.stdin, sys.stdout, "이번 한 번만 전송할까요?", default=False)
-        if not ok:
+        if not confirm_transfer(policy, "이번 한 번만 전송할까요?"):
             raise Problem("user_cancelled", "설명 전송을 취소했습니다. 기존 후보를 유지했습니다.", 4)
         with analysis_ownership(entry.source_ref):
             check_environment(args, session, connection, directory, policy, choice)

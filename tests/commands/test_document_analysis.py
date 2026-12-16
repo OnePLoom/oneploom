@@ -244,10 +244,12 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query()["required"], "analysis_consent")
 
     def test_terminal_cancels_by_default_and_only_prompts_once_for_all_candidates(self):
+        self.policy.return_value = Policy("policy", (), "a" * 64, ("SessionStart · .codex/team.py",))
         cancelled = self.query(terminal=Terminal("\n"), code=4)
         self.assertIn("Enter=취소", cancelled)
         self.send.assert_not_called()
         output = self.query(terminal=Terminal("y\n"), code=0)
+        self.assertEqual(output.count(".codex/team.py"), 1)
         self.assertEqual(output.count("Enter=취소"), 1)
         self.assertEqual(self.send.call_count, 4)
         self.assertIn("기록 1", output)

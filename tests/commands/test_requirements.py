@@ -69,6 +69,7 @@ class RequirementsArgumentsTests(unittest.TestCase):
     def test_chat_approval_cannot_be_used_from_an_unrelated_mode(self):
         flags = ["--requirements", "--scope", ".", "--json", "--continue-analysis", "ref"]
         for invalid in (flags, [*flags, "--chat", "--approve-analysis", "ref"], ["--chat", "--models"],
+                        [*flags, "--chat", "--confirm-chat-hooks"], ["--inspect", "--scope", ".", "--confirm-chat-hooks"],
                         ["--preview", "--json", "--chat"], ["--set-chat-model", "--scope", ".", "--json"]):
             with self.subTest(invalid=invalid), self.assertRaises(Problem):
                 parse_args(["reconstruct", *invalid])
@@ -121,6 +122,38 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query("--continue-analysis", first["analysis_ref"])["reason"], "analysis_changed")
         self.query("--continue-analysis", second["analysis_ref"], code=0)
         self.assertEqual(self.send.call_count, 2)
+
+    def test_startup_role_and_transfer_are_confirmed_together_and_reused_only_while_unchanged(self):
+        self.chat_catalog()
+        hooks = ("SessionStart (startup) · hooks.json · .codex/team.py",)
+        self.policy.return_value = Policy("one", (), "a" * 64, hooks)
+        notice = self.query()
+        self.assertEqual(notice["chat_hooks"], list(hooks))
+        self.assertIn("필수", notice["hook_review"])
+        self.assertIn("--confirm-chat-hooks", notice["hook_confirmation"])
+        approve = ("--approve-analysis", notice["analysis_ref"])
+        self.assertEqual(self.query(*approve)["reason"], "chat_hooks_unconfirmed")
+        self.send.assert_not_called()
+        self.query(*approve, "--confirm-chat-hooks", code=0)
+        self.code.write_bytes(b"limit = 100\n# updated")
+        next_request = self.query(code=0)
+        self.assertEqual(next_request["required"], "continue_analysis")
+        self.assertNotIn("hook_review", next_request)
+        self.policy.return_value = Policy("two", (), "b" * 64, hooks)
+        rejected = self.query("--continue-analysis", next_request["analysis_ref"])
+        self.assertEqual(rejected["reason"], "analysis_changed")
+        self.assertEqual(self.query()["required"], "analysis_consent")
+        self.send.assert_called_once()
+
+    def test_terminal_default_cancels_startup_review_and_one_answer_can_complete_it(self):
+        self.policy.return_value = Policy("one", (), "a" * 64, ("SessionStart · .codex/team.py",))
+        text = self.query(terminal=Terminal("\n"), code=4)
+        self.assertIn(".codex/team.py", text)
+        self.assertIn("일반 대화용 알림", text)
+        self.assertEqual(text.count("Enter=취소"), 1)
+        self.send.assert_not_called()
+        self.query(terminal=Terminal("y\n"), code=0)
+        self.send.assert_called_once()
 
     def test_windows_context_request_identifies_each_effect_without_executing_it(self):
         self.chat_catalog()

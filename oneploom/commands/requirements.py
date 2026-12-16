@@ -82,6 +82,20 @@ def _changed():
 _SECURITY_REVIEW = ("공유 전 인증·권한·개인정보 관련 요구와 민감 정보 포함 여부를 반드시 검토하세요. "
                     "자동 검사로 모든 민감 정보를 찾을 수는 없습니다.")
 
+_HOOK_REVIEW = ("아래 시작 훅은 일반 대화에서 그대로 실행되며 별도 분석에서는 실행되지 않습니다. "
+                "모두 일반 대화용 알림인지 /hooks에서 확인하세요. 보안 검사나 필수 지침이 있거나 "
+                "역할을 모르면 취소하고 담당자에게 확인하세요.")
+
+
+def confirm_transfer(policy, question):
+    if policy.chat_hooks:
+        print(_HOOK_REVIEW)
+        for label in policy.chat_hooks:
+            print(f"  {label}")
+        question = "모두 일반 대화용 알림임을 확인하고 표시한 자료를 전송할까요?"
+    _, approved = confirm(sys.stdin, sys.stdout, question, default=False)
+    return approved
+
 
 def _consent(plan, policy, materials, ref):
     return {**plan, "stage": "analysis_consent", "status": "needs_input", "required": "analysis_consent",
@@ -267,8 +281,7 @@ def _chat_notice(request, chat, *, continuing, temporary):
 def _confirmed_at_terminal(request, args, session, connection, directory, policy):
     print(request["message"])
     display_consent(request)
-    _, approved = confirm(sys.stdin, sys.stdout, "이 범위로 원문을 보내 분석할까요?", default=False)
-    if not approved:
+    if not confirm_transfer(policy, "이 범위로 원문을 보내 분석할까요?"):
         raise Problem("user_cancelled", "분석을 취소했습니다. 원문 전송과 WIKI 변경은 없었습니다.", 4)
     check_environment(args, session, connection, directory, policy, request["analysis"])
 
@@ -434,6 +447,11 @@ def _authorization(ref, chat, args, policy, records, retry, *, split=False):
     supplied = args.approve_analysis or args.continue_analysis
     if supplied and (supplied != ref or (args.continue_analysis and not continuing)):
         raise _changed()
+    if args.approve_analysis and bool(policy.chat_hooks) != args.confirm_chat_hooks:
+        if not policy.chat_hooks:
+            raise _changed()
+        raise Problem("chat_hooks_unconfirmed", "표시한 시작 훅이 일반 대화용 알림인지 확인되지 않아 전송하지 않았습니다. "
+                      "승인 옵션을 빼고 같은 요청에서 훅과 전송 범위를 함께 확인하세요.", 3)
     settings = replace(chat.settings, approved_policy=approved) if chat and not args.retry else None
     return _Consent(ref, continuing, settings, retry)
 
@@ -475,6 +493,11 @@ def _permission(consent, args, plan, inputs, session, connection, directory, pol
                                    "이전 작업 종료와 사용량을 확인한 뒤 추가 비용이 드는 재전송 1회를 선택하세요.")
         if args.json or not (sys.stdin.isatty() and sys.stdout.isatty()):
             notice = _chat_notice(request, chat, continuing=consent.continuing, temporary=bool(args.model_id))
+            if policy.chat_hooks and not consent.continuing:
+                notice.update(chat_hooks=policy.chat_hooks, hook_review=_HOOK_REVIEW,
+                              message=notice["message"] + " 전송 동의와 함께 시작 훅의 역할을 확인하세요.",
+                              hook_confirmation="일반 대화용 알림임을 확인하고 전송에 동의한 경우에만 "
+                                                "--approve-analysis REF에 --confirm-chat-hooks를 함께 지정하세요.")
             return (notice, 0 if consent.continuing else 3), None
         _confirmed_at_terminal(request, args, session, connection, directory, policy)
 

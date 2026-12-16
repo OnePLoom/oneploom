@@ -115,14 +115,18 @@ def user_context_required(args, error):
             "message": f"{error} {guidance}"}, error.code
 
 
-def lookup_failed():
+def lookup_failed(options):
     """하위 프로세스의 사전 조회가 막혔을 때도 권한을 바꾸거나 원문을 읽지 않는다."""
+    if options.profile:
+        action = ("지정한 프로필로 조회하지 못했습니다. 설치한 Codex가 --profile을 모델 조회에도 지원하는지 "
+                  "확인하세요. 다른 프로필로 바꾸지 않았습니다.")
+    else:
+        action = ("같은 프로젝트의 일반 터미널에서 기존 Codex 설정을 유지하고 oneploom reconstruct --models로 확인하세요. "
+                  "목록이 보이면 선택한 범위와 옵션 그대로 --plan을 실행하세요.")
     return {"operation": "wiki.reconstruct", "stage": "models", "status": "needs_input",
             "reason": "codex_query_failed", "required": "model_catalog",
             "message": "Codex 모델 목록을 조회하지 못했습니다. 본문 점검, AI 분석과 WIKI 저장은 시작하지 않았습니다. "
-                       "같은 프로젝트의 일반 터미널에서 기존 Codex 설정을 유지하고 oneploom reconstruct --models로 확인하세요. "
-                       "목록이 보이면 선택한 범위와 옵션 그대로 --plan을 실행하세요. "
-                       "목록 없이 파일만 점검하려면 --inspect --scope로 대상을 지정하세요."}, 3
+                       f"{action} 전송 없이 파일만 점검하려면 --inspect --scope로 대상을 지정하세요."}, 3
 
 
 def print_model(analysis):
