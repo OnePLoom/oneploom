@@ -1,5 +1,6 @@
 """복원 전용 Codex 실행. 일반 시작/재개의 인수와 사용자의 설정 파일은 바꾸지 않는다."""
 
+from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -8,12 +9,12 @@ from pathlib import Path
 import subprocess
 
 from ..errors import Problem
-from ..harness.bundle import HOOKS
+from ..harness import hooks
 from ..platforms.windows.files import protected_file, observe_stream
 from ..projects.config import parse_json
 from ..wiki.screening import MAX_INPUT_BYTES, check_content, suspect_text
 from .analysis_catalog import catalog_option, prepare_catalog
-from .metadata import MetadataSession
+from .metadata import MetadataSession, listing
 
 
 _DISABLED = ("shell_tool", "multi_agent", "multi_agent_v2", "apps", "view_image",
@@ -32,7 +33,7 @@ class Policy:
 def _uncertain():
     return Problem("analysis_policy_unverified", "분석 위치에서 기존 Codex 정책, 공통 지침 또는 도구 제한을 확인하지 "
                    "못했습니다. 원문은 전송하지 않았습니다. 프로젝트와 선택한 프로필의 설정, 훅과 연결 도구를 "
-                   "확인하세요. --inspect로 로컬 점검은 계속할 수 있습니다.", 3)
+                   "확인하세요. /hooks에서 실행 조건과 출처를 확인할 수 있습니다. --inspect로 로컬 점검은 계속할 수 있습니다.", 3)
 
 
 def _common_file(root, wiki):
@@ -66,25 +67,43 @@ def _arguments(options):
     return (*options.query_arguments, "--profile", options.profile, *_RESTRICTIONS)
 
 
-def _list(host, directory, key):
-    result = host.request(key + "/list", {"cwds": [str(directory)]})
-    data = result["data"]
-    if (len(data) != 1 or Path(data[0]["cwd"]) != directory or data[0]["errors"]
-            or data[0].get("warnings") or not isinstance(data[0][key], list)):
-        raise _uncertain()
-    return data[0][key]
-
-
-def _check_project_hooks(host, root):
-    # 일반 대화 복구는 분석 세션에서 시작하지 않는다. 다른 프로젝트 정책을 우회하지 않는다.
-    recovery = {name.casefold(): "oneploom followup " + mode for name, (_, mode) in HOOKS.items()}
-    for hook in _list(host, root, "hooks"):
-        if hook["enabled"] is False:
+def _check_project_hooks(host, root, project):
+    """새 비대화형 분석에서 호출될 수 없는 사용자 훅만 별도로 구분한다."""
+    events = {key.casefold(): key for key in hooks.HOOKS}
+    possible = {"SessionStart": {"startup", "compact"}, "PreCompact": {"auto"}, "PostCompact": {"auto"}}
+    entries = listing(host, root, "hooks")
+    inline = Counter()
+    registered = {}
+    for item in entries:
+        if item["enabled"] is False:
             continue
-        event = hook["eventName"].casefold()
-        if (event not in recovery or hook["command"] != recovery[event]
-                or hook["handlerType"] != "command" or hook["isManaged"]):
+        event = events.get(item["eventName"].casefold())
+        source = Path(item["sourcePath"])
+        if (item["enabled"] is not True or item["isManaged"] is not False or not event
+                or item["handlerType"] != "command" or item["source"] != "project"
+                or source not in (root / ".codex/hooks.json", root / ".codex/config.toml")):
             raise _uncertain()
+        matcher, command = item.get("matcher"), item["command"]
+        if command == "oneploom followup " + hooks.HOOKS[event][1] and not item.get("async"):
+            registered.setdefault(event, []).append(item)
+        elif (not isinstance(command, str) or not command.strip()
+              or hooks.matches(event, matcher) & possible[event]):
+            raise _uncertain()
+        if source.name == "config.toml":
+            inline[event, matcher, command] += 1
+    # TOML은 config/read에도 나타난다. 실제 등록으로 확인한 항목만 설정 비교에서 분리한다.
+    for event, groups in (project.get("hooks") or {}).items():
+        for group in groups:
+            for handler in group["hooks"]:
+                if handler["type"] != "command":
+                    raise _uncertain()
+                command = handler.get("commandWindows") or handler["command"]
+                inline[event, group.get("matcher"), command] -= 1
+    if any(inline.values()):
+        raise _uncertain()
+    # 복구의 누락을 여기서 보완하지 않는다. 중복 등록이나 불명확한 조건은 전송 전 보류한다.
+    hooks.missing(registered)
+    return entries
 
 
 def _check_tools(host, directory, config):
@@ -96,9 +115,9 @@ def _check_tools(host, directory, config):
             or config.get("mcp_servers") or config.get("tools")
             or any(features.get(key) for key in ("js_repl", "code_mode", "computer_use", "browser_use"))):
         raise _uncertain()
-    if any(hook["enabled"] is not False for hook in _list(host, directory, "hooks")):
+    if any(hook["enabled"] is not False for hook in listing(host, directory, "hooks")):
         raise _uncertain()
-    for skill in _list(host, directory, "skills"):
+    for skill in listing(host, directory, "skills"):
         if skill["enabled"] is not False and skill["scope"] != "system":
             raise _uncertain()
     status = host.request("mcpServerStatus/list", {})
@@ -115,12 +134,17 @@ def inspect_policy(installation, options, root, wiki, directory, model):
             raise _uncertain()
         with MetadataSession(installation.command, root, arguments=args) as host:
             project = host.request("config/read", {"cwd": str(root), "includeLayers": False})["config"]
-            _check_project_hooks(host, root)
+            entries = _check_project_hooks(host, root, project)
+            policy = host.request("configRequirements/read", {})["requirements"]
         with MetadataSession(installation.command, directory, arguments=args) as host:
             config = host.request("config/read", {"cwd": str(directory), "includeLayers": False})["config"]
-            if not config or config != project:
+            if not config or any((config.get("hooks") or {}).values()):
+                raise _uncertain()
+            if {**config, "hooks": None} != {**project, "hooks": None}:
                 raise _uncertain()
             requirements = host.request("configRequirements/read", {})["requirements"]
+            if requirements != policy:
+                raise _uncertain()
             if requirements and any(k in requirements for k in ("modelCatalog", "modelCatalogJson", "model_catalog_json")):
                 raise _uncertain()
             _check_tools(host, directory, config)
@@ -132,7 +156,7 @@ def inspect_policy(installation, options, root, wiki, directory, model):
                 if not isinstance(value, str) or suspect_text(value):
                     raise _uncertain()
                 instructions.append("Codex 설정 " + key)
-        payload = json.dumps([config, requirements, installation.command, name, digest], sort_keys=True)
+        payload = json.dumps([config, requirements, installation.command, name, digest, entries], sort_keys=True)
     except (KeyError, OSError, ValueError, TypeError, AttributeError, Problem) as error:
         raise _uncertain() from error
     catalog = prepare_catalog(installation.command, directory, args, model, common)

@@ -20,6 +20,8 @@ class AnalysisPolicyTests(unittest.TestCase):
                        "include_environment_context": False, "project_doc_max_bytes": 0}
         self.project = self.config
         self.hooks, self.skills, self.servers = [], [], []
+        self.project_hooks = []
+        self.requirements = iter(())
         self.commands = []
         factory = self.enterContext(patch("oneploom.codex.analysis.MetadataSession"))
         factory.return_value.__enter__.return_value.request.side_effect = self.metadata
@@ -36,11 +38,13 @@ class AnalysisPolicyTests(unittest.TestCase):
         if method == "config/read":
             return {"config": self.config if params["cwd"] == str(self.folder) else self.project}
         if method == "configRequirements/read":
-            return {"requirements": None}
+            return {"requirements": next(self.requirements, None)}
         if method == "mcpServerStatus/list":
             return {"data": self.servers, "nextCursor": None}
         field = method.split("/")[0]
-        return {"data": [{"cwd": params["cwds"][0], "errors": [], field: getattr(self, field)}]}
+        cwd = params["cwds"][0]
+        items = self.project_hooks if field == "hooks" and cwd != str(self.folder) else getattr(self, field)
+        return {"data": [{"cwd": cwd, "errors": [], field: items}]}
 
     def render(self, cmd, **kwargs):
         self.commands.append(cmd)
@@ -90,10 +94,48 @@ class AnalysisPolicyTests(unittest.TestCase):
     def test_project_policy_cannot_disappear_when_analysing_in_a_different_directory(self):
         guard = {"enabled": True, "eventName": "preToolUse", "handlerType": "command",
                  "command": "verify_policy", "isManaged": False}
-        self.hooks = [guard]
+        guard.update(source="project", sourcePath=str(self.folder / "proj/.codex/hooks.json"))
+        self.project_hooks = [guard]
         with self.assertRaises(Problem):
             self.inspect()
         self.process.assert_not_called()
+
+    def test_only_hooks_outside_analysis_can_be_excluded_from_the_project(self):
+        path = self.folder / "proj/.codex/hooks.json"
+        entry = {"enabled": True, "source": "project", "eventName": "sessionStart", "handlerType": "command", "command": "team",
+                 "isManaged": False, "matcher": "^resume$", "sourcePath": str(path)}
+        self.project_hooks = [entry]
+        first = self.inspect()
+        entry["matcher"] = "fork|clear"
+        self.assertNotEqual(first.environment, self.inspect().environment)
+        self.process.reset_mock()
+        for changes in ({"matcher": "*"}, {"matcher": "startup"}, {"matcher": "compact"},
+                        {"matcher": "resume", "isManaged": True}, {"sourcePath": str(self.folder / "hooks.json")},
+                        {"matcher": "manual|auto", "eventName": "preCompact"}, {"matcher": "(?i)resume"},
+                        {"command": "oneploom followup session-start", "matcher": "startup", "async": True}):
+            with self.subTest(changes=changes), patch.dict(entry, changes), self.assertRaises(Problem) as held:
+                self.inspect()
+            self.assertEqual(held.exception.reason, "analysis_policy_unverified")
+            self.assertIn("--inspect", str(held.exception))
+        self.process.assert_not_called()
+
+    def test_inline_recovery_must_match_effective_command_and_other_settings(self):
+        cmd = "oneploom followup pre-compact"
+        handler = {"type": "command", "command": "other", "commandWindows": cmd}
+        self.project = dict(self.config, hooks={"PreCompact": [{"matcher": "auto", "hooks": [handler]}]})
+        entry = {"enabled": True, "source": "project", "eventName": "preCompact", "handlerType": "command", "command": cmd,
+                 "isManaged": False, "matcher": "auto", "sourcePath": str(self.folder / "proj/.codex/config.toml")}
+        self.project_hooks = [entry]
+        self.inspect()
+        self.requirements = iter([{"allowManagedHooksOnly": True}, None])
+        with self.assertRaises(Problem):
+            self.inspect()
+        with patch.dict(self.project, {"approval_policy": "different"}), self.assertRaises(Problem):
+            self.inspect()
+        with patch.dict(handler, {"commandWindows": "other"}), self.assertRaises(Problem):
+            self.inspect()
+        with patch.object(self, "project_hooks", []), self.assertRaises(Problem):
+            self.inspect()
 
     def test_missing_common_instruction_or_changed_catalog_holds(self):
         self.common.return_value = ("AGENTS.md", "different", "Other rules")
