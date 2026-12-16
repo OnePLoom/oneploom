@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from oneploom.cli import main
 from oneploom.codex.analysis import Policy
+from oneploom.errors import Problem
+from oneploom.platforms.windows import files
 from oneploom.projects import git
 from tests.commands.test_reconstruction_plan import CATALOG
 from tests.projects.fixtures import ConnectionFixture
@@ -48,6 +50,17 @@ class RequirementsFixture(ConnectionFixture):
                                      "evidence": [{"source": 1, "line": 1, "quote": "limit = 100"}]}]}
         self.send = self.enterContext(patch("oneploom.codex.analysis.analyze",
                                             return_value=(self.candidate, {"input_tokens": 135})))
+
+    def workspace_only(self):
+        """Codex가 허용한 프로젝트와 WIKI 밖의 상위 폴더는 열 수 없다."""
+        open_existing = files.open_existing
+
+        def bounded(api, path, **kwargs):
+            if not path.is_relative_to(self.root) and not path.is_relative_to(self.wiki):
+                raise Problem("file_access_denied", "상위 폴더 접근 거부")
+            return open_existing(api, path, **kwargs)
+
+        return patch.object(files, "open_existing", bounded)
 
     def query(self, *flags, code=3, terminal=None, body=""):
         output = Terminal() if terminal is not None else io.StringIO()

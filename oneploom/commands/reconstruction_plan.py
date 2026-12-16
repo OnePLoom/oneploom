@@ -96,7 +96,14 @@ def check_lookup_options(arguments, options):
 
 def user_context_required(args, error):
     """계정 확인에서 멈춘 원래 명령의 효과를 알린다. 여기서 다시 실행하지 않는다."""
-    if args.set_chat_model:
+    if args.draft and args.apply:
+        action = "apply_draft"
+        guidance = ("원래 사용자 환경에서 승인한 변경안 한 건만 저장하세요. 거절하면 변경안을 유지합니다. "
+                    f"일반 터미널에서도 oneploom reconstruct --draft {args.review_id} --apply로 확인할 수 있습니다.")
+    elif (args.resume or args.review) and (args.input or args.edit):
+        action = "save_review"
+        guidance = "확인한 검토 답변만 원래 사용자 환경에서 기록하세요. 문서 저장이나 분석은 포함하지 않습니다."
+    elif args.set_chat_model:
         action = "set_chat_model" if args.model_id else "reset_chat_model"
         change = "지정한 모델 저장" if args.model_id else "현재 Codex 설정으로 복귀"
         guidance = (f"이 대화의 복원 설정을 변경하지 못했습니다. 요청한 변경({change}) 한 건에 대해 "
@@ -110,7 +117,8 @@ def user_context_required(args, error):
         action = "lookup"
         guidance = ("원래 사용자 환경에서 같은 조회 한 건만 Codex의 승인 절차로 요청할 수 있습니다. "
                     "이 승인은 설정 저장이나 AI 분석을 허용하지 않습니다.")
-    return {"operation": "wiki.reconstruct", "stage": "models", "status": "needs_input",
+    stage = "record" if args.draft or args.resume or args.review else "models"
+    return {"operation": "wiki.reconstruct", "stage": stage, "status": "needs_input",
             "reason": error.reason, "required": "user_context", "context_action": action,
             "message": f"{error} {guidance}"}, error.code
 

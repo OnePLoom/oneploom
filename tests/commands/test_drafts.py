@@ -40,16 +40,43 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         return json.dumps({"plan_ref": plan["plan_ref"], "decision": "approved",
                            "evidence": {"channel": "agent", "response": "y"}})
 
+    def test_private_backup_stays_with_the_user_who_can_reopen_the_document(self):
+        plan = self.prepare()
+        original = self.document.read_bytes()
+        copies = set((self.root / ".oneploom/state").glob("edit-*"))
+        with patch("oneploom.commands.reconstruct.profile_mismatch", return_value=True):
+            self.assertEqual(self.query(code=0)["plan_ref"], plan["plan_ref"])
+            request = self.query("--apply", "--input", "-", body=self.approval(plan))
+        self.assertEqual((request["required"], request["context_action"]), ("user_context", "apply_draft"))
+        self.assertEqual(self.document.read_bytes(), original)
+        self.assertEqual(set((self.root / ".oneploom/state").glob("edit-*")), copies)
+
+        self.query("--apply", "--input", "-", body=self.approval(plan), code=0)
+        saved = self.document.read_bytes()
+        denied = Problem("file_access_denied", "private copy")
+        with patch("oneploom.installation.wiki_edits.read_before_image", side_effect=denied):
+            self.assertEqual(self.query()["reason"], "wiki_backup_access_denied")
+            with patch("oneploom.commands.reconstruct.profile_mismatch", return_value=True):
+                request = self.query()
+                self.assertEqual((request["required"], request["context_action"]), ("user_context", "lookup"))
+                self.args = self.args[:3] + ["--review", self.number]
+                request = self.query("--input", "-", body="{}")
+                self.assertEqual(request["context_action"], "save_review")
+                self.args = self.args[:3] + ["--draft", self.number]
+        self.assertEqual(self.query(code=0)["status"], "unchanged")
+        self.assertEqual(self.document.read_bytes(), saved)
+
     def test_next_save_clears_only_the_previous_work_file_without_another_review(self):
         plan = self.prepare()
-        with patch.object(editing, "prepared_file_removal", side_effect=Problem("file_busy", "busy")):
+        with self.workspace_only(), patch.object(editing, "prepared_file_removal", side_effect=Problem("file_busy", "busy")):
             saved = self.query("--apply", "--input", "-", body=self.approval(plan), code=0)
         self.assertEqual(saved["cleanup"], "pending")
         work, = (self.root / ".oneploom/state").glob("edit-*/after")
         written = self.document.read_bytes()
         self.assertEqual(self.query(code=0)["status"], "unchanged")
         self.assertTrue(work.exists())
-        self.query("--apply", terminal=Terminal(""), code=0)
+        with self.workspace_only():
+            self.query("--apply", terminal=Terminal(""), code=0)
         self.assertFalse(work.exists())
         self.assertTrue(work.with_name("before").exists())
         with self.tx() as db:

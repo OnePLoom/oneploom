@@ -170,7 +170,8 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertIn("contracts/primary.md", shown)
         self.assertEqual(before, (self.mapping.read_bytes(), self.document.read_bytes(), self.code.read_bytes()))
         self.assertFalse(self.design.exists())
-        self.assertEqual(self.apply(plan)["status"], "applied")
+        with self.workspace_only():
+            self.assertEqual(self.apply(plan)["status"], "applied")
         self.assertIn("100으로", self.document.read_text(encoding="utf8"))
         self.assertTrue(self.document.read_bytes().endswith(b"# Extra\nEXCLUDED_SECOND\n"))
         for path, value in zip((self.design, self.contract), self.changes):
