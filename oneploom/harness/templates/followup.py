@@ -22,9 +22,11 @@ MARKER_LIFETIME_SECONDS = 15 * 60
 EVENTS = {"pre-compact": "PreCompact", "post-compact": "PostCompact", "session-start": "SessionStart"}
 
 
-def _read(path):
+def _read(path, *, with_body=False):
     try:
-        return read_observed_file(path)
+        if with_body:
+            return read_observed_file(path)
+        return observe_file(path), None
     except Problem as error:
         if error.reason == "file_not_found":
             return None, None
@@ -48,7 +50,7 @@ def _observe(root):
         active, _ = _read(folder / "active.md")
         if active is None:
             return None
-        scope, body = _read(folder / "scope.json")
+        scope, body = _read(folder / "scope.json", with_body=True)
         files = {"active.md": asdict(active), "scope.json": asdict(scope) if scope else None}
         sources = {"code": root}
         if scope:
@@ -96,7 +98,7 @@ def _write(path, value):
 
 
 def _marker(folder, current):
-    _, body = _read(folder / "marker.json")
+    _, body = _read(folder / "marker.json", with_body=True)
     if body is None:
         return False
     try:
@@ -108,9 +110,35 @@ def _marker(folder, current):
             and saved.get("observation") == current)
 
 
+def _reminder(mode, root):
+    # 안내는 검증 결과를 사용하지 않는다. 작업 파일이나 WIKI를 열지 않는다.
+    folder = root / FOLLOWUP
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(protected_file(folder / "active.md", read_shared=True))
+        except Problem as error:
+            if error.reason == "file_not_found":
+                return {"continue": True}
+            raise
+        stack.enter_context(protected_state_exclusion(root))
+        stack.enter_context(protected_directory(folder))
+        message = ("이전 작업을 이어갈 때 .oneploom/followup/active.md에서 목표와 승인 범위, 실패하거나 "
+                   "확인하지 못한 검사, 다음 작업을 현재 요청과 대조하세요. precompact.json이 있으면 "
+                   "시각과 실제 파일 변화도 확인하세요. 같은 상태를 이미 확인했다면 반복하지 마세요.")
+        result = {"continue": True, "systemMessage": message}
+        if mode == "session-start":
+            result["hookSpecificOutput"] = {"hookEventName": EVENTS[mode], "additionalContext": message}
+        return result
+
+
 def main(mode, root):
     """등록된 이벤트 또는 명시한 mark/status만 처리한다. active 본문은 수정하지 않는다."""
+    if mode not in EVENTS and mode not in ("status", "mark"):
+        raise Problem("followup_invalid", "지원하지 않는 작업입니다. oneploom followup --help를 확인해 주세요.", 2)
     with directory_ownership(root):
+        if mode in ("post-compact", "session-start"):
+            print(json.dumps(_reminder(mode, root), ensure_ascii=False))
+            return 0
         current = _observe(root)
         if current is None:
             print(json.dumps({"continue": True} if mode in EVENTS else {"status": "inactive"}))
@@ -119,9 +147,8 @@ def main(mode, root):
         # 생성 시 보안 목록을 운영 중 고정하지 않는다. Codex가 부여한 현재 접근권을
         # 그대로 사용하되 실제 폴더/부모 교체와 Git 노출은 계속 차단한다.
         with protected_state_exclusion(root), protected_directory(folder):
-            valid = _marker(folder, current)
             if mode == "status":
-                print(json.dumps({"status": "current" if valid else "stale"}))
+                print(json.dumps({"status": "current" if _marker(folder, current) else "stale"}))
                 return 0
             if mode == "mark":
                 if _observe(root) != current:
@@ -129,17 +156,10 @@ def main(mode, root):
                 _write(folder / "marker.json", {"recorded_at": time.time(), "observation": current})
                 print(json.dumps({"status": "marked"}))
                 return 0
-            if mode == "pre-compact":
-                if valid:
-                    print(json.dumps({"continue": True}))
-                    return 0
-                _write(folder / "precompact.json", {"recorded_at": time.time(), "observation": current})
-                message = "압축 전 파일 관측을 .oneploom/followup/precompact.json에 남겼습니다. 압축 후 active와 실제 변경을 대조하세요."
-            else:
-                message = ("먼저 .oneploom/followup/active.md를 읽고 현재 요청과 목표, 승인 범위, 원래 실패한 검사와 "
-                           "미확인 결과, 다음 작업을 대조하세요. precompact.json이 있으면 시각과 실제 파일 변화도 확인하세요.")
-            result = {"continue": True, "systemMessage": message}
-            if mode == "session-start":
-                result["hookSpecificOutput"] = {"hookEventName": EVENTS[mode], "additionalContext": message}
-            print(json.dumps(result, ensure_ascii=False))
+            if _marker(folder, current):
+                print(json.dumps({"continue": True}))
+                return 0
+            _write(folder / "precompact.json", {"recorded_at": time.time(), "observation": current})
+            message = "압축 전 파일 관측을 .oneploom/followup/precompact.json에 남겼습니다. 압축 후 active와 실제 변경을 대조하세요."
+            print(json.dumps({"continue": True, "systemMessage": message}, ensure_ascii=False))
             return 0
