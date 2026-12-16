@@ -206,11 +206,12 @@ class InternalSetupTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(result["wiki_root"], str(self.internal))
         self.assert_originals()
 
-    def test_interactive_first_use_asks_for_path_then_prepares_private_state(self):
-        code, text = self.request(terminal="docs\ny\ny\n")
+    def test_interactive_first_use_suggests_existing_documents_then_prepares_private_state(self):
+        code, text = self.request(terminal="\ny\ny\n")
         self.assertEqual(code, 0)
         self.assertIn("연결할 WIKI 폴더", text)
-        self.assertIn("기본값 없음", text)
+        self.assertIn(f"Enter: {self.internal}", text)
+        self.assert_originals()
         self.assertEqual(load_connection(self.root).wiki_root, self.internal)
 
     def test_actual_child_interruption_resumes_approved_handoff(self):
