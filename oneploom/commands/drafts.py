@@ -309,11 +309,13 @@ def run(connection, args, store, inputs, task, result, histories, interrupted):
             else:
                 journals = approve_amendment(store, change, document.detail, evidence,
                                              index=index.detail if index else None)
+            outcomes = []
             if not registration or not registration.saved:
-                outcome = apply_file_edit(journals[0], document.content)
+                outcomes.append(apply_file_edit(journals[0], document.content))
             if index:
-                outcome = apply_file_edit(journals[1], index.content)
+                outcomes.append(apply_file_edit(journals[1], index.content))
                 _check_registration(wiki, inputs)
+            outcome = next((item for item in outcomes if item["cleanup"] != "complete"), outcomes[-1])
         message = ("새 요구사항과 위치표 연결을 저장하고 다시 확인했습니다." if index else
                    "승인한 요구사항을 문서에 반영하고 다시 읽어 확인했습니다.")
         _record_outcome(plan, outcome, message + " 전체 복원 완료는 별도입니다.")

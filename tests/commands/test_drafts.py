@@ -40,6 +40,20 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         return json.dumps({"plan_ref": plan["plan_ref"], "decision": "approved",
                            "evidence": {"channel": "agent", "response": "y"}})
 
+    def test_next_save_clears_only_the_previous_work_file_without_another_review(self):
+        plan = self.prepare()
+        with patch.object(editing, "prepared_file_removal", side_effect=Problem("file_busy", "busy")):
+            saved = self.query("--apply", "--input", "-", body=self.approval(plan), code=0)
+        self.assertEqual(saved["cleanup"], "pending")
+        work, = (self.root / ".oneploom/state").glob("edit-*/after")
+        written = self.document.read_bytes()
+        self.assertEqual(self.query(code=0)["status"], "unchanged")
+        self.assertTrue(work.exists())
+        self.query("--apply", terminal=Terminal(""), code=0)
+        self.assertFalse(work.exists())
+        self.assertTrue(work.with_name("before").exists())
+        self.assertEqual(self.document.read_bytes(), written)
+
     def test_questions_remain_resumable_after_a_correction_and_an_independent_write(self):
         self.code.write_bytes(b"limit = 100\nlag = 2500\n")
         lag = {"source": 1, "line": 2, "quote": "2500"}

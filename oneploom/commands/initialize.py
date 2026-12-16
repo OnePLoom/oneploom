@@ -5,6 +5,7 @@ import json
 
 from ..errors import Problem
 from ..harness import analysis, installation, integration
+from ..installation.editing import retry_copies
 from ..projects.connect import cleanup_request, resume_connection
 from .arguments import parse_args
 from .connect import run as connect_run
@@ -51,6 +52,13 @@ def ensure_connection(root, stream, output):
     if result.get("cleanup", {}).get("status") == "pending":
         print(result["message"], file=output)
     return (resume_connection(root), 0) if code == 0 else (None, code)
+
+
+def _ready(result, message, retained):
+    if retained:
+        result.update(cleanup="pending", cleanup_reasons=retained)
+        message += " 작업용 사본은 보존했습니다. 다음 하네스 준비 때 정리만 다시 확인합니다."
+    return result | {"status": "ready", "message": message.strip()}, 0
 
 
 def run(root, args, stream, output, *, connected=False):
@@ -114,7 +122,8 @@ def run(root, args, stream, output, *, connected=False):
     if args.apply and data["plan_ref"] != plan.reference():
         raise Problem("harness_plan_changed", "현재 프로젝트의 준비한 plan_ref와 입력이 다릅니다. init --preview로 확인해 주세요.", 3)
     if plan.completed:
-        return result | {"status": "ready", "message": "기존 하네스 적용본을 재사용합니다. 사용자 편집을 갱신하지 않았습니다."}, 0
+        retained = () if args.prepare else retry_copies(root, plan.review.db_id, plan.pending)
+        return _ready(result, "기존 하네스 적용본을 재사용합니다. 사용자 편집을 갱신하지 않았습니다.", retained)
     if scope["request"].get("register_project"):
         result["register_project"] = True
     if args.prepare:
@@ -199,7 +208,7 @@ def run(root, args, stream, output, *, connected=False):
                     "목록 없이도 이 폴더에서 oneploom으로 시작할 수 있습니다.")
         return result | {"status": "error", "stage": "catalog", "reason": result["catalog"]["reason"],
                          "message": message.strip()}, 1
-    return result | {"status": "ready", "message": message.strip()}, 0
+    return _ready(result, message, applied.get("retained"))
 
 
 def ensure_harness(root, stream, output, *, codex_path=None, arguments=()):

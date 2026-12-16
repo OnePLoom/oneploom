@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from oneploom.errors import Problem
 from oneploom.installation import editing
-from oneploom.installation.edit_records import EditPhase, FileEditJournal
+from oneploom.installation.edit_records import EditPhase, FileEditJournal, pending_copies
 from oneploom.plans.models import DecisionRequest, PlanChange, PlanUnit, TaskPlan, VerificationPlan
 from oneploom.plans.review import read_review, save_review
 from oneploom.plans.store import prepare_plan
@@ -173,11 +173,21 @@ with patch.object(editing,'_write_body',side_effect=interrupted):
                 stream.write(b"partial")
                 raise OSError("injected disk full")
             return write(stream, path, content)
-        with patch.object(editing, "_write_body", side_effect=disk_full), self.assertRaises(Problem) as caught:
+        with (patch.object(editing, "_write_body", side_effect=disk_full),
+              patch.object(editing, "prepared_file_removal", side_effect=Problem("file_busy", "busy")),
+              self.assertRaises(Problem) as caught):
             editing.apply_file_edit(journal, self.content)
         self.assertEqual(caught.exception.reason, "file_edit_restored")
         self.assertEqual(self.target.read_bytes(), self.original)
-        self.assertEqual(journal.record()[2]["status"], "restored")
+        intent, progress, result = journal.record()
+        self.assertEqual(result["status"], "restored")
+        self.assertEqual(progress["cleanup_reason"], "file_busy")
+        with journal.transaction() as db:
+            pending = pending_copies(db, intent["target"])
+        self.assertEqual(editing.retry_copies(self.root, journal.db_id, pending), ())
+        self.assertTrue(journal.record()[1]["after_removed"])
+        self.assertEqual(journal.record()[2], result)
+        self.assertEqual(self.target.read_bytes(), self.original)
 
     def test_process_interruption_preserves_backup_and_requires_review_of_partial_body(self):
         journal = self.prepare_edit()
@@ -336,8 +346,9 @@ with patch.object(editing,'_write_body',side_effect=interrupted):
             if progress.get("after_removed"):
                 raise Problem("state_write_failed", "injected cleanup record failure")
             return save(instance, progress, **kwargs)
-        with patch.object(FileEditJournal, "save", fail_cleanup_record), self.assertRaises(Problem):
-            editing.apply_file_edit(journal, self.content)
+        with patch.object(FileEditJournal, "save", fail_cleanup_record):
+            result = editing.apply_file_edit(journal, self.content)
+        self.assertEqual((result["cleanup"], result["cleanup_reason"]), ("pending", "state_write_failed"))
         self.assertEqual(journal.record()[2]["status"], "applied")
         self.assertEqual(editing.apply_file_edit(journal, self.content)["cleanup"], "complete")
         _, progress, _ = journal.record()

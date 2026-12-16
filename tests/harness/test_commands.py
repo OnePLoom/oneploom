@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.cli import main
+from oneploom.errors import Problem
 from tests.harness.fixtures import prepare, reviewed
 
 from oneploom.harness import installation
@@ -205,3 +206,26 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         code, out = self.invoke(["init", "--apply", "--input", "-", "--json"], json.dumps(data))
         self.assertEqual(code, 0, out)
         self.assertEqual(json.loads(out)["status"], "ready")
+
+    def test_finished_install_retries_only_the_busy_work_file(self):
+        target = self.root / "AGENTS.md"
+        target.write_bytes(b"Team settings")
+        plan = prepare(self.root)
+        data = json.dumps({"plan_ref": plan.reference(), "evidence": self.evidence})
+        with patch.object(editing, "prepared_file_removal", side_effect=Problem("file_busy", "busy")):
+            code, out = self.invoke(["init", "--apply", "--input", "-", "--json"], data)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["cleanup"], "pending")
+        work, = plan.state_path.parent.glob("edit-*/after")
+        target.write_bytes(b"User revision")
+        self.assertEqual(self.invoke(["init", "--preview", "--json"])[0], 0)
+        self.assertTrue(work.exists())
+        with patch.object(installation, "apply_file_edit", side_effect=AssertionError("duplicate write")):
+            code, out = self.invoke(["init", "--json"])
+        self.assertEqual(code, 0, out)
+        self.assertFalse(work.exists())
+        self.assertEqual(work.with_name("before").read_bytes(), b"Team settings")
+        self.assertEqual(target.read_bytes(), b"User revision")
+        work.write_bytes(b"Unrelated")
+        self.assertEqual(self.invoke(["init", "--json"])[0], 0)
+        self.assertEqual(work.read_bytes(), b"Unrelated")

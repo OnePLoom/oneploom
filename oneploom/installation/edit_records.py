@@ -47,6 +47,14 @@ def observation(value):
         raise Problem("invalid_edit_record", "파일 저장의 관측 형식이 올바르지 않습니다. 기록을 보존해 주세요.", 3) from error
 
 
+def pending_copies(db, target):
+    """완료한 저장의 미정리 항목만 얻는다. 파일 목록을 탐색하지 않는다."""
+    return tuple(db.execute(
+        "SELECT attempt_id,change_id FROM file_edits WHERE result_json IS NOT NULL "
+        "AND json_type(progress_json,'$.after')='object' AND json_type(progress_json,'$.after_removed') IS NULL "
+        "AND json_extract(intent_json,'$.target')=?", (target,)))
+
+
 def _relative(value):
     path = PureWindowsPath(value) if isinstance(value, str) else None
     if (path is None or not path.parts or path.is_absolute() or path.drive or path.root

@@ -10,8 +10,8 @@ from uuid import uuid4
 
 from .._version import __version__
 from ..errors import Problem
-from ..installation.edit_records import FileEditJournal, observation
-from ..installation.editing import apply_file_edit
+from ..installation.edit_records import FileEditJournal, observation, pending_copies
+from ..installation.editing import apply_file_edit, retry_copies
 from ..plans.models import DecisionRequest, PlanChange, PlanDecision, PlanReview, PlanUnit, TaskPlan, VerificationPlan
 from ..plans.review import read_review, save_review
 from ..plans.store import prepare_plan, read_current_decision
@@ -33,6 +33,7 @@ class Installation:
     state_path: Path
     review: PlanReview
     completed: bool
+    pending: tuple = ()
 
     def reference(self):
         return {"task_id": self.review.plans[0].task_id, "db_id": self.review.db_id, "sha256": self.review.sha256}
@@ -137,7 +138,8 @@ def read_installation(root, *, explainers=False, git=False, check_files=True, st
         review = read_review(db, [task], operation="project.install")
         if json.loads(review.scope_json)["plans"][0]["request"].get("component") != "harness":
             raise Problem("harness_plan_mismatch", "기록이 프로젝트 하네스 준비를 가리키지 않습니다.", 3)
-    plan = Installation(path, review, completed is not None)
+        pending = pending_copies(db, "code")
+    plan = Installation(path, review, completed is not None, pending)
     if explainers and not plan.scope()["request"].get("explainers"):
         if not completed:
             raise Problem("harness_plan_pending", "기본 설치가 진행 중입니다. init으로 먼저 마친 뒤 "
@@ -284,7 +286,8 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None, expla
             raise Problem("harness_plan_changed", "현재 하네스 준비의 plan_ref가 아닙니다. init --preview로 다시 확인해 주세요.", 3)
         scope = current.scope()
         if current.completed:
-            return {"status": "ready", "reused": True}
+            return {"status": "ready", "reused": True,
+                    "retained": retry_copies(root, current.review.db_id, current.pending)}
         if recovery is not None and (evidence is None or recovery != recovery_reference(root, explainers=explainers, git=git)):
             raise Problem("edit_recovery_changed", "복구 확인의 파일 관측과 현재 상태가 다릅니다. 현재 내용을 다시 확인해 주세요.", 3)
         _check_preserved(root, scope["change"]["context"]["preserved"], git=git)
@@ -310,14 +313,19 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None, expla
         candidates = scope["change"]["context"]["candidates"]
         if progress is not None:
             progress("하네스 파일 준비", 0, len(scope["changes"]))
+        retained = []
+        remaining = set(current.pending)
         for completed, change in enumerate(sorted(scope["changes"], key=lambda value: value["position"]), 1):
             journal = FileEditJournal.start(current.state_path.parent, root, current.review,
                                             decision_id=decision_id, change_id=change["id"])
             repair = ({"current": recovery["current"], "evidence": evidence}
                       if recovery is not None and change["id"] == recovery["change_id"] else None)
             result = apply_file_edit(journal, base64.b64decode(candidates[change["details"]["path"]], validate=True), recovery=repair)
-            if result["status"] != "applied" or result["cleanup"] != "complete":
-                raise Problem("harness_apply_pending", "파일 적용 또는 작업 사본 정리가 남았습니다. 같은 init으로 상태를 재확인해 주세요.", 3)
+            remaining.discard((journal.attempt_id, journal.change_id))
+            if result["status"] != "applied":
+                raise Problem("harness_apply_pending", "파일 적용이 남았습니다. 같은 init으로 상태를 재확인해 주세요.", 3)
+            if result["cleanup"] != "complete":
+                retained.append(result["cleanup_reason"])
             if progress is not None:
                 progress("하네스 파일 준비", completed, len(scope["changes"]))
         if progress is not None:
@@ -335,6 +343,9 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None, expla
             if actual is None or (actual.sha256, actual.size) != (change["details"]["after_sha256"], change["details"]["after_size"]):
                 raise Problem("harness_result_changed", "파일 적용 뒤 내용이 달라졌습니다. 사용자 편집을 덮지 않고 현재 상태를 확인해 주세요.", 3)
         result = {"status": "ready", "reused": False}
+        retained.extend(retry_copies(root, current.review.db_id, remaining))
+        if retained:
+            result["retained"] = retained
         registered = None
         if scope["request"].get("register_project"):
             # 재읽기까지 끝난 기본 설치에만 적용한다. DB 확정 전 종료돼도 같은 등록은 중복되지 않는다.
