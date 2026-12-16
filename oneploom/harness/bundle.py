@@ -35,6 +35,17 @@ def instructions():
     return (files(__package__) / "templates/instructions.md").read_bytes()
 
 
+def split_writing(template):
+    # 배포 원본의 단일 항목만 식별한다. 사용자 문장에서 제목을 찾아 삭제하지 않는다.
+    lines = template.splitlines(keepends=True)
+    prefix = "- **글쓰기** ".encode()
+    positions = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+    if len(positions) != 1:
+        return None, template
+    guide = lines.pop(positions[0])
+    return guide.rstrip(b"\r\n"), b"".join(lines)
+
+
 def added_hooks(before, candidates):
     path = ".codex/hooks.json"
     entries = {}

@@ -10,6 +10,9 @@
     "instructions_path": {
       "type": "string"
     },
+    "include_writing": {
+      "type": "boolean"
+    },
     "sources": {
       "type": "array",
       "items": {
@@ -137,6 +140,7 @@
   "required": [
     "fallback_names",
     "instructions_path",
+    "include_writing",
     "sources",
     "findings",
     "edits",

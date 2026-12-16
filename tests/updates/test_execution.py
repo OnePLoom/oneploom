@@ -30,6 +30,14 @@ class UpdateTests(UpdateFixture, unittest.TestCase):
         return execution.execute(self.root, self.release, action, review.reference(action), EVIDENCE, notify=self.reports.append)
 
     def test_two_updates_keep_user_edits_and_do_not_add_backups_or_reapply(self):
+        instructions = self.root / "AGENTS.md"
+        original = bundle.instructions()
+        writing, _ = bundle.split_writing(original)
+        edited = instructions.read_bytes().replace(writing + b"\r\n", b"")
+        self.assertNotIn(writing, edited)
+        instructions.write_bytes(edited)
+        revised = original.replace(writing, writing + b" Updated.")
+        self.enterContext(patch.object(bundle, "instructions", return_value=revised))
         self.assertEqual(self.apply(), "applied")
         self.assertEqual(self.local.read_bytes(), self.original_body + b"\nUpdate\n")
         self.assertFalse(execution.inspect(self.root, self.release).actions())
@@ -37,6 +45,7 @@ class UpdateTests(UpdateFixture, unittest.TestCase):
         self.changed[DOCS] += b"\nSecond\n"
         self.apply()
         self.assertEqual(self.local.read_bytes(), self.original_body + b"\nUpdate\n\nSecond\n")
+        self.assertEqual(instructions.read_bytes(), edited)
         with self.tx() as db:
             self.assertFalse(db.execute("SELECT * FROM harness_images").fetchall())
             self.assertNotIn("team: true", db.execute("SELECT source_json FROM harness_release").fetchone()[0])
