@@ -14,6 +14,7 @@ from oneploom.harness import installation
 from oneploom.projects import catalog, connect, reconnect
 from oneploom.projects.loading import load_connection
 from oneploom.state.database import inspect_database
+from oneploom.updates.detach import compare_detach
 from tests.harness.fixtures import prepare
 from tests.projects.fixtures import ConnectRequestFixture
 from tests.test_cli import Terminal
@@ -35,7 +36,13 @@ class ReconnectTests(ConnectRequestFixture, unittest.TestCase):
     def test_installed_internal_wiki_and_repeated_moves(self):
         self.wiki = self.wiki.rename(self.root / "docs")
         self.apply(self.initial())
+        instructions = self.root / "AGENTS.md"
+        team = b"# Team\r\n"
+        edit = b"Keep the existing format.\r\n"
+        instructions.write_bytes(team)
         installation.apply(self.root, prepare(self.root).reference(), evidence=self.evidence)
+        edited = instructions.read_bytes() + edit
+        instructions.write_bytes(edited)
         catalog.update(self.catalog, self.root)
         with inspect_database(self.path) as db:
             original = db.execute("SELECT * FROM handoffs").fetchall()
@@ -49,6 +56,9 @@ class ReconnectTests(ConnectRequestFixture, unittest.TestCase):
         self.assertTrue(installation.read_installation(self.moved).completed)
         self.assertEqual(connect.cleanup_request(self.moved)["status"], "complete")
         self.assertIsNone(reconnect.preview(self.moved))
+        # 원래 경로가 없는 동안에도 설치 전 팀 지침과 나중에 추가한 줄을 구분해야 한다.
+        self.assertEqual(compare_detach(self.moved).after["AGENTS.md"], team + edit)
+        self.assertEqual((self.moved / "AGENTS.md").read_bytes(), edited)
         with inspect_database(self.database) as db:
             self.assertEqual(db.execute("SELECT * FROM handoffs").fetchall(), original)
             self.assertEqual(db.execute("SELECT project_id,revision FROM current_connection").fetchone(),
