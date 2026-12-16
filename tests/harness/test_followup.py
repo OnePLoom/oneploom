@@ -5,6 +5,7 @@ import os
 import unittest
 
 from oneploom.errors import Problem
+from oneploom.platforms.windows.files import protected_file
 from tests.harness.fixtures import prepare
 
 from oneploom.harness import followup, installation
@@ -30,6 +31,7 @@ class FollowupTests(ConnectedFixture, unittest.TestCase):
     def test_no_active_emits_no_context_and_does_not_create_work_records(self):
         before = self.files()
         self.assertEqual(self.invoke("session-start"), {"continue": True})
+        self.assertEqual(self.invoke("post-compact"), {"continue": True})
         self.assertEqual(self.invoke("pre-compact"), {"continue": True})
         self.assertEqual(self.files(), before)
 
@@ -59,6 +61,25 @@ class FollowupTests(ConnectedFixture, unittest.TestCase):
             self.assertIn(".oneploom/followup/active.md", response["systemMessage"])
             self.assertNotIn("PRIVATE_BODY_KEEP_LOCAL", json.dumps(response))
         self.assertEqual(active.read_text(encoding="utf-8"), "# 목표\nPRIVATE_BODY_KEEP_LOCAL\n")
+
+    def test_locked_wiki_allows_reminders_but_cannot_confirm_recovery(self):
+        (self.folder / "active.md").write_bytes(b"work")
+        (self.folder / "scope.json").write_text('{"wiki":["rules.md"]}')
+        rules = self.old / "rules.md"
+        rules.write_bytes(b"original")
+        self.invoke("mark")
+        rules.write_bytes(b"edited")
+        with protected_file(rules):
+            for mode in ("post-compact", "session-start"):
+                reminder = self.invoke(mode)
+                self.assertTrue(reminder["continue"])
+                self.assertIn("active.md", reminder["systemMessage"])
+            for mode in ("status", "mark", "pre-compact"):
+                with self.subTest(mode=mode), self.assertRaises(Problem) as caught:
+                    self.invoke(mode)
+                self.assertEqual(caught.exception.reason, "file_busy")
+        self.assertFalse((self.folder / "precompact.json").exists())
+        self.assertEqual(self.invoke("status"), {"status": "stale"})
 
     def test_removed_and_changed_scope_is_not_validated_by_old_marker(self):
         (self.folder / "active.md").write_bytes(b"work")
