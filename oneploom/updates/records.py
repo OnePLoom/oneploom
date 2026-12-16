@@ -117,6 +117,10 @@ class Journal:
             if not restore and self.plan.operation == DETACH:
                 db.executemany("INSERT INTO harness_detachments(installation_id,task_id) VALUES(?,?)",
                                ((key, self.task) for key in self.plan.origin.binding["installations"]))
+                # 이 해제가 끝낸 설치의 전용 보호만 해제한다. 다른 기능의 보존 요청은 유지한다.
+                db.execute("UPDATE resource_holds SET released_at=CURRENT_TIMESTAMP,release_reason='하네스 해제 완료' "
+                           "WHERE released_at IS NULL AND id='edit:' || artifact_id AND task_id IN "
+                           "(SELECT installation_id FROM harness_detachments WHERE task_id=?)", (self.task,))
                 db.execute("DELETE FROM harness_release WHERE singleton=1")
                 db.execute("UPDATE git_settings SET enabled=0 WHERE singleton=1")
             elif not restore:

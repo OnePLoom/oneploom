@@ -66,6 +66,10 @@ def read_before_image(journal, intent, progress):
     """승인한 저장 이전의 근거를 읽기만 한다. 없어진 폴더나 사본을 만들지 않는다."""
     if "directory_identity" not in progress or "before" not in progress:
         raise Problem("edit_backup_mismatch", "보존한 원본의 기록이 없습니다. 기존 자료와 복원 기록을 확인하세요.", 3)
+    with journal.transaction() as db:
+        key = journal.attempt_id + ":before:" + journal.change_id
+        if db.execute("SELECT 1 FROM retired_artifacts WHERE id=?", (key,)).fetchone():
+            raise Problem("edit_backup_retired", "정리를 확정한 사본입니다. 복원 원본으로 다시 사용하지 않습니다.", 3)
     with _work_directory(journal, intent, progress) as work:
         before = observation(intent["before"])
         backup = observation(progress["before"])
@@ -166,11 +170,11 @@ def retry_copies(root, db_id, pending):
                     if progress.get("after_removed"):
                         continue
                     after = observation(progress.get("after"))
-                    if (not result or not progress.get("directory_identity")
-                            or str(root) != intent.get("project_root")
+                    if (not result or not progress.get("directory_identity") or not intent.get("project_identity")
                             or (after.sha256, after.size) != (intent.get("after_sha256"), intent.get("after_size"))):
                         raise Problem("invalid_edit_record", "보관 위치와 완성본의 기록을 확인할 수 없습니다.", 3)
-                    with _work_directory(journal, intent, progress) as work:
+                    # 같은 사본의 이동 후에는 옛 경로를 열지 않고 현재 폴더 식별을 대조한다.
+                    with _work_directory(journal, dict(intent, project_root=str(root)), progress) as work:
                         outcome = _cleanup(journal, progress, result, work)
                     if outcome["cleanup"] == "pending":
                         reasons.append(outcome["cleanup_reason"])

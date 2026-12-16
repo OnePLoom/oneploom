@@ -7,9 +7,9 @@ import os
 import unittest
 from unittest.mock import patch
 
-from oneploom.backups import cleanup_records
 from oneploom.cli import main
 from oneploom.platforms.windows.files import protected_file
+from oneploom.state import cleanup
 from oneploom.state.database import SCHEMA_VERSION, inspect_database, transaction
 from tests.projects.fixtures import ConnectRequestFixture
 
@@ -62,7 +62,7 @@ class BackupCleanupTests(ConnectRequestFixture, unittest.TestCase):
 
     def test_interruption_after_remove_before_observation_rechecks_actual_absence(self):
         plan = self.invoke("cleanup", self.old)
-        with patch.object(cleanup_records, "observe", side_effect=KeyboardInterrupt):
+        with patch.object(cleanup, "observe", side_effect=KeyboardInterrupt):
             self.approve(plan, code=4)
         self.assertEqual(self.invoke("list")["cleanup"], [{"id": self.old, "status": "pending"}])
         self.invoke("verify", self.old, code=3)
@@ -126,14 +126,14 @@ class BackupCleanupTests(ConnectRequestFixture, unittest.TestCase):
 
     def test_reused_name_stops_resume_and_cancellation_prevents_later_removal(self):
         plan = self.invoke("cleanup", self.old)
-        observed = cleanup_records.observe
+        observed = cleanup.observe
 
         def interrupt_after_first(db, progress, name, result):
             if name == "state.db":
                 raise KeyboardInterrupt
             observed(db, progress, name, result)
 
-        with patch.object(cleanup_records, "observe", side_effect=interrupt_after_first):
+        with patch.object(cleanup, "observe", side_effect=interrupt_after_first):
             self.approve(plan, code=4)
         note = self.target / "files/followup/active.md"
         self.assertFalse(note.exists())

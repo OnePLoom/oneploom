@@ -1,24 +1,18 @@
 """선택한 등록본 하나의 삭제 승인과 중단 뒤 재대조를 같은 경로로 처리한다."""
 
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-import hashlib
-import os
-from uuid import uuid4
 
 from ..errors import Problem
-from ..plans.validation import json_object
-from ..platforms.windows.files import (candidate_file, directory_identity, observe_file, protected_directory,
-                                      verified_file)
-from ..projects.store import read_settings
-from ..state.database import SCHEMA_VERSION, inspect_database, transaction
+from ..platforms.windows.files import directory_identity, protected_directory
+from ..state import cleanup
+from ..state.database import inspect_database
 from . import archive, cleanup_records as journal, inventory, records
 
 
 @dataclass(frozen=True)
 class Review:
     plan: journal.Plan
-    progress: journal.Progress | None
+    progress: cleanup.Progress | None
     target: records.Request
     survivor: records.Request
     retained: inventory.Inventory
@@ -58,7 +52,7 @@ def review(path, key, db_id, project_id):
         raise Problem("backup_survivor_failed", "남길 백업의 복원을 확인하지 못했습니다. 정리를 중단했습니다. "
                       f"oneploom backup verify {survivor[0].id}로 원인을 확인하세요.", 3) from error
     impact = {"retained": survivor[0].id, "manifest": survivor[1],
-              "contents": journal.digest(asdict(retained)), "lost": target[0].created}
+              "contents": cleanup.digest(asdict(retained)), "lost": target[0].created}
     if previous:
         if impact != previous.impact:
             raise inventory.changed()
@@ -72,41 +66,16 @@ def review(path, key, db_id, project_id):
     return Review(plan, progress, target[0], survivor[0], retained)
 
 
-@contextmanager
-def _write(path, plan):
-    with transaction(path, db_id=plan.context["database"], schema_version=SCHEMA_VERSION, write=True) as db:
-        read_settings(db, root=path.parent.parent.parent, project_id=plan.context["project"])
-        yield db
-
-
-def _assessment(state, attempt, plan):
-    # 1회 시도의 대조 근거 하나만 보존한다. 파일 본문과 사용자 응답 원문은 복제하지 않는다.
-    body = json_object({"plan_ref": plan.reference, "backup": plan.target, "retained": plan.impact["retained"],
-                        "retained_manifest": plan.impact["manifest"], "restore": "verified",
-                        "dependencies": "not_required"}).encode()
-    folder = state / "runs" / attempt
-    path = folder / "assessment.json"
-    with protected_directory(folder.parent, create=True), protected_directory(folder, create=True, exclusive=True):
-        with candidate_file(path) as stream:
-            stream.write(body)
-            stream.flush()
-            os.fsync(stream.fileno())
-        saved = observe_file(path)
-        if saved.sha256 != hashlib.sha256(body).hexdigest():
-            raise inventory.changed()
-    return path, saved
-
-
 def _claim(path, review, channel):
     plan = review.plan
-    attempt = uuid4().hex
     # 터미널의 승인 대기 동안 정리 범위나 의존이 바뀌면 시도 자료도 만들지 않는다.
     with inspect_database(path) as db:
         _check_registrations(db, review)
-    document, saved = _assessment(path.parent, attempt, plan)
-    with verified_file(document, expected=saved), _write(path, plan) as db:
+    details = {"backup": plan.target, "retained": plan.impact["retained"],
+               "retained_manifest": plan.impact["manifest"], "restore": "verified"}
+    with cleanup.assessment(path.parent, plan, details) as (attempt, digest), cleanup.write(path, plan) as db:
         _check_registrations(db, review)
-        return journal.claim(db, plan, review.progress, channel, attempt, saved.sha256)
+        return journal.claim(db, plan, review.progress, channel, attempt, digest)
 
 
 def _check_registrations(db, review):
@@ -122,27 +91,7 @@ def _remove_files(path, plan, progress, folder, handles):
             continue
         with inspect_database(path) as db:
             journal.check_attempt(db, plan, progress)
-        result = "absent"
-        if name in handles:
-            remove, handle = handles[name]
-            try:
-                remove()
-                handle.close()
-            except (OSError, Problem):
-                with _write(path, plan) as db:
-                    journal.observe(db, progress, name, "blocked")
-                raise
-            result = "removed"
-        try:
-            (folder / name).lstat()
-        except FileNotFoundError:
-            pass
-        else:
-            with _write(path, plan) as db:
-                journal.observe(db, progress, name, "changed")
-            raise inventory.changed()
-        with _write(path, plan) as db:
-            journal.observe(db, progress, name, result)
+        cleanup.remove(path, plan, progress, name, folder / name, handles.get(name))
 
 
 def apply(path, review, channel):
@@ -169,7 +118,7 @@ def apply(path, review, channel):
                 progress = _claim(path, review, channel)
                 _remove_files(path, plan, progress, folder, handles)
             inventory.remove_directories(folder, plan.inventory)
-        with _write(path, plan) as db:
+        with cleanup.write(path, plan) as db:
             journal.finish(db, plan, progress)
 
 
@@ -179,5 +128,5 @@ def cancel(path, key):
     if not saved:
         raise Problem("cleanup_not_pending", "중단된 정리가 없습니다. oneploom backup list에서 상태를 확인하세요.", 3)
     plan, progress = saved
-    with _write(path, plan) as db:
+    with cleanup.write(path, plan) as db:
         journal.finish(db, plan, progress, cancel=True)

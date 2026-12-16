@@ -109,6 +109,10 @@ def run(root, args, stream, output):
                 result = restore.verify(path.parent, selected, db_id, settings.project_id)
             return _result(args.action, *result)
     except Problem as error:
+        if args.action == "cleanup" and args.edits and error.reason in (
+                "file_busy", "file_access_denied", "file_not_found", "file_changed", "unsupported_file"):
+            raise Problem(error.reason, f"{error} 남아 있는 자료는 직접 지우지 마세요. 사용 중이면 해당 파일을 닫고 "
+                          "oneploom backup cleanup --edits --check로 확인하세요. 중단된 정리를 그만두려면 --cancel을 사용하세요.", 3) from error
         if args.action == "cleanup" and error.reason in ("file_busy", "file_access_denied"):
             raise Problem(error.reason, "정리할 파일을 열 수 없습니다. 사용 중인 프로그램을 닫고 접근 권한을 확인한 뒤 "
                           "oneploom backup list에서 상태를 확인하세요.", 3) from error

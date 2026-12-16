@@ -2,23 +2,18 @@
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-import hashlib
 import json
-from uuid import uuid4
 
 from ..errors import Problem
 from ..plans.validation import json_object
 from ..platforms.windows.files import FileObservation
+from ..state import cleanup
 from . import records
 from .inventory import Inventory, changed
 
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
-
-
-def digest(value):
-    return hashlib.sha256(json_object(value).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -36,26 +31,16 @@ class Plan:
         items = [{"id": name, "root": "state", "path": f"backups/{self.target}/{name}",
                   "backup": self.target, "file": asdict(observed)}
                  for name, observed in sorted(self.inventory.files.items())]
-        return digest({"context": self.context, "directories": self.inventory.directories,
+        return cleanup.digest({"context": self.context, "directories": self.inventory.directories,
                        "count": len(items), "items": items})
 
     @property
     def impact_hash(self):
-        return digest({name: self.impact for name in self.inventory.files})
+        return cleanup.digest({name: self.impact for name in self.inventory.files})
 
     @property
     def reference(self):
-        return digest({"manifest": self.manifest_hash, "impact": self.impact_hash})
-
-
-@dataclass(frozen=True)
-class Progress:
-    plan_id: str
-    task_id: str
-    decision_id: str
-    attempt_id: str
-    sequence: int
-    completed: frozenset[str]
+        return cleanup.digest({"manifest": self.manifest_hash, "impact": self.impact_hash})
 
 
 def history(db):
@@ -96,12 +81,6 @@ def _current(db, key):
         "ORDER BY a.sequence DESC LIMIT 1", (key,)).fetchone()
 
 
-def _completed(db, plan_id):
-    rows = db.execute("SELECT item_id FROM cleanup_observations WHERE plan_id=? "
-                      "AND observation IN ('removed','absent')", (plan_id,))
-    return frozenset(name for name, in rows)
-
-
 def load(db, key):
     row = _current(db, key)
     if not row:
@@ -129,31 +108,19 @@ def load(db, key):
             raise changed()
     except (TypeError, ValueError, KeyError) as error:
         raise changed() from error
-    return plan, Progress(plan_id, task, decision, attempt, sequence, _completed(db, plan_id))
+    return plan, cleanup.Progress(plan_id, task, decision, attempt, sequence, cleanup.completed(db, plan_id))
 
 
 def _approve(db, plan, channel):
-    task, plan_id, decision = (uuid4().hex for _ in range(3))
-    now = _now()
-    context = json_object(plan.context | {"directories": plan.inventory.directories})
-    db.execute("INSERT INTO tasks(id,target_json,request_json,created_at) VALUES(?,?,?,?)",
-               (task, json_object({"backup_id": plan.target}), json_object({"operation": "backup_cleanup"}), now))
-    db.execute("INSERT INTO plans(id,task_id,kind,reason,context_json,details_json,created_at) "
-               "VALUES(?,?,'maintenance','선택한 백업 정리',?,?,?)",
-               (plan_id, task, context, json_object({"plan_ref": plan.reference}), now))
-    db.execute("INSERT INTO cleanup_plans VALUES(?,?,?,?)",
-               (plan_id, plan.manifest_hash, plan.impact_hash, len(plan.inventory.files)))
+    items = [(name, f"backups/{plan.target}/{name}", file, None, plan.target, plan.impact)
+             for name, file in plan.inventory.files.items()]
+    current = cleanup.approve(db, plan, channel, target={"backup_id": plan.target}, operation="backup_cleanup",
+                              reason="선택한 백업 정리", context=plan.context | {"directories": plan.inventory.directories},
+                              items=items)
     # 중단 중 새 백업이 등록돼도 승인 당시 남기기로 한 사본이 재개 시점까지 필요하다.
     db.execute("INSERT INTO resource_holds(id,task_id,backup_id,reason,created_at) VALUES(?,?,?,?,?)",
-               (plan_id, task, plan.impact["retained"], "정리에 필요한 복원본", now))
-    for name, observed in plan.inventory.files.items():
-        identity = json_object({"identity": observed.identity, "file_id": observed.file_id})
-        db.execute("INSERT INTO cleanup_items VALUES(?,?,'state',?,?,?,?,NULL,?,?)",
-                   (plan_id, name, f"backups/{plan.target}/{name}", identity,
-                    observed.sha256, observed.size, plan.target, json_object(plan.impact)))
-    db.execute("INSERT INTO cleanup_decisions VALUES(?,?,NULL,?,?,'approved',?,?)",
-               (decision, plan_id, plan.manifest_hash, plan.impact_hash, json_object({"channel": channel}), now))
-    return Progress(plan_id, task, decision, "", 0, frozenset())
+               (current.plan_id, current.task_id, plan.impact["retained"], "정리에 필요한 복원본", _now()))
+    return current
 
 
 def claim(db, plan, previous, channel, attempt, assessment):
@@ -163,25 +130,11 @@ def claim(db, plan, previous, channel, attempt, assessment):
         if load(db, plan.target) != (plan, previous):
             raise changed()
         current = previous
-        db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE id=?",
-                   (_now(), previous.attempt_id))
     else:
         if _current(db, plan.target) or not channel:
             raise changed()
         current = _approve(db, plan, channel)
-    now = _now()
-    db.execute("INSERT INTO attempts(id,task_id,plan_id,kind,previous_id,sequence,input_json,state,reason,created_at) "
-               "VALUES(?,?,?,'cleanup',?,?,?,'prepared','승인한 백업과 현재 보호 자료 대조',?)",
-               (attempt, current.task_id, current.plan_id, current.attempt_id or None,
-                current.sequence + 1, json_object({"plan_ref": plan.reference}), now))
-    db.execute("INSERT INTO artifacts VALUES(?,?,?,'assessment','state',?,?)",
-               (attempt, current.plan_id, attempt, f"runs/{attempt}/assessment.json", assessment))
-    if not previous:
-        db.executemany("INSERT INTO cleanup_claims VALUES(?,?,?,?,?,?)",
-                       [(current.plan_id, name, current.decision_id, attempt, attempt, now)
-                        for name in plan.inventory.files])
-    return Progress(current.plan_id, current.task_id, current.decision_id, attempt,
-                    current.sequence + 1, current.completed)
+    return cleanup.begin(db, plan, current, attempt, assessment)
 
 
 def check_attempt(db, plan, progress):
@@ -195,21 +148,11 @@ def check_attempt(db, plan, progress):
     require_unused(db, plan.target)
 
 
-def observe(db, progress, name, result):
-    prior = db.execute("SELECT id FROM cleanup_observations WHERE plan_id=? AND item_id=? ORDER BY rowid DESC LIMIT 1",
-                       (progress.plan_id, name)).fetchone()
-    db.execute("INSERT INTO cleanup_observations VALUES(?,?,?,?,?,?,?,?)",
-               (uuid4().hex, progress.plan_id, name, progress.attempt_id, prior[0] if prior else None, result,
-                json_object({"assessment": progress.attempt_id}), _now()))
-
-
 def finish(db, plan, progress, *, cancel=False):
     if cancel:
         if load(db, plan.target) != (plan, progress):
             raise changed()
-        db.execute("INSERT INTO cleanup_decisions VALUES(?,?,?,?,?,'cancelled',?,?)",
-                   (uuid4().hex, progress.plan_id, progress.decision_id, plan.manifest_hash, plan.impact_hash,
-                    json_object({"channel": "command"}), _now()))
+        cleanup.cancel(db, progress, plan.manifest_hash, plan.impact_hash)
     else:
         check_attempt(db, plan, progress)
         if not db.execute("SELECT 1 FROM observed_cleanups WHERE plan_id=?", (progress.plan_id,)).fetchone():
@@ -221,5 +164,4 @@ def finish(db, plan, progress, *, cancel=False):
                            plan.impact["retained"]))
     if released.rowcount != 1:
         raise changed()
-    db.execute("UPDATE attempts SET state='ended',ended_at=?,revision=revision+1 WHERE id=?",
-               (now, progress.attempt_id))
+    cleanup.end(db, progress)
