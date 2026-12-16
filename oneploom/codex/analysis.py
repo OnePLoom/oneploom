@@ -92,7 +92,8 @@ def _check_project_hooks(host, root, project):
         if source.name == "config.toml":
             inline[event, matcher, command] += 1
     # TOML은 config/read에도 나타난다. 실제 등록으로 확인한 항목만 설정 비교에서 분리한다.
-    for event, groups in (project.get("hooks") or {}).items():
+    configured, state = hooks.configured_hooks(project)
+    for event, groups in configured.items():
         for group in groups:
             for handler in group["hooks"]:
                 if handler["type"] != "command":
@@ -103,7 +104,7 @@ def _check_project_hooks(host, root, project):
         raise _uncertain()
     # 복구의 누락을 여기서 보완하지 않는다. 중복 등록이나 불명확한 조건은 전송 전 보류한다.
     hooks.missing(registered)
-    return entries
+    return entries, state
 
 
 def _check_tools(host, directory, config):
@@ -134,11 +135,12 @@ def inspect_policy(installation, options, root, wiki, directory, model):
             raise _uncertain()
         with MetadataSession(installation.command, root, arguments=args) as host:
             project = host.request("config/read", {"cwd": str(root), "includeLayers": False})["config"]
-            entries = _check_project_hooks(host, root, project)
+            entries, state = _check_project_hooks(host, root, project)
             policy = host.request("configRequirements/read", {})["requirements"]
         with MetadataSession(installation.command, directory, arguments=args) as host:
             config = host.request("config/read", {"cwd": str(directory), "includeLayers": False})["config"]
-            if not config or any((config.get("hooks") or {}).values()):
+            configured, isolated_state = hooks.configured_hooks(config)
+            if not config or any(configured.values()) or isolated_state != state:
                 raise _uncertain()
             if {**config, "hooks": None} != {**project, "hooks": None}:
                 raise _uncertain()

@@ -55,6 +55,22 @@ def recovery(event, command):
     return False
 
 
+def configured_hooks(config):
+    """Codex 설정의 실행 그룹과 훅별 신뢰 기록을 분리한다."""
+    section = config.get("hooks")
+    if section is None:
+        return {}, {}
+    if not isinstance(section, dict):
+        raise ValueError("hooks object")
+    groups = section.copy()
+    state = groups.pop("state", {})
+    if not isinstance(state, dict) or any(not isinstance(entry, dict) for entry in state.values()):
+        raise ValueError("hook state")
+    if any(not isinstance(entries, list) for entries in groups.values()):
+        raise ValueError("hook groups")
+    return groups, state
+
+
 def settings(before, config):
     """두 프로젝트 파일의 유효한 Windows 연결을 원래 그룹과 함께 보관한다."""
     try:
@@ -65,7 +81,8 @@ def settings(before, config):
         if options.get("features", {}).get("hooks") is False:
             raise conflict("Codex", "이 프로젝트에서 훅을 꺼 두었습니다.")
         registered = {}
-        for source in (value.get("hooks", {}), options.get("hooks", {})):
+        inline, _ = configured_hooks(options)
+        for source in (value.get("hooks", {}), inline):
             if not isinstance(source, dict):
                 raise ValueError("hooks object")
             for event, groups in source.items():

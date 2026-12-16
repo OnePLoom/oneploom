@@ -50,6 +50,14 @@ class HookTests(unittest.TestCase):
         self.assertEqual(entries[1], group("startup|resume|clear|compact|fork"))
         self.assertEqual(bundle.hooks(saved, None), saved)
 
+    def test_trust_in_config_is_not_a_registration_in_hooks_json(self):
+        config = b'[hooks.state.existing]\ntrusted_hash="reviewed"'
+        saved = bundle.hooks(None, config)
+        self.assertEqual(saved, bundle.hooks(None, None))
+        self.assertEqual(bundle.hooks(saved, config), saved)
+        with self.assertRaises(Problem):
+            bundle.hooks(b'{"hooks":{"state":{}}}', None)
+
     def test_all_matching_and_split_sources_are_reused(self):
         for matcher in ("*", "", ".*", "^(?:startup|clear|resume|fork|compact)$"):
             existing = group(matcher)
