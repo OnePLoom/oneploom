@@ -59,10 +59,13 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
             with patch("oneploom.commands.reconstruct.profile_mismatch", return_value=True):
                 request = self.query()
                 self.assertEqual((request["required"], request["context_action"]), ("user_context", "lookup"))
-                self.args = self.args[:3] + ["--review", self.number]
-                request = self.query("--input", "-", body="{}")
-                self.assertEqual(request["context_action"], "save_review")
-                self.args = self.args[:3] + ["--draft", self.number]
+                for review in (self.args[:3] + ["--review"], self.review_args):
+                    with self.subTest(scoped="--scope" in review), patch.object(self, "args", review):
+                        request = self.query(self.number)
+                        self.assertEqual(request["required"], "user_context")
+                        self.assertEqual(request["context_action"], "lookup")
+                        request = self.query(self.number, "--input", "-", body="{}")
+                        self.assertEqual(request["context_action"], "save_review")
         self.assertEqual(self.query(code=0)["status"], "unchanged")
         self.assertEqual(self.document.read_bytes(), saved)
 
