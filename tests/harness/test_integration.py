@@ -260,7 +260,9 @@ class IntegrationTests(ConnectedFixture, unittest.TestCase):
 
     def analyze(self, run, *, arguments=()):
         executable = SimpleNamespace(command=("codex.exe",))
-        with patch.object(analysis, "discover_codex", return_value=executable), patch.object(analysis, "run_console", side_effect=run):
+        with (patch.object(analysis, "discover_codex", return_value=executable),
+              patch.object(analysis.host, "check_installation"),
+              patch.object(analysis, "run_console", side_effect=run)):
             return analysis.analyze(self.root, arguments=arguments)
 
     def test_analysis_preserves_model_profile_and_does_not_request_broad_sandbox(self):

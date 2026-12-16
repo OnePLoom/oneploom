@@ -3,15 +3,13 @@
 import ast
 from dataclasses import dataclass
 from hashlib import sha256
-import json
 from pathlib import PurePosixPath
 
 from ..errors import Problem
 from ..releases.versions import version_key
-from ..harness import bundle
+from ..harness import bundle, hook_edits, hooks
 from ..harness.integration import read_source
 from ..plans.validation import json_object
-from ..projects.config import parse_json
 from .merge import conflict, merge, text
 from .origin import Origin, origin
 
@@ -65,30 +63,28 @@ def _instructions(basis, body, template):
 
 
 def _hooks(basis, body, config):
-    if bundle.hooks(body, config) != body:
-        raise conflict(HOOKS, "필수 이벤트의 기존 연결이 없습니다. TOML과 JSON에서 연결을 확인하세요.")
-    new = parse_json(bundle.hooks(None, None).decode())["hooks"]
-    installed = basis.hook_entries
-    entries = parse_json(body.decode("utf-8-sig")).get("hooks", {}) if body else {}
-    result = body
-    for event, old in installed.items():
-        if event not in new or entries.get(event, []).count(old) != 1:
+    value, registered = hooks.settings(body, config)
+    if hooks.missing(registered):
+        raise conflict(HOOKS, "기존 복구 연결에 빠진 조건이 있습니다. TOML과 JSON을 확인하세요.")
+    positions = {}
+    for event, old in basis.hook_entries.items():
+        entries = value.get("hooks", {}).get(event, [])
+        if entries.count(old) != 1 or old not in registered.get(event, []):
             raise conflict(HOOKS, f"{event} 연결이 변경됐습니다. 호출 규격을 확인하세요.")
-        group = new[event][0]
-        if group != old:
-            # 사용자 JSON 전체를 다시 직렬화하지 않는다. 원래 생성한 구간 하나만 치환한다.
-            def fragment(value):
-                return json.dumps(value, indent=2, ensure_ascii=False).replace("\n", "\n      ").encode()
-            # 계획의 키 정렬 순서와 프로젝트 JSON의 실제 표현 순서는 다를 수 있다.
-            original = next(entry for entry in entries[event] if entry == old)
-            previous, candidate = fragment(original), fragment(group)
-            if b"\r\n" in result:
-                previous = previous.replace(b"\n", b"\r\n")
-                candidate = candidate.replace(b"\n", b"\r\n")
-            if result.count(previous) != 1:
-                raise conflict(HOOKS, f"{event}의 원래 등록 구간을 구별할 수 없습니다.")
-            result = result.replace(previous, candidate)
-    return result, {event: new[event][0] for event in installed}
+        positions[event] = entries.index(old)
+        registered[event].remove(old)
+    # 팀이 맡던 조건까지 새 배포본의 전체 패턴으로 덮지 않는다.
+    expected = hooks.missing(registered)
+    if expected.keys() != positions.keys():
+        raise conflict(HOOKS, "기존 설치와 새 배포본에서 맡을 복구 조건이 다릅니다.")
+    changes = []
+    for event, index in positions.items():
+        old, new = basis.hook_entries[event], expected[event]
+        if old["hooks"] != new["hooks"]:
+            raise conflict(HOOKS, f"{event}의 명령이 달라졌습니다. 변경된 명령을 검토하세요.")
+        if old["matcher"] != new["matcher"]:
+            changes.append((("hooks", event, index, "matcher"), new["matcher"]))
+    return (hook_edits.edit(body, changes) if changes else body), expected
 
 
 def validate_asset(name, body):

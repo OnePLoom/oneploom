@@ -6,7 +6,7 @@ import json
 from pathlib import PureWindowsPath
 
 from ..errors import Problem
-from ..harness import bundle
+from ..harness import hook_edits, hooks
 from ..harness.integration import read_source
 from ..installation.edit_records import FileEditJournal
 from ..installation.editing import read_before_image
@@ -85,24 +85,23 @@ def _instructions(name, original, installed, current):
 
 
 def _hooks(basis, original, installed, current, config):
-    value, registered = bundle.hook_settings(current, config)
+    value, registered = hooks.settings(current, config)
     earlier = parse_json(original.decode("utf-8-sig")) if original else {}
     groups = value.get("hooks", {})
+    changes = []
     for event, entry in basis.hook_entries.items():
-        if len(registered.get(event, [])) != 1 or groups.get(event, []).count(entry) != 1:
+        if groups.get(event, []).count(entry) != 1 or entry not in registered.get(event, []):
             raise conflict(HOOKS)
-        groups[event].remove(entry)
-        if not groups[event] and event not in earlier.get("hooks", {}):
+        if len(groups[event]) == 1 and event not in earlier.get("hooks", {}):
+            changes.append((("hooks", event), None))
             del groups[event]
-    if not groups and "hooks" not in earlier:
-        value.pop("hooks", None)
-    if current == installed or value == earlier:
+        else:
+            changes.append((("hooks", event, groups[event].index(entry)), None))
+    if current == installed:
         return original
-    # 새로 추가된 설정과 사용자 이벤트는 남긴다.
-    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
-    if b"\r\n" in current:
-        text = text.replace("\n", "\r\n")
-    return text.encode("utf-8-sig" if current.startswith(b"\xef\xbb\xbf") else "utf-8")
+    if not groups and "hooks" not in earlier:
+        changes = [(("hooks",), None)]
+    return hook_edits.edit(current, changes)
 
 
 def compare_detach(root, *, pending=None):
@@ -151,7 +150,7 @@ def compare_detach(root, *, pending=None):
     if (set(basis.assets) - seen) or (basis.hook_entries and HOOKS not in seen):
         raise conflict("설치 범위")
     if HANDLER in changes and changes[HANDLER] is None:
-        _, remaining = bundle.hook_settings(changes.get(HOOKS, bodies[HOOKS]), bodies[CONFIG])
+        _, remaining = hooks.settings(changes.get(HOOKS, bodies[HOOKS]), bodies[CONFIG])
         if remaining:
             raise Problem("detach_handler_in_use", "사용자가 등록한 훅이 복구 처리기를 사용합니다. "
                           "프로젝트의 hooks.json과 config.toml에서 해당 연결을 먼저 확인하세요.", 3)

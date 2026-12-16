@@ -4,9 +4,10 @@ from argparse import Namespace
 import json
 
 from ..errors import Problem
-from ..harness import analysis, installation, integration
+from ..harness import analysis, host, installation, integration
 from ..installation.editing import retry_copies
 from ..projects.connect import cleanup_request, resume_connection
+from ..projects.loading import load_connection
 from .arguments import parse_args
 from .connect import run as connect_run
 from .prompts import cleanup_notice, confirm
@@ -133,11 +134,16 @@ def run(root, args, stream, output, *, connected=False):
         if not args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2), file=output)
         return result, 0
+    if expected_settings is not None:
+        executable, settings = analysis.environment(load_connection(root), getattr(args, "codex", None),
+                                                    getattr(args, "forwarded", ()))
     evidence = data.get("evidence")
     recovery = data.get("recovery_ref")
 
     while True:
         try:
+            if expected_settings is not None and evidence and not plan.started:
+                host.check_installation(executable, root, settings, scope["change"]["context"]["distribution"]["hooks"])
             with Progress(output, enabled=not args.json) as progress:
                 applied = installation.apply(root, plan.reference(), evidence=evidence, recovery=recovery, explainers=explainers,
                                              progress=None if args.json else progress.update)
@@ -174,6 +180,8 @@ def run(root, args, stream, output, *, connected=False):
                     for change in review["edits"]:
                         print(f"\n파일: {change['path']}\n변경 전:\n{change['before'] or '(하단 추가)'}"
                               f"\n변경 후:\n{change['after']}\n이유: {change['reason']}\n영향: {change['impact']}", file=output)
+                for event, group in scope["change"]["context"]["distribution"].get("hooks", {}).items():
+                    print(f"  {event} 복구 추가 조건: {group['matcher']} (기존 항목 유지)", file=output)
                 for change in result["changes"]:
                     print(f"  {'추가' if change['action'] == 'create' else '검토한 범위 변경'}: {change['path']}", file=output)
                 print("기존 개인 자산과 설정은 보존합니다. 기기별 경로와 설치 기준은 Git에서 제외한 로컬 DB에 저장합니다.", file=output)
@@ -186,6 +194,17 @@ def run(root, args, stream, output, *, connected=False):
     if not scope["request"].get("extension"):
         message = ("하네스 파일을 준비하고 다시 읽어 확인했습니다. Codex에서 프로젝트 신뢰와 /hooks의 "
                    "OnepLoom 항목을 확인해 주세요. 호스트 승인과 실제 AI 사용은 아직 확인하지 않았습니다.")
+    if expected_settings is not None:
+        try:
+            pending = host.check_installation(executable, root, settings, None)
+            message = "하네스 파일을 저장하고 Codex에 등록된 훅과 스킬을 확인했습니다."
+            if pending:
+                result["hook_review"] = pending
+                message += f" Codex /hooks에서 {', '.join(pending)}의 출처와 명령을 확인하고 신뢰 여부를 직접 결정하세요."
+            message += " 실제 이벤트 실행은 아직 확인하지 않았습니다."
+        except Problem as error:
+            return result | {"stage": "host", "status": "needs_input", "reason": error.reason,
+                             "message": "파일은 저장했습니다. Codex의 실제 등록을 확인하지 못했습니다. " + str(error)}, 3
     if scope["request"].get("explainers"):
         message += (" 설명 스킬을 준비했습니다. Codex에서 $oneploom-explain 뒤에 주제와 독자를 알려 주세요. "
                     "WIKI 문서는 요청할 때만 작성합니다.")

@@ -61,6 +61,21 @@ class ComparisonTests(UpdateFixture, unittest.TestCase):
         self.assertEqual(plan.after[".codex/hooks.json"], before.replace(b"startup|resume|clear|compact|fork", b"startup|resume"))
         self.assertEqual(hooks.read_bytes(), before)
 
+    def test_partial_team_registration_is_not_expanded_over_the_next_update(self):
+        config = self.root / ".codex/config.toml"
+        config.parent.mkdir()
+        original = (b'[[hooks.SessionStart]]\nmatcher="startup"\n[[hooks.SessionStart.hooks]]\n'
+                    b'type="command"\ncommand="oneploom followup session-start"\n')
+        config.write_bytes(original)
+        self.install()
+        plan = compare(self.root, self.release)
+        self.assertEqual(plan.source["hooks"]["SessionStart"]["matcher"], "resume|clear|compact|fork")
+        self.assertNotIn(".codex/hooks.json", plan.after)
+        self.assertEqual(config.read_bytes(), original)
+        config.write_bytes(original.replace(b"startup", b"startup|fork"))
+        with self.assertRaises(Problem):
+            compare(self.root, self.release)
+
     def test_missing_file_and_changed_instruction_priority_are_not_repaired(self):
         self.install()
         override = self.root / "AGENTS.override.md"

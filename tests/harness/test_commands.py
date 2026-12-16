@@ -134,7 +134,9 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
     def test_pending_candidate_requires_the_same_analysis_settings_and_completed_install_does_not(self):
         def analyze(root, **options):
             return replace(reviewed(root), settings_key=analysis.settings_key(options["arguments"]))
-        with patch("oneploom.commands.initialize.analysis.analyze", side_effect=analyze) as called:
+        with (patch("oneploom.commands.initialize.analysis.analyze", side_effect=analyze) as called,
+              patch.object(analysis, "environment", return_value=(("codex",), ("--profile=team",))),
+              patch.object(analysis.host, "check_installation", return_value=["SessionStart"]) as check):
             code, out = self.invoke(["init", "--prepare", "--json", "--", "--profile=team"])
             self.assertEqual(code, 0, out)
             reference = json.loads(out)["plan_ref"]
@@ -146,9 +148,11 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
             self.assertFalse((self.root / "AGENTS.md").exists())
             code, out = self.invoke(args + ["--profile=team"], data)
             self.assertEqual(code, 0, out)
+            self.assertEqual(json.loads(out)["hook_review"], ["SessionStart"])
             code, out = self.invoke(["init", "--json", "--", "--profile=other"])
             self.assertEqual(code, 0, out)
             self.assertEqual(called.call_count, 1)
+            self.assertEqual(check.call_count, 2)
 
     def test_invalid_forwarded_target_does_not_start_analysis_or_install_assets(self):
         with patch("oneploom.commands.initialize.analysis.analyze") as called:
