@@ -119,6 +119,23 @@ class AnalysisPolicyTests(unittest.TestCase):
             self.assertIn("--inspect", str(held.exception))
         self.process.assert_not_called()
 
+    def test_trust_record_is_not_an_active_hook_and_must_match_in_both_locations(self):
+        initial = self.inspect()
+        state = {"state": {"project-hook": {"trusted_hash": "reviewed"}}}
+        self.config["hooks"] = state
+        approved = self.inspect()
+        self.assertNotEqual(approved.environment, initial.environment)
+        item = {"enabled": True, "source": "project", "eventName": "sessionStart", "handlerType": "command",
+                "isManaged": False, "command": "oneploom followup session-start", "trustStatus": "trusted",
+                "sourcePath": str(self.folder / "proj/.codex/hooks.json")}
+        self.project_hooks = [item]
+        self.assertNotEqual(self.inspect().environment, approved.environment)
+        with patch.object(self, "hooks", [item]), self.assertRaises(Problem):
+            self.inspect()
+        for other in ({}, {"state": []}, {"state": {"project-hook": "invalid"}}):
+            with self.subTest(other=other), patch.object(self, "project", dict(self.config, hooks=other)), self.assertRaises(Problem):
+                self.inspect()
+
     def test_inline_recovery_must_match_effective_command_and_other_settings(self):
         cmd = "oneploom followup pre-compact"
         handler = {"type": "command", "command": "other", "commandWindows": cmd}
