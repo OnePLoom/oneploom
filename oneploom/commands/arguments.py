@@ -155,7 +155,7 @@ def parse_args(argv):
     backup_actions = backup.add_subparsers(dest="action", required=True)
     for name, purpose in (("create", "현재 복구 자료를 보관하거나 중단된 생성을 재개"),
                           ("list", "등록한 백업과 중단·정리 상태 확인"),
-                          ("cleanup", "선택한 이전 백업 하나의 영향 확인과 정리"),
+                          ("cleanup", "이전 백업 하나 또는 해제한 설치의 수정 전 사본 확인과 정리"),
                           ("verify", "별도 위치에 복원해 검사하고 현용 DB와 원본 유지")):
         action = backup_actions.add_parser(name, help=purpose, description=purpose, allow_abbrev=False)
         action.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
@@ -164,7 +164,9 @@ def parse_args(argv):
         if name == "verify":
             action.add_argument("identifier", nargs="?", metavar="ID", help="목록의 백업 ID. 생략하면 마지막 등록본")
         if name == "cleanup":
-            action.add_argument("identifier", metavar="ID", help="목록에서 고른 이전 백업 하나")
+            target = action.add_mutually_exclusive_group(required=True)
+            target.add_argument("identifier", nargs="?", metavar="ID", help="목록에서 고른 이전 백업 하나")
+            target.add_argument("--edits", action="store_true", help="해제가 확인된 이전 설치의 수정 전 사본")
             mode = action.add_mutually_exclusive_group()
             mode.add_argument("--check", action="store_true", help="정리 대상과 남길 복원본만 확인")
             mode.add_argument("--apply", action="store_true", help="--input으로 전달한 확인 범위만 적용")
@@ -225,7 +227,7 @@ def parse_args(argv):
                 parser.error("codex")
             args.codex = args.codex[0]
         if args.command == "backup" and args.action == "cleanup":
-            if not re.fullmatch("[0-9a-f]{32}", args.identifier):
+            if not args.edits and not re.fullmatch("[0-9a-f]{32}", args.identifier):
                 raise Problem("invalid_backup_id", "oneploom backup list에서 정리할 백업 ID 하나를 선택하세요.", 2)
             if args.apply != bool(args.input) or args.input and (len(args.input) != 1 or not args.input[0].strip()):
                 parser.error("cleanup input")

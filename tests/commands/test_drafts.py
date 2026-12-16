@@ -52,6 +52,9 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.query("--apply", terminal=Terminal(""), code=0)
         self.assertFalse(work.exists())
         self.assertTrue(work.with_name("before").exists())
+        with self.tx() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM resource_holds WHERE artifact_id IS NOT NULL "
+                                       "AND released_at IS NULL").fetchone())
         self.assertEqual(self.document.read_bytes(), written)
 
     def test_questions_remain_resumable_after_a_correction_and_an_independent_write(self):

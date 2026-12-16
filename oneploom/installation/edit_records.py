@@ -307,6 +307,10 @@ class FileEditJournal:
             return
         db.execute("INSERT INTO artifacts VALUES(?,?,?,'before_image','state',?,?)",
                    (artifact_id, attempt[1], self.attempt_id, path, backup.sha256))
+        # 설치 시점의 원문과 WIKI 분석 원문은 파일 저장을 마친 뒤에도 다시 읽는다.
+        purpose = "하네스 해제 원본" if intent["target"] == "code" else "WIKI 복원 원문"
+        db.execute("INSERT INTO resource_holds(id,task_id,artifact_id,reason,created_at) VALUES(?,?,?,?,?)",
+                   ("edit:" + artifact_id, attempt[0], artifact_id, purpose, datetime.now(timezone.utc).isoformat()))
         order = db.execute("SELECT coalesce(max(write_order),0)+1 FROM attempt_files WHERE task_id=?", (attempt[0],)).fetchone()[0]
         db.execute("INSERT INTO attempt_files(attempt_id,change_id,slot,task_id,write_order,root,path,before_presence,"
                    "before_artifact_id,after_presence,after_sha256,observation) VALUES(?,?,'target',?,?,?,?,'file',?,'file',?,'pending')",
