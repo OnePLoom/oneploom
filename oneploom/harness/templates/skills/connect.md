@@ -20,7 +20,7 @@ oneploom connect --apply --chat --input - --json
 
 1. 준비 결과가 `local_setup_confirmation_required`이면 새 작업 사본의 첫 연결인지 확인한다. 사용자가 이를 명시한 경우에만 같은 입력에 `"initialize_local":true`를 추가해 준비한다. 유실·손상이나 불확실한 기록을 초기화하지 않는다.
 2. `stage=connection`, `status=ready`이면 같은 연결이다. 승인이나 적용 없이 아래 사용 단계로 간다. `stage=plan`의 `review_ref`는 저장 전 후보다.
-3. 실제 프로젝트, 이전 → 새 경로, 이 사본에만 저장되고 이전 문서와 복원 기록은 옮기지 않는다는 점을 보여 주고 결정을 기다린다. `wiki_replaced=true`이면 같은 경로에 생긴 다른 폴더임을 알린다. 요청 자체나 침묵을 승인으로 간주하지 않는다.
+3. 실제 프로젝트, 이전 → 새 경로와 `message`를 보여 준다. `create_wiki=true`이면 빈 폴더 하나를 만들고 연결해도 되는지 함께 묻는다. 내부 문서는 Git에 포함될 수 있다. `wiki_replaced=true`이면 같은 자리에 생긴 다른 폴더임을 알린다. 연결은 이 작업 사본에만 저장하며 문서와 복원 기록을 옮기지 않는다. 요청 자체나 침묵을 승인으로 간주하지 않는다.
 4. 사용자가 해당 후보를 확인한 뒤에만 적용 명령에 `review_ref` 값을 그대로 담고, `decision`(승인 `approved` 또는 취소 `cancelled`), `evidence`(`{"channel":"agent","response":"승인해"}`처럼 실제 결정 문구만)를 함께 전달한다. 실행 승인과 연결 동의는 별개다. 대화 전문이나 비밀값은 남기지 않는다. 후보가 달라졌거나 원본이 불확실하면 이전 승인을 쓰지 않는다. 적용 결과를 잃었으면 `oneploom connect --preview --json`으로 현재 연결부터 확인한다.
 5. `connection_plan_pending` 또는 이전 계획의 취소 요청이면 `oneploom connect --cancel --chat --json`으로 미적용 대상을 조회한다. `needs_input`과 `review_ref`가 있으면 대상을 확인받고 그 참조에는 취소만 적용한다. `cancelled`(종료 4)이면 기존 연결을 보존하고 멈춘다. 다른 위치로 바꿔 달라는 요청도 있었다면 새 후보부터 준비한다.
 

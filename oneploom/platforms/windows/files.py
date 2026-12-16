@@ -140,6 +140,17 @@ def directory_identity(path: Path, *, operating_root=False) -> str:
         return _observed_identity(file_api(), handle)
 
 
+@contextmanager
+def protected_parent(path: Path):
+    """아직 없는 대상도 부모를 고정한 동안 같은 폴더에만 생성할 수 있도록 식별값을 제공한다."""
+    check_file_path(path)
+    api = file_api()
+    with protected_parents(api, path) as handle:
+        if handle is None:
+            raise Problem("unsupported_file_location", "운영 루트 자체를 새로 만들 수 없습니다.", 5)
+        yield _observed_identity(api, handle)
+
+
 def _observed_identity(api, handle):
     """열린 파일/폴더의 식별과 생성 시각을 같은 형식으로 묶는다."""
     identity = file_identity(api, handle)

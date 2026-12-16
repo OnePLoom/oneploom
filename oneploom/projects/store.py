@@ -51,13 +51,17 @@ def read_move_source(db, root):
 def approved_wiki_identity(db, saved):
     """현용 변경 번호에 대응하는 완료 기록만 사용한다. 최근 시각이나 같은 이름으로 추정하지 않는다."""
     row = db.execute(
-        "SELECT json_extract(p.context_json,'$.wiki_identity') "
+        "SELECT json_extract(p.context_json,'$.wiki_identity'),json_extract(p.context_json,'$.wiki_parent_identity'),"
+        "p.id,json_extract(a.input_json,'$.decision_id') "
         "FROM attempt_connections c JOIN attempts a ON a.id=c.attempt_id "
         "JOIN plans p ON p.id=a.plan_id JOIN tasks t ON t.id=a.task_id "
         "WHERE c.after_revision=? AND a.kind='apply' AND a.state='ended' "
         "AND json_extract(c.after_json,'$.wiki_path')=? AND json_extract(t.target_json,'$.project_id')=?",
         (saved.revision, saved.values["wiki_path"], saved.project_id),
     ).fetchone()
+    if row is not None and row[0] is None and _is_identity(row[1]):
+        row = db.execute("SELECT wiki_identity FROM wiki_creations WHERE plan_id=? AND decision_id=?",
+                         (row[2], row[3])).fetchone()
     if row is None or not _is_identity(row[0]):
         raise Problem("invalid_connection_state", "현재 WIKI와 연결 당시의 확인 기록이 일치하지 않습니다. "
                       "기존 기록을 보존하고 이 작업 사본의 연결과 복구 상태를 확인해 주세요.", 3)
@@ -151,10 +155,13 @@ def parse_connection_change(scope):
         change, = plan["changes"]
         unit, = plan["units"]
         windows_path(plan["target"]["project_root"], absolute=True)
+        identity_key = "wiki_parent_identity" if "wiki_parent_identity" in context else "wiki_identity"
+        if identity_key == "wiki_parent_identity" and (before or revision != 0):
+            raise ValueError("creation requires an empty initial connection")
         if (type(revision) is not int or not 0 <= revision < 2**63 - 1
                 or set(plan["target"]) != {"project_id", "project_root"}
-                or set(context) != {"connection_revision", "before", "wiki_identity"}
-                or not _is_identity(context["wiki_identity"])
+                or set(context) != {"connection_revision", "before", identity_key}
+                or not _is_identity(context[identity_key])
                 or set(details) != {"after"}
                 or set(plan["request"]) != {"operation", "wiki_path"}
                 or plan["request"]["operation"] != "wiki.connect"

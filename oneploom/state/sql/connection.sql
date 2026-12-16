@@ -18,3 +18,18 @@ CREATE TABLE project_moves (
     state_path TEXT NOT NULL CHECK (length(state_path) > 0),
     catalog_pending INTEGER NOT NULL CHECK (catalog_pending IN (0, 1))
 );
+
+-- 없던 WIKI는 계획에 부모만 기록할 수 있다. 생성한 폴더의 식별은 해당 승인에만 연결한다.
+CREATE TABLE wiki_creations (
+    plan_id TEXT PRIMARY KEY NOT NULL,
+    decision_id TEXT NOT NULL,
+    wiki_identity TEXT NOT NULL CHECK (typeof(wiki_identity) = 'text' AND
+        length(wiki_identity) = 64 AND wiki_identity NOT GLOB '*[^0-9a-f]*'),
+    FOREIGN KEY (plan_id, decision_id) REFERENCES plan_decisions(plan_id, id)
+);
+CREATE TRIGGER wiki_creations_immutable BEFORE UPDATE ON wiki_creations BEGIN
+    SELECT RAISE(ABORT, 'WIKI 생성 기록은 변경할 수 없습니다');
+END;
+CREATE TRIGGER wiki_creations_preserve BEFORE DELETE ON wiki_creations BEGIN
+    SELECT RAISE(ABORT, 'WIKI 생성 기록은 삭제할 수 없습니다');
+END;
