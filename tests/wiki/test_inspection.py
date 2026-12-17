@@ -18,6 +18,21 @@ from tests.projects.fixtures import ConnectionFixture
 
 
 class InputTests(unittest.TestCase):
+    def test_comment_and_local_expressions_do_not_exempt_other_values(self):
+        expressions = (" * Basic description of the interface", "// other basic properties of a class",
+                       "for (String token : parts) {", "return (token == null ? 0 : token.size());",
+                       "Object token = parser.readAs(Map.class);", "token = line.substring(start, end);")
+        for source in expressions:
+            with self.subTest(source=source):
+                self.assertIsNone(check_content(source.encode()))
+                self.assertEqual(check_content((source + " token = 'demo'").encode()), Finding.SENSITIVE)
+        for source in ("// Authorization: Basic abcdefgh in the example", "* Basic dXNlcjpwYXNz in the example",
+                       "// Bearer abcdefgh in the example", "Basic description of the interface",
+                       "token == 'demo'", 'token = parser.read("demo");', 'config.token = part.read(value);',
+                       "token: abcdefgh", "access_token = item.read(name);", "* Basic description of the Bearer example-only"):
+            with self.subTest(source=source):
+                self.assertEqual(check_content(source.encode()), Finding.SENSITIVE)
+
     def test_inspection_and_history_are_explicit(self):
         for options in (["--inspect"], ["--history", "1"], ["--preview", "--history", "1"],
                         ["--inspect", "--scope", ".", "--history", "0"],
