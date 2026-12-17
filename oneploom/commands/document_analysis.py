@@ -61,8 +61,8 @@ class Work:
     def _request(self, number):
         # 아직 착수하지 않는 모든 문서의 원문 묶음을 메모리에 복제하지 않는다.
         job = self.requests[number]
-        body, groups = part_analysis.prepare(job.sources if job else self.sources, work=self, job=job)
-        return Request(number, details.DOCUMENT if job else details.ROUTING, body, job, groups)
+        schema, body, groups = part_analysis.prepare(job.sources if job else self.sources, work=self, job=job)
+        return Request(number, schema, body, job, groups)
 
     def reference(self, request):
         return details.request_ref(self.entry.input_ref, request.schema, request.prompt)

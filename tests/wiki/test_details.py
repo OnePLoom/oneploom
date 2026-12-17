@@ -4,7 +4,7 @@ import copy
 import unittest
 
 from oneploom.errors import Problem
-from oneploom.wiki import detail_changes, detail_review, details
+from oneploom.wiki import detail_changes, detail_review, details, requirements
 
 
 class DetailsTests(unittest.TestCase):
@@ -25,6 +25,23 @@ class DetailsTests(unittest.TestCase):
             for n in (1, 2)]}
         self.item = {"basis": "documented", "statement": "실행 시간은 밀리초 단위입니다.", "related": [1],
                      "evidence": [{"source": 3, "line": 4, "quote": "milliseconds"}]}
+
+    def test_only_sent_sources_can_support_a_document_or_code_claim(self):
+        code, _, wiki = self.sources
+        history = dict(code, root="history")
+        for sources, excluded in (([code], "documented"), ([history], "documented"), ([wiki], "observed")):
+            with self.subTest(root=sources[0]["root"]):
+                schema = requirements.evidence_schema(details.DOCUMENT, sources)
+                bases = schema["properties"]["items"]["items"]["properties"]["basis"]["enum"]
+                self.assertEqual(set(bases), set(requirements.Basis) - {excluded})
+        both = requirements.evidence_schema(details.DOCUMENT, [code, wiki])
+        self.assertEqual(set(both["properties"]["items"]["items"]["properties"]["basis"]["enum"]),
+                         set(requirements.Basis))
+        job = details.Job(1, None, [], [code], [])
+        item = {"basis": "documented", "statement": "제한은 10입니다.", "related": [],
+                "evidence": [{"source": 1, "line": 1, "quote": "limit = 10"}]}
+        with self.assertRaisesRegex(Problem, "WIKI 인용"):
+            details.check_document({"items": [item]}, job)
 
     def test_explainer_is_only_a_target_for_an_explicit_document(self):
         self.sources[2]["references"] = [{"role": "explainer", "scope": "api"}]

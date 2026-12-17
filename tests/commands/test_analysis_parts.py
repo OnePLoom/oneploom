@@ -5,7 +5,6 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.wiki import details
-from oneploom.wiki.requirements import SCHEMA
 from tests.commands.requirements_fixture import RequirementsFixture
 
 
@@ -19,7 +18,8 @@ class AnalysisPartsTests(RequirementsFixture, unittest.TestCase):
     def respond(self, *args):
         schema, prompt = args[-2:]
         self.assertNotIn(b"EXCLUDED_", prompt)
-        start = b'{"sources":' if schema == SCHEMA else b'{"targets":'
+        requirements = "source_checks" in schema["properties"]
+        start = b'{"sources":' if requirements else b'{"targets":'
         data = json.loads(prompt[prompt.index(start):])
         source, = data["sources"]
         n = source["source"]
@@ -29,10 +29,13 @@ class AnalysisPartsTests(RequirementsFixture, unittest.TestCase):
                                     sources=[n], related=[n], standalone=False,
                                     status="needed" if i == 0 else "insufficient")
                                for i, row in enumerate(data["targets"])]}, {"input_tokens": 3}
+        allowed = schema["properties"]["items"]["items"]["properties"]["basis"]["enum"]
+        self.assertEqual("documented" in allowed, source["root"] == "wiki")
+        self.assertEqual("observed" in allowed, source["root"] == "code")
         item = {"basis": "observed" if n == 1 else "documented",
                 "statement": f"{n}번의 시간은 100밀리초입니다.",
                 "evidence": [{"source": n, "line": n, "quote": "100"}]}
-        if schema == SCHEMA:
+        if requirements:
             return {"items": [item], "source_checks": []}, {"input_tokens": 4}
         return {"items": [dict(item, related=[n])]}, {"input_tokens": 5}
 
@@ -72,6 +75,30 @@ class AnalysisPartsTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(result["usage"]["input_tokens"], 8)
         self.assertEqual(self.calls, [1, 2])
         self.assertEqual(self.send.call_count, 3)
+
+    def test_invalid_link_reports_cost_and_retries_only_the_failed_part(self):
+        def invalid(*args):
+            response, cost = self.respond(*args)
+            if len(self.calls) == 2:
+                response["source_checks"].append({
+                    "role": "context", "related": [], "reason": "PRIVATE_REPLY",
+                    "evidence": response["items"][0]["evidence"][0]})
+            return response, cost
+
+        self.send.side_effect = invalid
+        failure = self.query("--approve-analysis", self.query()["analysis_ref"])
+        self.assertEqual(failure["stage"], "analysis_rejected")
+        self.assertEqual(failure["progress"]["received"], 1)
+        self.assertIn("1/2", failure["message"])
+        self.assertIn("--retry", failure["message"])
+        self.assertEqual(failure["usage"]["input_tokens"], 8)
+        self.assertIn("미확인", failure["message"])
+        self.assertNotIn("PRIVATE_REPLY", str(failure))
+        self.assertEqual(self.query()["reason"], "analysis_pending")
+        offer = self.query("--retry")
+        result = self.query("--retry", "--approve-analysis", offer["analysis_ref"], code=0)
+        self.assertEqual(self.calls, [1, 2, 2])
+        self.assertEqual(len(result["items"]), 2)
 
     def test_all_parts_without_evidence_remain_reviewable_without_another_send(self):
         self.send.side_effect = lambda *_: ({"items": [], "source_checks": []}, {"input_tokens": 3})

@@ -11,6 +11,7 @@ from oneploom.codex.analysis import Policy
 from oneploom.errors import Problem
 from oneploom.platforms.windows import files
 from oneploom.projects import git
+from oneploom.wiki import details, requirements
 from tests.commands.test_reconstruction_plan import CATALOG
 from tests.projects.fixtures import ConnectionFixture
 from tests.test_cli import Terminal
@@ -50,6 +51,11 @@ class RequirementsFixture(ConnectionFixture):
                                      "evidence": [{"source": 1, "line": 1, "quote": "limit = 100"}]}]}
         self.send = self.enterContext(patch("oneploom.codex.analysis.analyze",
                                             return_value=(self.candidate, {"input_tokens": 135})))
+
+    def assert_document_request(self, schema, prompt):
+        # 문서별 실제 전송 범위에 맞는 응답 형식을 골랐는지 대조한다.
+        data = json.loads(prompt[prompt.index(b'{"targets":'):])
+        self.assertEqual(schema, requirements.evidence_schema(details.DOCUMENT, data["sources"]))
 
     def workspace_only(self):
         """Codex가 허용한 프로젝트와 WIKI 밖의 상위 폴더는 열 수 없다."""

@@ -2,10 +2,9 @@
 
 from dataclasses import replace
 import json
-import re
 
 from ..errors import Problem
-from . import configuration, details, requirements
+from . import citations, configuration, details, requirements
 
 
 # 모델의 문맥 크기로 간주하지 않는다. 원문 외에 지시, 출력, 근거 좌표를 위한 여유를 둔다.
@@ -24,7 +23,11 @@ def _large():
 
 
 def _size(source):
-    return len(json.dumps(source, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+    size = len(json.dumps(source, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+    # 분할이 이미 필요한 큰 원문은 조각을 나눌 때만 번호를 센다.
+    if size <= SOURCE_BYTES:
+        size += sum(len(prefix) for prefix, _ in citations.numbered_lines(source))
+    return size
 
 
 def _segments(source, capacity):
@@ -34,11 +37,8 @@ def _segments(source, capacity):
     # 한 줄을 자르면 원문 인용을 확인할 수 없다. 줄바꿈과 첫 줄 번호를 그대로 유지한다.
     budget = capacity - _size(dict(source, text="")) - 16
     first, size, lines = source["first"], 0, []
-    for match in re.finditer(r"[^\r\n]*(?:\r\n?|\n|$)", source["text"]):
-        line = match[0]
-        if not line:
-            break
-        cost = len(json.dumps(line, ensure_ascii=False).encode()) - 2
+    for prefix, line in citations.numbered_lines(source):
+        cost = len(prefix) + len(json.dumps(line, ensure_ascii=False).encode()) - 2
         if lines and size + cost > budget:
             yield dict(source, text="".join(lines), first=first)
             first, size, lines = first + len(lines), 0, []
@@ -134,8 +134,6 @@ def check(response, sources, *, work=None, job=None):
     allowed = {s["source"] for s in sources}
     visible = set(_visible(work.saved, sources))
     if job is not None:
-        if response == {"items": []}:
-            return response
         related = sorted(visible.intersection(job.related))
         return details.check_document(response, replace(job, sources=sources, related=related))
     goals = local_goals(work.goals, sources)

@@ -9,7 +9,6 @@ from unittest.mock import patch
 from oneploom.installation import editing
 from oneploom.wiki import details
 from oneploom.wiki.mapping import locate_documents
-from oneploom.wiki.requirements import SCHEMA
 from tests.commands.requirements_fixture import RequirementsFixture
 from tests.test_cli import Terminal
 
@@ -27,7 +26,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
 
     def respond(self, *args):
         schema, prompt = args[-2:]
-        if schema == SCHEMA:
+        if "source_checks" in schema["properties"]:
             return self.candidate, {}
         if schema == details.ROUTING:
             routes = []
@@ -37,7 +36,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
                                "sources": [1], "related": [1], "reason": "구현을 대조합니다.",
                                "owner": next(iter(goal["existing"]), 0), "standalone": goal["role"] == "contract"})
             return {"routes": routes}, {}
-        self.assertEqual(schema, details.DOCUMENT)
+        self.assert_document_request(schema, prompt)
         kind = int(b'"role":"contract"' in prompt.split(b'"requirements"')[0])
         item = {**self.candidate["items"][0], "statement": self.changes[kind], "related": [1]}
         return {"items": [item, *self.extra]}, {}
@@ -89,7 +88,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
     def test_one_document_cannot_cover_a_missing_link_in_another(self):
         def missing(*args):
             response, usage = self.respond(*args)
-            if args[-2] == details.DOCUMENT and b'"role":"contract"' in args[-1]:
+            if args[-2]["properties"].keys() == details.DOCUMENT["properties"].keys() and b'"role":"contract"' in args[-1]:
                 response["items"][0]["related"] = []
             return response, usage
 
@@ -116,7 +115,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
 
         def conflicting(*args):
             response, usage = self.respond(*args)
-            if args[-2] == details.DOCUMENT:
+            if args[-2]["properties"].keys() == details.DOCUMENT["properties"].keys():
                 if b'"role":"contract"' in args[-1]:
                     response["items"] = [{"statement": "표시 시간 100밀리초와 실제 시간 200밀리초가 다르다.",
                                           "basis": "conflict", "related": [1], "evidence": [

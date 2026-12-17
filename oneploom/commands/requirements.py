@@ -23,7 +23,7 @@ from ..wiki.changes import Changes
 from ..wiki.feedback import Decision, review_changed
 from ..wiki.history import MAX_HISTORY_LIMIT
 from ..wiki.inspection import Inspection, recheck_inputs
-from ..wiki.requirements import Materials, SCHEMA, SourceRole, record, review
+from ..wiki.requirements import Materials, SourceRole, record, review
 from ..wiki.resumption import ReviewScope, check_answers, open_items
 from ..wiki.selection import Choices, document_choices
 from ..wiki.sources import SourceInventory
@@ -232,13 +232,22 @@ def _review_progress(summary, feedback, opinions, scope):
             "saved_scope": scope is not None, "can_resume": scope is not None and bool(open_items(feedback))}
 
 
-def _rejected_candidate(error, usage):
+def _rejected_candidate(error, usage, *, progress=None):
     counts = usage or {}
-    message = (f"{error} 입력 {counts.get('input_tokens', '미확인')} · 출력 {counts.get('output_tokens', '미확인')} 토큰. "
-               "후보를 저장하거나 자동 재전송하지 않았습니다. 같은 범위로 --review에서 기록을 확인하세요. "
-               "추가 비용을 감수하고 다시 분석하려면 원래 복원 명령에 --retry를 붙이세요.")
-    return {"operation": "wiki.reconstruct", "stage": "analysis_rejected", "status": "needs_input",
-            "reason": error.reason, "message": message, "usage": usage}, error.code
+    tokens = [counts.get(key) for key in ("input_tokens", "output_tokens")]
+    inputs, outputs = [value if value is not None else "미확인" for value in tokens]
+    result = {"operation": "wiki.reconstruct", "stage": "analysis_rejected", "status": "needs_input",
+              "reason": error.reason, "usage": usage}
+    if progress:
+        result["progress"] = progress.summary()
+        action = (f"검사를 통과한 {progress.received}/{progress.total}개 묶음은 보관했습니다. "
+                  "실패한 묶음만 다시 보내려면")
+    else:
+        action = "후보를 저장하지 않았습니다. 다시 분석하려면"
+    result["message"] = (f"{error} 이번 실행은 입력 {inputs} · 출력 {outputs} 토큰입니다. "
+                         f"자동 재전송하지 않았습니다. 같은 범위로 --review에서 기록을 확인하세요. {action} "
+                         "원래 복원 명령에 --retry를 붙이세요. 추가 비용이 듭니다.")
+    return result, error.code
 
 
 def _result(saved, materials, choice, entry, *, reused, groups):
@@ -399,10 +408,10 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
     return result, code
 
 
-def _input_reference(source_ref, choice, policy, prompt, context, parent):
+def _input_reference(source_ref, choice, policy, schema, prompt, context, parent):
     # 표시명과 후속 문서 착수량이 달라져도 같은 분석이다.
     values = [source_ref, [choice[key] for key in ("model_id", "model", "effort", "authentication")],
-              context.account_key if context else None, policy.fingerprint, SCHEMA, sha256(prompt).hexdigest()]
+              context.account_key if context else None, policy.fingerprint, schema, sha256(prompt).hexdigest()]
     if parent:
         values.append([parent.id, parent.input_ref])
     return sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
@@ -542,7 +551,7 @@ def _run_documents(work, connection, args, inputs, session, policy, settings, re
         if request.groups:
             step = reserve()
             candidate, usage = part_analysis.run(
-                session.store, work.entry, request.groups, request.schema,
+                session.store, work.entry, request.groups,
                 _sender(args, session, connection, inputs, policy, choice, work.calls),
                 retry=args.retry, work=work, job=request.job)
             return step, candidate, usage
@@ -608,8 +617,8 @@ def _after_application(inputs, plan, session, args, policy, wiki):
     original = replace(inputs, materials=materials, applied_documents=len(history))
     if original.source_reference(store, plan) != entry.source_ref:
         return None
-    prompt, groups = part_analysis.prepare(materials.sources)
-    if _input_reference(entry.source_ref, choice, policy, prompt, session.context, None) != entry.input_ref:
+    schema, prompt, groups = part_analysis.prepare(materials.sources)
+    if _input_reference(entry.source_ref, choice, policy, schema, prompt, session.context, None) != entry.input_ref:
         return None
     return original, entry, groups
 
@@ -625,12 +634,12 @@ def run(connection, args, plan, inputs, session):
         parent, = _select_records(records, args.recheck)
         prior = store.load(parent)
         review({key: prior[key] for key in ("items", "source_checks")}, materials.sources, stored=True)
-    prompt, groups = part_analysis.prepare(materials.sources, prior=prior)
+    schema, prompt, groups = part_analysis.prepare(materials.sources, prior=prior)
     with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
         directory = Path(folder).resolve(strict=True)
         choice = plan["analysis"]
         policy = analysis.inspect_policy(installation, options, root, connection.wiki_root, directory, choice["model"])
-        ref = _input_reference(source_ref, choice, policy, prompt, session.context, parent)
+        ref = _input_reference(source_ref, choice, policy, schema, prompt, session.context, parent)
         previous = next((row for row in records if row.input_ref == ref), None)
         if args.full and not previous:
             batch = _after_application(inputs, plan, session, args, policy, connection.wiki_root)
@@ -683,11 +692,16 @@ def run(connection, args, plan, inputs, session):
                                       parent=parent, chat=chat, settings=settings)
                 calls = []
                 if groups:
-                    candidate, usage = part_analysis.run(
-                        store, entry, groups, SCHEMA, _sender(args, session, connection, inputs, policy, choice, calls),
-                        retry=args.retry, prior=prior)
+                    send = _sender(args, session, connection, inputs, policy, choice, calls)
+                    try:
+                        candidate, usage = part_analysis.run(
+                            store, entry, groups, send, retry=args.retry, prior=prior)
+                    except Problem as error:
+                        if error.reason != "invalid_candidate":
+                            raise
+                        return _rejected_candidate(error, part_analysis.usage(calls), progress=store.progress(entry.id))
                 else:
-                    candidate, usage = analysis.analyze(installation, options, directory, choice, SCHEMA, prompt)
+                    candidate, usage = analysis.analyze(installation, options, directory, choice, schema, prompt)
                     calls.append(usage)
                 try:
                     review(candidate, materials.sources, stored=bool(groups))

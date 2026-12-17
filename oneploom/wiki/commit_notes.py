@@ -2,8 +2,10 @@
 
 from dataclasses import dataclass
 import json
+import re
 
 from ..errors import Problem
+from . import citations
 from .changes import private_text
 from .mapping import Role
 from .requirements import ITEM_SCHEMA, object_schema, valid_statement
@@ -16,7 +18,6 @@ _TASK = """선택한 커밋 설명과 같은 커밋의 코드 변경을 대조�
 대상에 해당하고 설명에 명시된 과거 변경 이유만 한국어 한 줄로 요약하세요. 설명 원문과 경로, 신상 정보는 옮기지 마세요.
 현재 요구나 확정 정책으로 해석하지 마세요. 다른 주제, 모호한 설명, 변경과 맞지 않는 설명은 제외하세요.
 각 문장의 evidence에는 같은 commit의 commit_note와 history 각각을 인용하세요.
-source는 입력 번호, line은 first부터 센 실제 줄 번호, quote는 해당 줄의 정확한 일부입니다.
 명확한 근거가 없으면 items를 비워 두세요. 도구를 사용하지 마세요.
 """
 
@@ -36,8 +37,9 @@ class Selection:
     sources: list
 
     def prompt(self, row):
-        payload = {"target": {"scope": row["scope"], "role": row["role"]}, "sources": self.sources}
-        prompt = (_TASK + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))).encode()
+        payload = {"target": {"scope": row["scope"], "role": row["role"]},
+                   "sources": citations.numbered_sources(self.sources)}
+        prompt = (_TASK + citations.GUIDANCE + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))).encode()
         if len(prompt) > MAX_INPUT_BYTES:
             raise Problem("split_required", "선택한 설명과 변경이 큽니다. 더 적은 커밋을 선택하세요.", 3)
         return prompt
@@ -60,7 +62,7 @@ class Selection:
                     raise _invalid()
                 part = self.sources[ref["source"] - 1]
                 index = ref["line"] - part["first"]
-                lines = part["text"].splitlines()
+                lines = re.split(r"\r\n?|\n", part["text"])
                 if not 0 <= index < len(lines) or ref["quote"] not in lines[index]:
                     raise _invalid()
                 locations.append({"root": part["root"], "path": part["path"], "line": ref["line"]})
