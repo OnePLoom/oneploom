@@ -164,6 +164,7 @@ def print_plan(result):
             print("외부 WIKI에서 제외: " + ", ".join(result["wiki_exclude"]))
     if "changes" in result:
         changes = result["changes"]
+        print(changes["scope"])
         commits = changes["commits"]
         count = len(commits) if isinstance(commits, list) else commits
         print(f"선택한 코드의 Git 변경분: {count}개 커밋 · {changes['bytes']:,} bytes · 커밋 설명 제외")

@@ -129,6 +129,15 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertNotIn("changes", checked)
         self.assertEqual(self.send.call_count, 4)
 
+    def test_plan_explains_why_the_old_path_is_outside_the_selected_history(self):
+        self.code.rename(self.code.with_name("current.py"))
+        move = self.commit("Move the file")
+        plan = self.query("--plan", code=0)
+        self.assertEqual(plan["changes"]["commits"], [move])
+        self.assertIn("현재 경로", plan["changes"]["scope"])
+        self.assertNotIn("changes", self.query("--plan", "--no-history", code=0))
+        self.send.assert_not_called()
+
     def test_default_excludes_descriptions_and_no_history_excludes_changes(self):
         first = self.approve()
         self.assertEqual(len(first["changes"]["commits"]), 2)
