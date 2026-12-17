@@ -129,7 +129,10 @@ def prepare(preview, result, plan, documents):
             plan["features"].append(report)
             if not before:
                 preview.links.append(link)
-                destination = f"{name}.md" if parent else path
+                destination = path
+                if parent:
+                    folder = PureWindowsPath(feature_requirement(parent)["path"]).parent
+                    destination = PureWindowsPath(path).relative_to(folder).as_posix()
                 links[parent or "common"].append(f"- [{name}]({destination})")
                 if not added:
                     content += "\n[하위 기능별 요구사항](#하위-기능)\n".encode()
