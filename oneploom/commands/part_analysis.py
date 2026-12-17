@@ -10,7 +10,7 @@ from ..wiki.part_store import Part
 
 def _schema(sources, work, job):
     if work is not None and job is None:
-        return details.ROUTING
+        return details.DISCOVERY if work.discover else details.ROUTING
     return requirements.evidence_schema(details.DOCUMENT if job else requirements.SCHEMA, sources)
 
 
@@ -23,7 +23,7 @@ def prepare(sources, *, prior=None, work=None, job=None):
         elif job:
             body = job.prompt(work.saved)
         else:
-            body = details.route_prompt(work.goals, sources, work.saved)
+            body = details.route_prompt(work.goals, sources, work.saved, discover=work.discover)
         if len(body) > batches.PROMPT_BYTES:
             raise Problem("split_required", "요구 연결이 너무 많습니다. --scope로 범위를 좁히세요.", 3)
         return schema, body, None

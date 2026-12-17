@@ -9,7 +9,7 @@ from ..errors import Problem
 from ..installation.editing import apply_file_edit
 from ..installation.wiki_edits import BatchSource, approve_documents, document_history
 from ..platforms.windows.files import protected_root, read_observed_file
-from ..wiki import detail_changes
+from ..wiki import detail_changes, features
 from ..wiki.amendments import requirement_target
 from ..wiki.documents import check_document_target
 from ..wiki.mapping import Role, registered_entries
@@ -18,7 +18,7 @@ from ..wiki.registration import (FIRST_DOCUMENT, HEADING, MAP_CHANGE, MAP_PATH, 
 from ..wiki.screening import MAX_INPUT_BYTES
 from ..wiki.selection import Choices, document_choices
 from ..wiki.sources import SourceStatus, check_wiki_destinations
-from . import document_analysis, drafts
+from . import document_analysis, drafts, feature_drafts
 from .requirements import PREVIEW_LIMIT
 
 
@@ -63,7 +63,7 @@ class Preview:
         self.choices = replace(choices, documents=tuple(
             d for d in choices.documents if PureWindowsPath(d.path) not in self.created))
 
-    def _read(self, name):
+    def read(self, name):
         current = drafts.read_current(self.wiki, name, self.inputs)
         history = self.histories.get(PureWindowsPath(name))
         if isinstance(history, BatchSource):
@@ -77,7 +77,7 @@ class Preview:
         scope = self.task.scope
         if any(r.role == Role.REQUIREMENTS for d in self.choices.documents for r in d.references):
             doc, ref = requirement_target(self.choices, scope)
-            before, current, previous = self._read(doc.path)
+            before, current, previous = self.read(doc.path)
         else:
             check_first_document(self.root, self.wiki, self.inputs.inventory, scope,
                                  resuming=bool(self.interrupted), created=self.created)
@@ -117,13 +117,15 @@ class Preview:
             if PureWindowsPath(path) not in self.created and (self.wiki / path).exists():
                 raise Problem("detail_target_unclear", "같은 이름의 기존 파일을 보존했습니다. 위치표를 확인하세요.", 3)
         else:
-            before, current, _ = self._read(path)
+            before, current, _ = self.read(path)
         report, body = detail_changes.propose(owner, job["items"], current)
         report["held_roles"] = held_roles
         if body is not None:
             if any(PureWindowsPath(f.detail["path"]) == PureWindowsPath(path) for f in self.files.values()):
                 raise Problem("detail_target_unclear", "한 파일 안에서 함께 바꿀 다른 절이 있습니다. 소유 위치를 확인하세요.", 3)
             key = f"document-{job['unit']}"
+            if job.get("feature"):
+                key += "-" + job["feature"]
             self.files[key] = drafts.DraftFile.prepare(owner.references[0].role, path, before, body)
             self.links.extend(owner.bindings())
         return report
@@ -135,13 +137,18 @@ class Preview:
                 "record": self.task.record.id, "remaining": self.task.remaining, "documents": [],
                 "analysis_remaining": details["remaining"], "unlinked": details["unlinked_requirements"],
                 "comparison": details["comparison"], "blocked": [], "requirements": None}
-        try:
-            plan["requirements"] = self._requirement(result)
-        except Problem as error:
-            if error.reason not in ("requirement_target_unclear", "registration_unclear"):
-                raise
-            plan["blocked"].append({"unit": "requirements", "reason": str(error)})
-        for job in details["documents"]:
+        groups = details.get("features")
+        jobs = details["documents"]
+        if groups and feature_drafts.eligible(self):
+            jobs = feature_drafts.prepare(self, result, plan, features.distribute(jobs, groups))
+        else:
+            try:
+                plan["requirements"] = self._requirement(result)
+            except Problem as error:
+                if error.reason not in ("requirement_target_unclear", "registration_unclear"):
+                    raise
+                plan["blocked"].append({"unit": "requirements", "reason": str(error)})
+        for job in jobs:
             try:
                 report = self._detail(job, routing)
             except Problem as error:
@@ -174,9 +181,9 @@ class Preview:
         allowed = {PureWindowsPath(e.path) for e in self.inputs.inventory.entries
                    if e.root == "wiki" and e.status == SourceStatus.AVAILABLE}
         entries, _ = registered_entries(self.wiki, allowed_maps=allowed | {PureWindowsPath(MAP_PATH)})
-        actual = {(e.role, e.scope, e.path) for e in entries
-                  if e.root == "wiki" and not e.section and e.source == MAP_PATH}
-        if any((e["role"], e["scope"], e["path"]) not in actual for e in self.links):
+        actual = {(e.role, e.scope, e.path, e.section) for e in entries
+                  if e.root == "wiki" and e.source == MAP_PATH}
+        if any((e["role"], e["scope"], e["path"], e.get("section")) not in actual for e in self.links):
             raise _changed()
 
 
@@ -224,6 +231,10 @@ def display(plan):
     if plan["status"] != "applied":
         if plan["requirements"]:
             drafts.display_changes(plan["requirements"])
+            for link in plan["requirements"].get("index", ()):
+                print("  " + link)
+        for feature in plan.get("features", ()):
+            drafts.display_changes(feature)
         for doc in plan["documents"]:
             print(f"상세 문서 {doc['unit']} · {doc['path']} · {doc['section'] or '본문'}")
             if doc["heading"] and doc["additions"]:

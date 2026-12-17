@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
-from oneploom.wiki import batches, requirements
+from oneploom.wiki import batches, features, requirements
 
 
 def source(n, text, *, shared=False):
@@ -92,6 +92,28 @@ class BatchTests(unittest.TestCase):
             self.assertEqual((first["status"], first["reason"]), ("blocked", "충돌"))
             self.assertEqual(second["status"], "needed")
             self.assertEqual(second["sources"], [1, 2])
+
+    def test_feature_groups_follow_visible_numbers_not_paths_or_batch_order(self):
+        group = {"name": "first-flow", "related": [1, 2]}
+        features.check([group], {1, 2})
+        for invalid in ("../code", "NUL", "com1", "common", "first.md", "x" * 49):
+            with self.subTest(name=invalid), self.assertRaises(Problem):
+                features.check([dict(group, name=invalid)], {1, 2})
+        for numbers in ([], [1, 1], [3], [True]):
+            with self.subTest(numbers=numbers), self.assertRaises(Problem):
+                features.check([dict(group, related=numbers)], {1, 2})
+        second = {"name": "other", "related": [2, 3]}
+        with self.assertRaises(Problem):
+            features.check([group, second], {1, 2, 3})
+        parts = [{"routes": [], "features": [g]} for g in (group, second)]
+        for rows in (parts, parts[::-1]):
+            groups = batches.combine_routes(rows, [], [])["features"]
+            self.assertEqual(groups, [dict(group, related=[1]), dict(second, related=[3])])
+            items = [{"related": ids} for ids in ([1], [3], [1, 3], [2], [])]
+            jobs = features.distribute([{"targets": [{"scope": "common"}], "items": items}], groups)
+            self.assertEqual(jobs["common"][0]["items"], items[2:])
+            self.assertEqual(jobs["first-flow"][0]["items"], items[:1])
+            self.assertEqual(jobs["other"][0]["items"], items[1:2])
 
     def test_multiple_document_owners_are_held_instead_of_overwritten(self):
         goals = [{"target": 1, "existing": []}]

@@ -298,6 +298,64 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.args = original
         self.assertEqual(self.query(code=0)["details"]["run_usage"]["requests"], 0)
 
+    def test_first_features_survive_interrupted_registration_and_scoped_lookup(self):
+        self.document.unlink()
+        self.mapping.unlink()
+        self.args = [value for value in self.args if value not in ("--feature", "primary")]
+        original = self.args.copy()
+        self.code.write_bytes(b"limit = 100\ninterval = 5\nencoding = 'utf8'\n")
+        for line, (quote, statement) in enumerate((("interval = 5", "간격은 5초입니다."),
+                                                  ("encoding = 'utf8'", "공통 인코딩은 UTF-8입니다.")), 2):
+            self.candidate["items"].append(dict(basis="observed", statement=statement,
+                                                evidence=[dict(source=1, line=line, quote=quote)]))
+
+        def respond(*args):
+            if args[-2] == details.DISCOVERY:
+                routes, usage = self.respond(*args[:-2], details.ROUTING, args[-1])
+                routes["features"] = [dict(name="limits", related=[1]), dict(name="refresh", related=[2])]
+                return routes, usage
+            return self.respond(*args)
+
+        self.send.side_effect = respond
+        record = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        self.number = str(record["record"]["id"])
+        self.assertEqual(self.send.call_count, 4)
+        self.send.side_effect = AssertionError("unexpected analysis")
+        self.args = self.args[:3]
+        self.query("--review", self.number, "--edit", terminal=Terminal("확인 1 2 3\n저장\n"), code=0)
+        self.args += ["--draft", self.number]
+        plan = self.query(code=0)
+        self.assertEqual(len(plan["features"]), 2)
+        self.assertFalse(self.mapping.exists())
+        finish = editing._result
+
+        def interrupt(journal, *args):
+            if journal.change_id == "requirements-map":
+                raise KeyboardInterrupt
+            return finish(journal, *args)
+
+        with patch.object(editing, "_result", side_effect=interrupt):
+            self.apply(plan, code=4)
+        with patch.object(editing, "_write_body", side_effect=AssertionError("duplicate write")):
+            self.assertEqual(self.apply(plan, resume=True)["status"], "applied")
+        common = self.wiki / "REQUIREMENTS.md"
+        first, second = (self.wiki / "features" / name for name in ("limits.md", "refresh.md"))
+        index = common.read_text(encoding="utf8")
+        self.assertIn("공통 인코딩", index)
+        self.assertIn("features/limits.md", index)
+        self.assertNotIn("간격은", index)
+        self.assertIn("간격은", second.read_text(encoding="utf8"))
+        self.assertIn(self.changes[0], first.read_text(encoding="utf8"))
+        self.assertNotIn("간격은", first.read_text(encoding="utf8"))
+        found = locate_documents(self.root, self.wiki, roles=["requirements", "architecture", "contract"],
+                                 scopes=["limits"])
+        self.assertFalse(found["issues"])
+        self.assertEqual({r["path"] for r in found["entries"]},
+                         {str(common), str(first), str(self.wiki / "contracts/limits.md")})
+        self.assertEqual(self.query(code=0)["status"], "unchanged")
+        self.args = original
+        self.assertEqual(self.query(code=0)["details"]["run_usage"]["requests"], 0)
+
     def test_analysis_advancing_during_prompt_invalidates_entire_approval(self):
         self.prepare()
         original = self.mapping.read_bytes(), self.document.read_bytes()

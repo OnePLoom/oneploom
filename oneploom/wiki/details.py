@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 
 from ..errors import Problem
-from . import citations, configuration
+from . import citations, configuration, features
 from .mapping import Role
 from .requirements import Basis, ITEM_SCHEMA, object_schema, record, review, valid_statement
 
@@ -26,6 +26,8 @@ _ROUTE = object_schema({"target": {"type": "integer"}, "status": {"type": "strin
                         "reason": {"type": "string"}, "sources": _NUMBERS, "related": _NUMBERS,
                         "owner": {"type": "integer"}, "standalone": {"type": "boolean"}})
 ROUTING = object_schema({"routes": {"type": "array", "items": _ROUTE}})
+_FEATURE = object_schema({"name": {"type": "string"}, "related": _NUMBERS})
+DISCOVERY = object_schema({**ROUTING["properties"], "features": {"type": "array", "items": _FEATURE}})
 _DETAIL = object_schema({**ITEM_SCHEMA["properties"], "related": _NUMBERS})
 DOCUMENT = object_schema({"items": {"type": "array", "items": _DETAIL}})
 
@@ -106,10 +108,10 @@ def _prompt(instruction, **data):
     return (instruction + configuration.GUIDANCE + json.dumps(data, ensure_ascii=False, separators=(",", ":"))).encode()
 
 
-def route_prompt(goals, sources, saved, *, numbers=None):
+def route_prompt(goals, sources, saved, *, numbers=None, discover=False):
     if numbers is None:
         numbers = range(1, len(saved["items"]) + 1)
-    selection = _SELECT
+    selection = _SELECT + (features.GUIDANCE if discover else "")
     if any(goal["role"] == Role.EXPLAINER for goal in goals):
         selection += "explainer는 명시적으로 선택한 기존 해설입니다. 독자의 질문과 사용 예시를 다루고 정책은 원본에 둡니다.\n"
     return _prompt(selection, targets=goals, requirements=_coordinates(saved, numbers), sources=sources)
@@ -137,7 +139,8 @@ class Job:
 
 def plan(candidate, goals, sources, saved, *, validate_only=False):
     """목록 밖 대상과 누락을 거부하고, 한 파일의 여러 역할은 한 번만 착수한다."""
-    if not isinstance(candidate, dict) or candidate.keys() != {"routes"} or not isinstance(candidate["routes"], list):
+    if (not isinstance(candidate, dict) or candidate.keys() not in ({"routes"}, {"routes", "features"})
+            or not isinstance(candidate["routes"], list)):
         raise _invalid()
     ordered = {}
     for route in candidate["routes"]:

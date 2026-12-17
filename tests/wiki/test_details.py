@@ -8,6 +8,21 @@ from oneploom.wiki import detail_changes, detail_review, details, requirements
 
 
 class DetailsTests(unittest.TestCase):
+    def test_deferred_condition_cannot_return_under_a_different_number(self):
+        refs = [dict(root="code", path="rules.py", line=n) for n in (1, 2, 3)]
+        requirements = [dict(basis="observed", evidence=[refs[0], line]) for line in refs[1:]]
+        result = {"items": requirements, "review": {"unresolved_items": []},
+                  "feedback": {"draft": {"deferred": [1], "from_user": []}}}
+        items = [dict(basis="observed", related=[2], evidence=evidence)
+                 for evidence in (refs, [refs[0], refs[2]])]
+        document = {"unit": 1, "items": items, "targets": [], "path": None}
+        detail_review.compare([document], [], result, pending=False)
+        self.assertEqual(items[0]["held_for"], [1])
+        self.assertFalse(items[1]["held"])
+        result["feedback"]["draft"]["deferred"].clear()
+        detail_review.compare([document], [], result, pending=False)
+        self.assertFalse(items[0]["held"])
+
     def setUp(self):
         self.sources = [{"source": 1, "root": "code", "path": "src/item.py", "text": "limit = 10\n",
                          "first": 1, "references": []},

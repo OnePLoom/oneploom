@@ -4,7 +4,7 @@ from dataclasses import replace
 import json
 
 from ..errors import Problem
-from . import citations, configuration, details, requirements
+from . import citations, configuration, details, features, requirements
 
 
 # 모델의 문맥 크기로 간주하지 않는다. 원문 외에 지시, 출력, 근거 좌표를 위한 여유를 둔다.
@@ -115,7 +115,7 @@ def prompt(sources, *, prior=None, work=None, job=None):
         body = requirements.Materials(sources).prompt(recheck=prior, part=True)
     elif job is None:
         body = details.route_prompt(local_goals(work.goals, sources), sources, work.saved,
-                                    numbers=_visible(work.saved, sources))
+                                    numbers=_visible(work.saved, sources), discover=work.discover)
     else:
         related = sorted(set(job.related).intersection(_visible(work.saved, sources)))
         body = replace(job, sources=sources, related=related).prompt(work.saved)
@@ -138,6 +138,10 @@ def check(response, sources, *, work=None, job=None):
         return details.check_document(response, replace(job, sources=sources, related=related))
     goals = local_goals(work.goals, sources)
     coverage, _ = details.plan(response, goals, work.sources, work.saved, validate_only=True)
+    if work.discover:
+        features.check(response.get("features"), visible)
+    elif "features" in response:
+        raise Problem("invalid_document_candidate", "선택한 원본의 기능을 바꿀 수 없습니다.", 3)
     for row in coverage:
         if (not set(row["sources"]) <= allowed or not set(row["related"]) <= visible
                 or row["owner"] and row["owner"] not in allowed):
@@ -190,4 +194,7 @@ def combine_routes(parts, goals, sources):
             merged.update(status="blocked", owner=min(goal["existing"], default=0),
                           reason="묶음마다 소유 문서가 다릅니다. 기존 문서의 역할을 확인하세요.")
         routes.append(merged)
-    return {"routes": routes}
+    result = {"routes": routes}
+    if any("features" in part for part in parts):
+        result["features"] = features.combine(parts)
+    return result

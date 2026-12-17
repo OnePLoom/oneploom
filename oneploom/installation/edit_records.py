@@ -18,7 +18,8 @@ from ..projects.connection import resolve_connection
 from ..projects.exclusion import protected_state_exclusion
 from ..state.database import SCHEMA_VERSION, transaction
 from ..wiki.documents import check_document_target
-from ..wiki.registration import MAP_CHANGE, MAP_PATH, REQUIREMENTS_PATH, binding
+from ..wiki.registration import (FEATURE_DETAILS, MAP_CHANGE, MAP_PATH, REQUIREMENTS_PATH,
+                                 binding, feature_requirement)
 from ..wiki.mapping import Role
 
 
@@ -114,11 +115,19 @@ def _check_map(root, wiki, scope, change):
             pending[name] = role
     connected = set()
     for entry in entries:
-        if (not isinstance(entry, dict) or set(entry) != {"scope", "role", "root", "path"}
+        if (not isinstance(entry, dict) or set(entry) - {"section"} != {"scope", "role", "root", "path"}
                 or entry["root"] != "wiki" or not isinstance(entry["path"], str) or entry["path"] not in pending
                 or not isinstance(entry["scope"], str) or not entry["scope"].strip()
                 or not entry["scope"].isprintable() or entry["role"] not in list(Role) or entry["role"] == Role.INDEX
-                or (entry["role"] == Role.REQUIREMENTS or entry["path"] == REQUIREMENTS_PATH) and entry != binding()):
+                or entry["path"] == REQUIREMENTS_PATH and entry != binding()):
+            raise invalid()
+        if "section" in entry:
+            feature = feature_requirement(entry["scope"])
+            if (feature not in entries or pending[entry["path"]] != Role.REQUIREMENTS
+                    or entry["path"] != feature["path"]
+                    or entry != feature and (entry["role"] == Role.REQUIREMENTS or entry["section"] != FEATURE_DETAILS)):
+                raise invalid()
+        elif entry["role"] == Role.REQUIREMENTS and entry != binding():
             raise invalid()
         if entry["role"] == pending[entry["path"]]:
             connected.add(entry["path"])

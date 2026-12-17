@@ -16,6 +16,10 @@ def _missing_links(documents, coverage):
             yield {"unit": doc["unit"], "requirements": missing}
 
 
+def _locations(item):
+    return {(ref["root"], ref["path"], ref["line"]) for ref in item["evidence"]}
+
+
 def compare(documents, coverage, result, *, pending):
     """뒤에서 발견한 모순도 처음 문서에 적용하도록 모든 수신본을 모은 뒤 대조한다."""
     requirements = result["items"]
@@ -33,6 +37,12 @@ def compare(documents, coverage, result, *, pending):
                 conflicts.append({"unit": doc["unit"], "item": n, "related": item["related"]})
                 held.update(item["related"])
 
+    # 모델이 다른 번호를 붙여도 보류한 조건의 원문 전체를 다시 인용하면 검토를 기다린다.
+    # 공통으로 참조한 한 줄만으로 독립된 조건까지 보류하지 않는다.
+    anchors = {}
+    for n in held:
+        if 1 <= n <= len(requirements) and (refs := _locations(requirements[n - 1])):
+            anchors.setdefault(min(refs), []).append((n, refs))
     by_line = conflict_references(requirements)
     missing = set(range(1, len(requirements) + 1))
     for route in coverage:
@@ -41,8 +51,10 @@ def compare(documents, coverage, result, *, pending):
     for doc in documents:
         for item in doc["items"]:
             dependencies = held.intersection(item["related"])
-            for ref in item["evidence"]:
-                dependencies.update(by_line.get((ref["root"], ref["path"], ref["line"]), ()))
+            cited = _locations(item)
+            for location in cited:
+                dependencies.update(by_line.get(location, ()))
+                dependencies.update(n for n, refs in anchors.get(location, ()) if refs <= cited)
             item["held_for"] = sorted(dependencies)
             item["held"] = bool(dependencies) or item["basis"] in uncertain
             missing.difference_update(item["related"])
@@ -58,15 +70,12 @@ def recover_observations(documents, coverage, requirements, missing, held):
     owners = {}
     occupied = set()
 
-    def locations(item):
-        return {(ref["root"], ref["path"], ref["line"]) for ref in item["evidence"]}
-
     for number, item in enumerate(requirements, 1):
         if number in held:
-            occupied.update(locations(item))
+            occupied.update(_locations(item))
     for doc in documents:
         for item in doc["items"]:
-            occupied.update(locations(item))
+            occupied.update(_locations(item))
         for goal in doc["targets"]:
             route = coverage[goal["target"] - 1]
             for number in route["related"]:
@@ -79,7 +88,7 @@ def recover_observations(documents, coverage, requirements, missing, held):
         if not doc or len(owners[number]) != 1:
             continue
         item = requirements[number - 1]
-        refs = locations(item)
+        refs = _locations(item)
         if (item["basis"] != Basis.OBSERVED or not refs or not refs.isdisjoint(occupied)
                 or any(root != "code" for root, _, _ in refs)):
             continue
