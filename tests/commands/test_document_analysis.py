@@ -8,7 +8,6 @@ from unittest.mock import patch
 from oneploom.codex.analysis import Policy
 from oneploom.codex.model_context import ModelContext
 from oneploom.wiki import details
-from oneploom.wiki.requirements import SCHEMA
 from tests.commands.requirements_fixture import RequirementsFixture
 from tests.commands.test_reconstruction_plan import CATALOG
 from tests.test_cli import Terminal
@@ -31,17 +30,26 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         schema, prompt = args[-2:]
         self.assertNotIn(b"EXCLUDED_", prompt)
         self.assertNotIn(b"LOCAL_ANSWER", prompt)
-        if schema == SCHEMA:
+        if "source_checks" in schema["properties"]:
             return self.candidate, {"input_tokens": 5}
         if schema == details.ROUTING:
             return self.routes, {"input_tokens": 4}
-        self.assertEqual(schema, details.DOCUMENT)
+        self.assert_document_request(schema, prompt)
         self.assertNotIn(b"rules.md", prompt)
         return self.document_result, {"input_tokens": 2}
 
     def approve(self, *flags, code=0):
         ref = self.query(*flags)["analysis_ref"]
         return self.query(*flags, "--approve-analysis", ref, code=code)
+
+    def test_empty_documents_remain_for_review_without_another_request(self):
+        self.document_result = {"items": []}
+        result = self.approve()
+        self.assertEqual(result["details"]["unconfirmed"], [])
+        self.assertEqual(result["completion"]["held_documents"], [1, 2])
+        self.assertEqual(result["completion"]["status"], "needs_review")
+        self.assertEqual(self.query(code=0)["details"]["run_usage"]["requests"], 0)
+        self.assertEqual(self.send.call_count, 4)
 
     def test_whole_wiki_uses_registered_roles_but_never_sends_a_nested_map(self):
         self.args = [a for a in self.args if a not in ("--feature", "primary")]

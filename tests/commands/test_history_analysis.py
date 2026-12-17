@@ -7,7 +7,6 @@ import subprocess
 import unittest
 
 from oneploom.wiki import commit_notes, details
-from oneploom.wiki.requirements import SCHEMA
 from tests.commands.requirements_fixture import RequirementsFixture
 from tests.test_cli import Terminal
 
@@ -38,6 +37,11 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.revision = self.commit("Two unrelated changes\n\nReason for rounding\nStaff planning")
         self.send.side_effect = self.respond
 
+    def _first_line(self, source):
+        number, text = source["text"].splitlines()[0].split("|", 1)
+        self.assertEqual(int(number), source["first"])
+        return {"source": source["source"], "line": int(number), "quote": text}
+
     def respond(self, *args):
         schema, prompt = args[-2:]
         self.assertNotIn(b"EXCLUDED_", prompt)
@@ -48,12 +52,11 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
             self.assertNotIn(b"Two unrelated changes", prompt)
             self.assertNotIn(b"Staff planning", prompt)
             self.assertNotIn(b"rules.md", prompt)
-            refs = [{"source": s["source"], "line": s["first"], "quote": s["text"].splitlines()[0]}
-                    for s in data["sources"]]
+            refs = [self._first_line(s) for s in data["sources"]]
             return {"items": [{"statement": "당시 반올림을 위해 시간을 바꿨다.", "evidence": refs}]}, {}
         self.assertNotIn(b"Two unrelated changes", prompt)
         self.assertNotIn(b"Staff planning", prompt)
-        if schema == SCHEMA:
+        if "source_checks" in schema["properties"]:
             self.assertNotIn(b"limit = 50", prompt)
             self.assertNotIn(b"Reason for rounding", prompt)
             return self.candidate, {}
@@ -67,9 +70,9 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
                 {"target": goal["target"], "status": "needed" if indexes and goal["role"] == "contract" else "insufficient",
                  "reason": "계약 변경을 확인합니다.", "sources": indexes if goal["role"] == "contract" else [],
                  "related": [], "owner": 0, "standalone": True} for goal in data["targets"]]}, {}
-        self.assertEqual(schema, details.DOCUMENT)
+        self.assert_document_request(schema, prompt)
         self.assertNotIn(b"Reason for rounding", prompt)
-        refs = [{"source": s["source"], "line": s["first"], "quote": s["text"].splitlines()[0]} for s in sources]
+        refs = [self._first_line(s) for s in sources]
         return {"items": [{"basis": "observed", "statement": "기본 시간이 50밀리초에서 100밀리초로 변경됐다.",
                            "related": [], "evidence": refs}]}, {}
 

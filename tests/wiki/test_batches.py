@@ -1,5 +1,6 @@
 """대규모 자료를 자르거나 문서 연결을 잃지 않고 원문 단위로 나눈다."""
 
+import json
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +15,20 @@ def source(n, text, *, shared=False):
 
 
 class BatchTests(unittest.TestCase):
+    def test_line_labels_are_visible_in_the_prompt_but_cannot_be_quoted(self):
+        original = source(1, "first\r\n\n \rleft|right")
+        prompt = batches.prompt([original]).decode()
+        sent, = json.loads(prompt[prompt.index('{"sources":'):])["sources"]
+        self.assertEqual(sent["text"], "10|first\r\n\n \r13|left|right")
+        ref = {"source": 1, "line": 13, "quote": "left|right"}
+        item = {"basis": "observed", "statement": "두 항목은 구분자로 나뉩니다.", "evidence": [ref]}
+        candidate = {"items": [item], "source_checks": []}
+        result = batches.check(candidate, [original])
+        self.assertEqual(result["items"][0]["evidence"], [{"source": 1, "line": 13}])
+        for invalid in (dict(ref, quote="13|left"), dict(ref, line=10), dict(ref, line=12)):
+            with self.subTest(invalid=invalid), self.assertRaises(Problem):
+                batches.check(dict(candidate, items=[dict(item, evidence=[invalid])]), [original])
+
     def test_long_utf8_file_keeps_line_boundaries_and_common_documents(self):
         original = source(1, "실행 시간 100밀리초\r\n" * 1000)
         common = source(2, "기본 정책", shared=True)
@@ -23,6 +38,12 @@ class BatchTests(unittest.TestCase):
         self.assertGreater(len(parts), 1)
         self.assertEqual("".join(s["text"] for s in parts), original["text"])
         self.assertEqual(parts[-1]["first"] + len(parts[-1]["text"].splitlines()), 1010)
+        for group in groups:
+            prompt = batches.prompt(group).decode()
+            sent = json.loads(prompt[prompt.index('{"sources":'):])["sources"]
+            self.assertLessEqual(len(json.dumps(sent, ensure_ascii=False, separators=(",", ":")).encode()), 1024)
+            for part in sent:
+                self.assertTrue(part["text"].startswith(f"{part['first']}|"))
         self.assertIn(common, [s for group in groups for s in group])
         with self.assertRaises(Problem):
             batches.check({"source_checks": [], "items": [{

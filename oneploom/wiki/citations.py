@@ -1,0 +1,21 @@
+"""복원 모델에만 원문 줄 번호를 표시한다. 인용 검사와 저장에는 번호를 붙이기 전 본문을 쓴다."""
+
+import re
+
+
+GUIDANCE = """각 자료의 text에서 비어 있지 않은 줄은 '원문 줄 번호|원문' 형식입니다.
+근거의 source는 자료 번호, line은 첫 | 왼쪽의 숫자입니다. 줄을 다시 세지 마세요.
+quote는 그 줄의 첫 | 오른쪽에서 짧은 구절을 그대로 복사하세요. 번호, 구분자, 다른 줄은 넣지 마세요.
+"""
+
+
+def numbered_lines(source):
+    """빈 줄도 원래 위치를 차지한다. CRLF는 한 줄바꿈으로 센다."""
+    lines = re.finditer(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+", source["text"])
+    for number, match in enumerate(lines, source["first"]):
+        line = match[0]
+        yield (f"{number}|" if line.strip() else ""), line
+
+
+def numbered_sources(sources):
+    return [dict(s, text="".join(prefix + line for prefix, line in numbered_lines(s))) for s in sources]

@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 
 from ..errors import Problem
-from . import configuration
+from . import citations, configuration
 from .mapping import Role
 from .requirements import Basis, ITEM_SCHEMA, object_schema, record, review, valid_statement
 
@@ -48,14 +48,15 @@ _WRITE = """선택된 문서의 빠진 내용만 한국어 문장으로 정리�
 범위 밖 기능은 호출과 연결 조건까지만 설명합니다. 그 기능의 내부 동작이나 별도 문서를 만들지 마세요.
 각 문장은 statement 한 줄, related는 직접 관련된 요구 번호만 배열로 적고 불명확하면 빈 배열입니다.
 번호는 원문 위치를 기준으로 대조하세요. 조건이 겹치거나 기준이 다르면 별도 모순으로 보존하세요.
-문서에 명시된 사실 documented, 구현 관찰 observed, 추론 inferred, 미확인 unknown, 모순 conflict를 구분하세요.
+documented는 기존 WIKI를 인용한 경우에만, observed는 코드나 변경 이력을 인용한 경우에만 씁니다.
+코드 주석은 WIKI가 아닙니다. 추론 inferred, 미확인 unknown, 모순 conflict를 구분하세요.
 실행하지 않은 검사를 성공으로 단정하지 마세요. 근거가 없는 결정, 과거 의도, 정책을 만들지 마세요.
-모든 문장에 근거를 붙이세요. source는 제공된 번호, line은 first부터 센 원문 줄, quote는 그 줄의 정확한 일부입니다.
+모든 문장에 근거를 붙이세요.
 모순에는 양쪽 인용이 필요합니다. 승인되지 않은 조건은 미확인으로 분리하세요. 경로나 비밀값을 문장에 쓰지 마세요.
 """
 
 _PAST = """history는 선택한 코드에서 바뀐 줄입니다. 같은 commit과 file의 before와 after를 한 쌍으로 대조하세요.
-현재 요구와 분리해 의미 있는 변경·번복을 observed로 적고 양쪽이 있으면 모두 인용하세요. 줄은 first부터 셉니다.
+현재 요구와 분리해 의미 있는 변경·번복을 observed로 적고 양쪽이 있으면 모두 인용하세요.
 과거에 있던 코드가 현재도 유효하거나 출시됐다고 단정하지 마세요. 변경 이유는 직접 기록이 있어야 합니다.
 변경 자체는 관련 구조·계약 문서에서 다루고, 코드 변경만으로 결정이나 논의 문서를 만들지 마세요.
 """
@@ -130,8 +131,8 @@ class Job:
     def prompt(self, saved):
         # 자료 번호와 줄 번호는 유지한다. 문서별로 필요한 원문만 제공한다.
         labels = [{k: goal[k] for k in ("role", "scope")} for goal in self.targets]
-        return _prompt(_WRITE, targets=labels, requirements=_coordinates(saved, self.related),
-                       sources=self.sources)
+        return _prompt(_WRITE + citations.GUIDANCE, targets=labels, requirements=_coordinates(saved, self.related),
+                       sources=citations.numbered_sources(self.sources))
 
 
 def plan(candidate, goals, sources, saved, *, validate_only=False):
@@ -208,6 +209,9 @@ def check_document(candidate, job, *, stored=False):
     if (not isinstance(candidate, dict) or candidate.keys() != {"items"}
             or not isinstance(candidate["items"], list)):
         raise _invalid()
+    # 근거가 없는 문서는 수신한 빈 결과로 보존하고, 재전송 대신 검토 대상으로 남긴다.
+    if not candidate["items"]:
+        return [] if stored else {"items": []}
     plain, links = [], []
     by_number = {part["source"]: i for i, part in enumerate(job.sources, 1)}
     for item in candidate["items"]:
