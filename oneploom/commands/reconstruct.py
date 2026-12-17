@@ -346,6 +346,7 @@ def _review_history_limit(store, inventory, args):
 
 def _change_summary(changes, *, compact=False):
     result = changes.summary()
+    result["scope"] = "현재 경로의 Git 이력만 확인합니다. 파일을 옮기거나 이름을 바꾸기 전의 경로는 따라가지 않습니다."
     if compact:
         result["commits"] = len(result["commits"])
     guidance = []

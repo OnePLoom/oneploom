@@ -193,6 +193,7 @@ def print_review(result):
         document_analysis.display(result)
         changes = result.get("changes")
         if changes:
+            print(changes["scope"])
             print(f"상세 자료에 포함한 코드 변경분 · 커밋 {len(changes['commits'])}개 · 설명 원문 제외")
             if changes.get("action"):
                 print(changes["action"])
