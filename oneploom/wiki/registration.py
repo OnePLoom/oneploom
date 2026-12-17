@@ -6,6 +6,7 @@ from pathlib import PureWindowsPath
 from ..errors import Problem
 from ..projects.config import parse_json
 from .documents import MARKDOWN_SUFFIXES, is_guidance
+from .features import valid_name
 from .mapping import Role, registered_entries
 from .screening import check_content
 from .selection import DocumentChoice, Reference
@@ -16,12 +17,21 @@ MAP_PATH = "map.json"
 MAP_CHANGE = "requirements-map"
 REQUIREMENTS_PATH = "REQUIREMENTS.md"
 HEADING = "# 요구사항\n"
+FEATURE_REQUIREMENTS = "요구사항"
+FEATURE_DETAILS = "구현과 검증"
 REFERENCE = Reference("common", Role.REQUIREMENTS, "")
 FIRST_DOCUMENT = DocumentChoice(REQUIREMENTS_PATH, (REFERENCE,))
 
 
 def binding():
     return {"role": REFERENCE.role.value, "scope": REFERENCE.scope, "root": "wiki", "path": FIRST_DOCUMENT.path}
+
+
+def feature_requirement(scope):
+    if not valid_name(scope):
+        raise _conflict()
+    return {"role": Role.REQUIREMENTS.value, "scope": scope, "root": "wiki",
+            "path": f"features/{scope}.md", "section": FEATURE_REQUIREMENTS}
 
 
 def _conflict():
@@ -66,9 +76,13 @@ def registered_content(before, entries=None):
     if not entries or len(keys) != len(entries):
         raise _conflict()
     # DB가 키를 정렬해 저장하더라도 미리 본 바이트와 같은 순서로 직렬화한다.
-    entries = [{key: entry[key] for key in ("role", "scope", "root", "path")} for entry in entries]
+    entries = [{key: entry[key] for key in ("role", "scope", "root", "path", "section") if key in entry}
+               for entry in entries]
     if before is None:
-        return (json.dumps({"entries": entries}, indent=2, ensure_ascii=False) + "\n").encode()
+        body = (json.dumps({"entries": entries}, indent=2, ensure_ascii=False) + "\n").encode()
+        if check_content(body):
+            raise _conflict()
+        return body
     try:
         text = before.decode("utf-8-sig")
         data = parse_json(text)
@@ -107,6 +121,10 @@ def check_first_document(root, wiki, inventory, scope, *, resuming=False, create
         entries, _ = registered_entries(wiki, allowed_maps=available)
         for entry in entries:
             if entry.role == Role.REQUIREMENTS:
+                if (resuming and entry.root == "wiki" and PureWindowsPath(entry.path) in created
+                        and entry.source == MAP_PATH and entry.section == FEATURE_REQUIREMENTS
+                        and entry.path == feature_requirement(entry.scope)["path"]):
+                    continue
                 if resuming and (entry.root, entry.scope, entry.path, entry.section, entry.source) == (
                         "wiki", REFERENCE.scope, REQUIREMENTS_PATH, None, MAP_PATH):
                     continue

@@ -5,14 +5,14 @@ from hashlib import sha256
 import json
 
 from ..errors import Problem
-from ..wiki import commit_notes, detail_review, details
+from ..wiki import commit_notes, detail_review, details, features
 from . import part_analysis
 
 
 def authorization(ref, goals, steps, limit):
     # 착수량을 바꾸거나 이미 사용한 번호로 다음 묶음을 시작할 수 없다.
     progress = [(n, step.input_ref, step.attempts, step.result is not None) for n, step in sorted(steps.items())]
-    contract = ["documents", ref, goals, details.ROUTING, details.DOCUMENT, limit, progress]
+    contract = ["documents", ref, goals, details.ROUTING, details.DISCOVERY, details.DOCUMENT, limit, progress]
     return sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest()
 
 
@@ -37,6 +37,9 @@ class Work:
         self.entry = entry
         self.steps = steps
         self.goals = goals
+        self.discover = (len(saved["items"]) > 1 and all(g["scope"] == "common" for g in goals)
+                         and not any(s["root"] == "wiki" for s in sources))
+        self.features = []
         self.started = []
         self.calls = []
         self.coverage = []
@@ -55,6 +58,11 @@ class Work:
 
     def _select(self, candidate):
         self.coverage, jobs = details.plan(candidate, self.goals, self.sources, self.saved)
+        if self.discover:
+            features.check(candidate.get("features"), range(1, len(self.saved["items"]) + 1))
+            self.features = features.combine([candidate])
+        elif "features" in candidate:
+            raise _inconsistent()
         for job in jobs:
             self.requests[job.number] = job
 
@@ -127,6 +135,8 @@ class Work:
                    "routing_usage": self.steps[0].result["usage"] if self.coverage and self.steps[0].result else None,
                    "unlinked_requirements": missing, "comparison": comparison,
                    "action": action}
+        if len(self.features) > 1:
+            summary["features"] = self.features
         notes = [step for number, step in self.steps.items() if number > len(self.goals)]
         if notes:
             commit_notes.integrate(summary, notes, self.sources, held)

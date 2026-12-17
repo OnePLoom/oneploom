@@ -18,6 +18,9 @@ def assess(result, *, change=None, history=None):
     if draft:
         waiting.update(draft["held"], draft["compare"])
 
+    for feature in change.get("features", ()):
+        waiting.update(feature["held"], feature["compare"])
+
     routes = details.get("coverage", ())
     documents = details.get("documents", ())
     supplemented = {note["target"] for note in details.get("note_results", ()) if note["count"]}

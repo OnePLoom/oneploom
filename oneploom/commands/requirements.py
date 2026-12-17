@@ -599,7 +599,7 @@ def _after_application(inputs, plan, session, args, policy, wiki):
     if any(doc.registrations for doc in history.values()):
         with protected_root(wiki):
             choices = inputs.choices or document_choices(wiki, inputs.inventory, ())
-        bindings = {PureWindowsPath(d.path): {(ref.scope, ref.role) for ref in d.references if not ref.section}
+        bindings = {PureWindowsPath(d.path): {(ref.scope, ref.role, ref.section) for ref in d.references}
                     for d in choices.documents}
         if any(doc.registrations and doc.registrations != bindings.get(path) for path, doc in history.items()):
             return None

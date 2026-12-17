@@ -227,6 +227,8 @@ oneploom git off
 
 복원 후에는 인증·권한·개인정보 처리에 관한 요구가 정확한지, 문서에 민감한 정보가 포함되지 않았는지 공유 전에 반드시 검토하세요. 이 검사는 복원 입력과 결과에 적용합니다. 일반 Codex의 편집 권한이나 프로젝트 설정을 변경하지 않습니다.
 
+Codex에 “프로젝트 전체를 읽고 빈 WIKI에 문서를 복원해 줘”라고 요청할 수 있다. 독립적인 흐름이 여럿이면 공통 요구와 링크는 `REQUIREMENTS.md`에, 기능별 요구는 `features/`에 정리할 수 있다. 저장 전에 대상과 내용을 확인한다. 기존 WIKI의 폴더나 문서는 자동으로 옮기지 않는다.
+
 연결한 프로젝트에서 `oneploom reconstruct --preview --scope src --summary`를 실행하면 코드와 WIKI의 자료 수, 제외와 접근 실패를 확인할 수 있다. `src`는 현재 위치 기준의 예시 경로다. `--summary`를 빼면 전체 목록을 표시한다. `oneploom reconstruct --models`는 현재 Codex의 모델 목록을 조회한다.
 
 `oneploom reconstruct`는 사용 예시를 안내한다. 먼저 `oneploom reconstruct --choices`로 등록된 기능과 문서를 찾는다. 아래 예시의 `core`, `src/core`, `계약.md`는 각각 목록의 기능 이름, 실제 코드 경로, 목록에 표시된 WIKI 상대 경로로 바꾼다.

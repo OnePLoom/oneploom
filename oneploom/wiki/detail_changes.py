@@ -14,7 +14,7 @@ from .sections import check_sections, insertion_point, selected_excerpts
 from .selection import DocumentChoice, Reference
 
 
-# 위치표에 소유 문서가 없는 역할만 사용한다. 기능 이름을 분석 응답에서 가져오지 않는다.
+# 소유 문서가 없는 역할만 사용한다. 최초 기능 복원의 짧은 설명은 요구사항 절과 함께 처리한다.
 _LOCATIONS = {
     Role.ARCHITECTURE: ("design", "architecture", "구조와 흐름"),
     Role.CONTRACT: ("contracts", "README", "계약"),
@@ -96,7 +96,7 @@ def owner(project, wiki, choices, job, routing, *, selected):
         raise _unclear()
     directory, stem, label = _LOCATIONS[roles[0]]
     if scope != "common":
-        if roles[0] not in _HISTORICAL and not routing[goals[0]["target"]]["standalone"]:
+        if not job.get("feature") and roles[0] not in _HISTORICAL and not routing[goals[0]["target"]]["standalone"]:
             directory, label = "features", "기능 상세"
         stem, label = scope, f"{scope} · {label}"
     path = f"{directory}/{stem}.md"
