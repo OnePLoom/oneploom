@@ -34,6 +34,26 @@ class MappingTests(unittest.TestCase):
     def reasons(self, result):
         return {issue["reason"] for issue in result["issues"]}
 
+    def test_only_direct_context_requirements_are_read_across_maps(self):
+        leaf = dict(self.entry, scope="leaf", context=["group"])
+        shared = dict(self.entry, scope="group", context=["other"])
+        self.save({"entries": [self.entry, leaf], "maps": ["sub.json"]})
+        self.save({"entries": [shared, dict(self.entry, scope="other"),
+                              dict(self.entry, scope="group", role="contract", path="missing.md")]},
+                  self.wiki / "sub.json")
+        result = self.locate(scopes=["leaf"])
+        self.assertFalse(result["issues"])
+        refs = result["entries"][0]["references"]
+        self.assertEqual([r["scope"] for r in refs], ["common", "leaf", "group"])
+        self.assertEqual([r["scope"] for r in refs if r.get("read_only")], ["group"])
+        self.assertEqual(len(self.locate()["entries"][0]["references"]), 1)
+        for context in ([], ["leaf"], ["common"], "group", ["group", "group"], [1]):
+            with self.subTest(context=context):
+                self.save({"entries": [dict(leaf, context=context)]})
+                self.assertIn("invalid_entry", self.reasons(self.locate(scopes=["leaf"])))
+        self.save({"entries": [leaf, dict(self.entry, scope="group", role="contract")]})
+        self.assertIn("unknown_context", self.reasons(self.locate(scopes=["leaf"])))
+
     def test_exact_roles_common_and_selected_scopes_preserve_all_references(self):
         contract = self.code / "contract.json"
         contract.write_text("{}")

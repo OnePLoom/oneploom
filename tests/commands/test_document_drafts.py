@@ -298,7 +298,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.args = original
         self.assertEqual(self.query(code=0)["details"]["run_usage"]["requests"], 0)
 
-    def test_first_features_survive_interrupted_registration_and_scoped_lookup(self):
+    def _first_features(self, groups, decisions, *, standalone=True):
         self.document.unlink()
         self.mapping.unlink()
         self.args = [value for value in self.args if value not in ("--feature", "primary")]
@@ -312,7 +312,8 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         def respond(*args):
             if args[-2] == details.DISCOVERY:
                 routes, usage = self.respond(*args[:-2], details.ROUTING, args[-1])
-                routes["features"] = [dict(name="limits", related=[1]), dict(name="refresh", related=[2])]
+                routes["features"] = groups
+                routes["routes"][1]["standalone"] = standalone
                 return routes, usage
             return self.respond(*args)
 
@@ -322,9 +323,96 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.send.call_count, 4)
         self.send.side_effect = AssertionError("unexpected analysis")
         self.args = self.args[:3]
-        self.query("--review", self.number, "--edit", terminal=Terminal("확인 1 2 3\n저장\n"), code=0)
+        self.query("--review", self.number, "--edit", terminal=Terminal(decisions + "저장\n"), code=0)
         self.args += ["--draft", self.number]
-        plan = self.query(code=0)
+        return original, self.query(code=0)
+
+    def test_child_addition_preserves_parent_and_the_first_child_after_a_deferred_answer(self):
+        groups = [dict(name="limits", parent="settings", related=[1]),
+                  dict(name="refresh", parent="settings", related=[2]),
+                  dict(name="settings", parent="", related=[3])]
+        original, plan = self._first_features(groups, "확인 1 3\n보류 2\n")
+        parent = self.wiki / "features/settings/README.md"
+        first = parent.with_name("limits.md")
+        second = parent.with_name("refresh.md")
+        common = self.wiki / "REQUIREMENTS.md"
+        self.assertFalse(parent.parent.exists())
+        self.assertNotIn("refresh.md", str(plan["registration"]))
+        self.assertEqual(self.apply(plan)["status"], "applied")
+        self.assertFalse(second.exists())
+        index, existing = common.read_bytes(), first.read_bytes()
+        self.assertIn(b"features/settings/README.md", index)
+        self.assertNotIn("refresh.md", parent.read_text(encoding="utf8"))
+        self.args = self.args[:3]
+        self.query("--review", self.number, "--edit", terminal=Terminal("확인 2\n저장\n"), code=0)
+        self.args += ["--draft", self.number]
+        added = self.query(code=0)
+        self.assertEqual(self.apply(added)["status"], "applied")
+        self.assertEqual((common.read_bytes(), first.read_bytes()), (index, existing))
+        text = parent.read_text(encoding="utf8")
+        self.assertEqual(text.count("(limits.md)"), 1)
+        self.assertEqual(text.count("(refresh.md)"), 1)
+        self.assertEqual(text.count("공통 인코딩"), 1)
+        self.assertIn("간격은", second.read_text(encoding="utf8"))
+        self.assertEqual(self.query(code=0)["status"], "unchanged")
+        self.args = original
+        self.assertEqual(self.query(code=0)["details"]["run_usage"]["requests"], 0)
+        self.args += ["--feature", "limits"]
+        scoped = self.query()
+        self.assertEqual({s["path"] for s in scoped["sources"] if s["root"] == "wiki"},
+                         {"REQUIREMENTS.md", "features/settings/README.md", "features/settings/limits.md",
+                          "contracts/limits.md"})
+
+    def test_reusing_one_sentence_in_a_child_keeps_both_role_links(self):
+        self.changes[1] = self.changes[0]
+        groups = [dict(name="limits", parent="settings", related=[1]),
+                  dict(name="settings", related=[2, 3])]
+        _, plan = self._first_features(groups, "확인 1 2 3\n", standalone=False)
+        self.assertEqual(self.apply(plan)["status"], "applied")
+        child = self.wiki / "features/settings/limits.md"
+        self.assertEqual(child.read_text(encoding="utf8").count(self.changes[0]), 1)
+        found = locate_documents(self.root, self.wiki, scopes=["limits"], roles=["architecture", "contract"])
+        self.assertFalse(found["issues"])
+        entry, = found["entries"]
+        self.assertEqual(entry["path"], str(child))
+        self.assertEqual({ref["role"] for ref in entry["references"]}, {"architecture", "contract"})
+        self.assertEqual(self.query(code=0)["status"], "unchanged")
+
+    def test_index_without_a_shared_policy_recovers_between_child_and_parent(self):
+        groups = [dict(name=name, parent="group", related=[i]) for i, name in enumerate(("one", "two"), 1)]
+        _, plan = self._first_features(groups, "확인 1 2 3\n")
+        parent = self.wiki / "features/group/README.md"
+        self.assertIn("Enter=취소", self.query("--apply", terminal=Terminal("\n"), code=4))
+        self.assertFalse(parent.parent.exists())
+        save = editing.apply_file_edit
+
+        def interrupt(journal, content):
+            if journal.change_id == "feature-group":
+                raise KeyboardInterrupt
+            return save(journal, content)
+
+        with patch("oneploom.commands.document_drafts.apply_file_edit", side_effect=interrupt):
+            self.apply(plan, code=4)
+        child = parent.with_name("one.md")
+        written = child.stat().st_mtime_ns
+        self.assertFalse(parent.exists())
+        self.assertFalse(self.mapping.exists())
+        self.assertTrue(self.query(code=0)["continue_batch"])
+        self.assertEqual(self.apply(plan, resume=True)["status"], "applied")
+        self.assertEqual(child.stat().st_mtime_ns, written)
+        index = parent.read_text(encoding="utf8")
+        self.assertIn("(one.md)", index)
+        self.assertIn("(two.md)", index)
+        self.assertNotIn("기대 동작", index)
+        found = locate_documents(self.root, self.wiki, scopes=["one"], roles=["requirements"])
+        self.assertFalse(found["issues"])
+        self.assertEqual({r["path"] for r in found["entries"]},
+                         {str(self.wiki / "REQUIREMENTS.md"), str(parent), str(child)})
+        self.assertEqual(self.query(code=0)["status"], "unchanged")
+
+    def test_first_features_survive_interrupted_registration_and_scoped_lookup(self):
+        original, plan = self._first_features([dict(name="limits", related=[1]),
+                                               dict(name="refresh", related=[2])], "확인 1 2 3\n")
         self.assertEqual(len(plan["features"]), 2)
         self.assertFalse(self.mapping.exists())
         finish = editing._result
@@ -339,10 +427,10 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         with patch.object(editing, "_write_body", side_effect=AssertionError("duplicate write")):
             self.assertEqual(self.apply(plan, resume=True)["status"], "applied")
         common = self.wiki / "REQUIREMENTS.md"
-        first, second = (self.wiki / "features" / name for name in ("limits.md", "refresh.md"))
+        first, second = (self.wiki / "features" / name / "README.md" for name in ("limits", "refresh"))
         index = common.read_text(encoding="utf8")
         self.assertIn("공통 인코딩", index)
-        self.assertIn("features/limits.md", index)
+        self.assertIn("features/limits/README.md", index)
         self.assertNotIn("간격은", index)
         self.assertIn("간격은", second.read_text(encoding="utf8"))
         self.assertIn(self.changes[0], first.read_text(encoding="utf8"))

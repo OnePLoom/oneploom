@@ -60,7 +60,8 @@ def print_result(result):
         print(f"파일: {entry['path']}")
         for reference in entry["references"]:
             section = f" / 절: {reference['section']} (원문 대조 필요)" if "section" in reference else ""
-            print(f"  {reference['role']} / {reference['scope']}{section}")
+            note = " (참고용)" if reference.get("read_only") else ""
+            print(f"  {reference['role']} / {reference['scope']}{section}{note}")
     for issue in result.get("issues", ()):
         position = f" 항목 {issue['position']}" if "position" in issue else ""
         print(f"{issue['source']}{position}: {issue['reason']} — {issue['message']}")

@@ -40,7 +40,7 @@ class DocumentHistory:
     progress: dict
     latest: FileObservation
     answers: dict
-    registrations: frozenset[tuple[str, str, str]]
+    registrations: frozenset[tuple[str, str, str, tuple[str, ...]]]
 
     def original(self, current, body=None):
         """현재 문서를 되돌리지 않고 원래 분석 시점의 인용만 검증한다."""
@@ -274,7 +274,7 @@ def document_history(store, record, *, draft=False):
                        approved.get("feature_answers", {}).get(change, {}))
             if previous is None:
                 links = approved.get("registrations", ())
-                registrations = frozenset((e["scope"], e["role"], e.get("section", "")) for e in links
+                registrations = frozenset((e["scope"], e["role"], e.get("section", ""), tuple(e.get("context", ()))) for e in links
                                           if PureWindowsPath(e["path"]) == path)
                 histories[path] = DocumentHistory(journal, intent, json.loads(raw_progress), latest,
                                                   answers, registrations)

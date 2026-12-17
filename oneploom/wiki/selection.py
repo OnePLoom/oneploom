@@ -5,7 +5,7 @@ from pathlib import PureWindowsPath
 
 from ..errors import Problem
 from ..platforms.windows.paths import windows_path
-from .mapping import Role, registered_entries
+from .mapping import Role, registered_entries, related_requirements
 from .sources import SourceStatus
 
 
@@ -14,6 +14,7 @@ class Reference:
     scope: str
     role: Role
     section: str
+    context: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,7 @@ def document_choices(wiki, inventory, features):
     entries, maps = registered_entries(wiki, allowed_maps=available)
     known = {item.scope for item in entries if item.scope != "common"}
     unknown = tuple(sorted(requested - known))
+    context = related_requirements(entries, requested)
     grouped = {}
     excluded = {}
     missing = set()
@@ -69,7 +71,8 @@ def document_choices(wiki, inventory, features):
         if unknown or item.root != "wiki":
             continue
         relative = PureWindowsPath(item.path)
-        if requested and item.scope != "common" and item.scope not in requested:
+        shared = item.role == Role.REQUIREMENTS and item.scope in context
+        if requested and item.scope != "common" and item.scope not in requested and not shared:
             if item.section:
                 excluded.setdefault(relative, set()).add(item.section)
             continue
@@ -77,7 +80,7 @@ def document_choices(wiki, inventory, features):
             missing.add(relative)
             continue
         matches = grouped.setdefault(available[relative], set())
-        matches.add(Reference(item.scope, item.role, item.section or ""))
+        matches.add(Reference(item.scope, item.role, item.section or "", item.context))
     documents = tuple(
         DocumentChoice(path, tuple(sorted(refs)), frozenset(excluded.get(PureWindowsPath(path), ())))
         for path, refs in sorted(grouped.items())
@@ -112,6 +115,8 @@ def checked_roles(documents, checks, features):
     roles = {name: set() for name in features}
     for document in documents:
         for ref in document.references:
+            if features and ref.scope != "common" and ref.scope not in features:
+                continue
             direct = roles.setdefault(ref.scope, set())
             if document.path in passed:
                 direct.add(ref.role)

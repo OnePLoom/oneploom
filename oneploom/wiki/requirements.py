@@ -1,7 +1,7 @@
 """선택한 현재 원문으로 요구사항 후보를 만들고 검토용 근거를 원래 위치에 연결한다."""
 
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PureWindowsPath
 import json
@@ -115,7 +115,9 @@ class Materials:
         if self.size > MAX_INPUT_BYTES:
             raise Problem("split_required", "선택한 원문이 한 번에 준비할 크기를 넘었습니다. --scope로 범위를 나눠 주세요.", 3)
         self.sources.append({"source": len(self.sources) + 1, "root": entry.root, "path": entry.path,
-                             "first": part.first, "references": [asdict(ref) for ref in part.references],
+                             "first": part.first,
+                             "references": [{"scope": ref.scope, "role": ref.role, "section": ref.section}
+                                            for ref in part.references],
                              "text": part.text})
 
     def before_additions(self, checks, choices, history):

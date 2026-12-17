@@ -154,6 +154,11 @@ def display_comparison(comparison, *, limit=None):
         print(label)
 
 
+def display_empty(unit, roles):
+    print(f"상세 문서 {unit} · {', '.join(roles)}에 복원할 문장이 없습니다. "
+          "해당 범위의 원문과 요구사항을 대조해 빠진 내용이 있는지 확인하세요.")
+
+
 def display(result):
     summary = result["details"]
     print("\n상세 문서 검토")
@@ -161,7 +166,11 @@ def display(result):
     for row in summary["coverage"]:
         print(f"  {row['scope']} / {row['role']} · {labels[row['status']]} · {row['reason']}")
     for document in summary["documents"]:
-        roles = ", ".join(goal["role"] for goal in document["targets"])
+        roles = [goal["role"] for goal in document["targets"]]
+        if not document["items"]:
+            display_empty(document["unit"], roles)
+            continue
+        roles = ", ".join(roles)
         print(f"\n상세 문서 {document['unit']} · {document['path'] or roles} · " + ("기존 후보" if document["reused"] else "새 후보"))
         for number, item in enumerate(document["items"], 1):
             label = "보류" if item["held"] else "검토"
