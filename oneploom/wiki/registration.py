@@ -31,9 +31,12 @@ def feature_requirement(scope, parent=""):
     """분류 이름만 받아 문서 주소를 정한다. 상위의 공유 조건과 쓰기 대상은 다르다."""
     if not valid_name(scope) or (parent != "" and (not valid_name(parent) or scope == parent)):
         raise _conflict()
-    path = f"features/{parent}/{scope}.md" if parent else f"features/{scope}/README.md"
+    folder = PureWindowsPath("features", parent, scope)
+    # 도구 지침과 같은 파일명은 기존 파일이 없어도 복원과 조회에서 제외된다.
+    page = folder.with_suffix(".md")
+    path = page if parent and not is_guidance(page) else folder / "README.md"
     entry = {"role": Role.REQUIREMENTS.value, "scope": scope, "root": "wiki",
-             "path": path, "section": FEATURE_REQUIREMENTS}
+             "path": path.as_posix(), "section": FEATURE_REQUIREMENTS}
     if parent:
         entry["context"] = [parent]
     return entry

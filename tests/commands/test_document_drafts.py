@@ -378,6 +378,27 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual({ref["role"] for ref in entry["references"]}, {"architecture", "contract"})
         self.assertEqual(self.query(code=0)["status"], "unchanged")
 
+    def test_child_named_like_instructions_preserves_them_and_reopens_its_own_document(self):
+        folder = self.wiki / "features/tools"
+        folder.mkdir(parents=True)
+        guidance = folder / "CLAUDE.md"
+        original = b"# EXCLUDED_GUIDANCE\n"
+        guidance.write_bytes(original)
+        groups = [dict(name="claude", parent="tools", related=[1]),
+                  dict(name="tools", related=[2, 3])]
+        args, plan = self._first_features(groups, "확인 1 2 3\n")
+        child = folder / "claude/README.md"
+        self.assertFalse(child.exists())
+        self.assertEqual(self.apply(plan)["status"], "applied")
+        self.assertEqual(guidance.read_bytes(), original)
+        self.assertIn("(claude/README.md)", (folder / "README.md").read_text(encoding="utf8"))
+        self.assertIn("100으로 설정", child.read_text(encoding="utf8"))
+        self.assertEqual(self.query(code=0)["status"], "unchanged")
+        self.args = args + ["--feature", "claude"]
+        paths = {s["path"] for s in self.query()["sources"] if s["root"] == "wiki"}
+        self.assertIn("features/tools/claude/README.md", paths)
+        self.assertNotIn("features/tools/CLAUDE.md", paths)
+
     def test_index_without_a_shared_policy_recovers_between_child_and_parent(self):
         groups = [dict(name=name, parent="group", related=[i]) for i, name in enumerate(("one", "two"), 1)]
         _, plan = self._first_features(groups, "확인 1 2 3\n")
