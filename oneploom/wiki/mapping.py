@@ -34,6 +34,7 @@ class Entry:
     section: str | None
     source: str
     position: int
+    context: tuple[str, ...] = ()
 
 
 def _scope(value):
@@ -102,7 +103,7 @@ def _entries(data, source, issues):
         try:
             if (not isinstance(value, dict)
                     or not {"role", "scope", "root", "path"} <= value.keys()
-                    or value.keys() - {"role", "scope", "root", "path", "section"}):
+                    or value.keys() - {"role", "scope", "root", "path", "section", "context"}):
                 raise ValueError("entry fields")
             role = Role(value["role"])
             if not _scope(value["scope"]) or value["root"] not in ("code", "wiki"):
@@ -111,8 +112,18 @@ def _entries(data, source, issues):
             section = value.get("section")
             if "section" in value and not _scope(section):
                 raise ValueError("section")
+            context = value.get("context", [])
+            if "context" in value and (
+                    role != Role.REQUIREMENTS or value["root"] != "wiki" or value["scope"] == "common"
+                    or not isinstance(context, list) or not context
+                    or any(not _scope(name) or name in ("common", value["scope"]) for name in context)
+                    or len(set(context)) != len(context)):
+                issues.append(_issue("invalid_entry", source,
+                                     "context에는 기능별 WIKI 요구에서 함께 읽을 다른 기능 이름만 한 번씩 적으세요.",
+                                     position=position))
+                continue
             result.append(Entry(role, value["scope"], value["root"], value["path"],
-                                section, source, position))
+                                section, source, position, tuple(context)))
         except (ValueError, TypeError):
             issues.append(_issue("invalid_entry", source,
                                  "역할, 범위, 원본 이름(code/wiki), 상대 경로와 선택한 절 이름을 확인하세요.",
@@ -162,6 +173,12 @@ def _load(wiki, *, allowed_maps=None):
         except OSError:
             issues.append(_issue("map_read_failed", source,
                                  "위치표를 읽지 못했습니다. 파일 종류와 사용 중인 프로그램을 확인하세요."))
+    requirements = {e.scope for e in entries if e.root == "wiki" and e.role == Role.REQUIREMENTS}
+    for entry in entries:
+        if any(name not in requirements for name in entry.context):
+            issues.append(_issue("unknown_context", entry.source,
+                                 "함께 읽을 요구사항 범위가 없습니다. 위치표의 context를 확인하세요.",
+                                 position=entry.position))
     if not entries and not issues:
         issues.append(_issue("map_unconfigured", "map.json",
                              "등록된 문서가 없습니다. 기존 문서 또는 새로 작성한 실제 문서를 먼저 연결하세요."))
@@ -187,6 +204,11 @@ def registered_entries(wiki, *, allowed_maps):
     if issues:
         raise Problem(issues[0]["reason"], issues[0]["message"], 3)
     return entries, {path.relative_to(wiki) for _, path, _ in observations}
+
+
+def related_requirements(entries, scopes):
+    """직접 지정한 관계만 한 번 읽는다. 참고한 상위 범위에서 다른 연결을 따라가지 않는다."""
+    return {name for entry in entries if entry.scope in scopes for name in entry.context}
 
 
 def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=False):
@@ -215,10 +237,12 @@ def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=Fal
             if scope not in known_scopes:
                 issues.append(_issue("scope_not_registered", "map.json",
                                      "요청한 범위가 등록되지 않았습니다. --list에서 범위를 확인하세요."))
+        context = related_requirements(entries, selected_scopes)
         documents = {}
         matched_roles = set()
         for entry in entries:
-            if entry.role not in selected_roles or entry.scope not in selected_scopes:
+            shared = entry.root == "wiki" and entry.role == Role.REQUIREMENTS and entry.scope in context
+            if entry.role not in selected_roles or (entry.scope not in selected_scopes and not shared):
                 continue
             matched_roles.add(entry.role)
             try:
@@ -230,6 +254,8 @@ def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=Fal
                     "path": str(path), "references": [], "content_read": False})
                 reference = {"role": entry.role.value, "scope": entry.scope, "root": entry.root,
                              "path": entry.path, "source": entry.source, "position": entry.position}
+                if entry.scope not in selected_scopes:
+                    reference["read_only"] = True
                 if entry.section is not None:
                     reference.update(section=entry.section, section_status="not_checked")
                 if any(all(previous.get(k) == reference.get(k) for k in ("role", "scope", "section"))

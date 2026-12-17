@@ -114,20 +114,26 @@ def _check_map(root, wiki, scope, change):
         if doc["action"] == "create":
             pending[name] = role
     connected = set()
+    owners = {e["path"]: e for e in entries if isinstance(e, dict) and isinstance(e.get("path"), str)
+              and e.get("role") == Role.REQUIREMENTS}
     for entry in entries:
-        if (not isinstance(entry, dict) or set(entry) - {"section"} != {"scope", "role", "root", "path"}
+        if (not isinstance(entry, dict) or set(entry) - {"section", "context"} != {"scope", "role", "root", "path"}
                 or entry["root"] != "wiki" or not isinstance(entry["path"], str) or entry["path"] not in pending
                 or not isinstance(entry["scope"], str) or not entry["scope"].strip()
                 or not entry["scope"].isprintable() or entry["role"] not in list(Role) or entry["role"] == Role.INDEX
                 or entry["path"] == REQUIREMENTS_PATH and entry != binding()):
             raise invalid()
         if "section" in entry:
-            feature = feature_requirement(entry["scope"])
-            if (feature not in entries or pending[entry["path"]] != Role.REQUIREMENTS
-                    or entry["path"] != feature["path"]
-                    or entry != feature and (entry["role"] == Role.REQUIREMENTS or entry["section"] != FEATURE_DETAILS)):
+            owner = owners.get(entry["path"], {})
+            context = owner.get("context", [])
+            if not isinstance(context, list) or len(context) > 1:
                 raise invalid()
-        elif entry["role"] == Role.REQUIREMENTS and entry != binding():
+            feature = feature_requirement(entry["scope"], *context)
+            if (owner != feature or pending[entry["path"]] != Role.REQUIREMENTS
+                    or entry != owner and (entry["role"] == Role.REQUIREMENTS or "context" in entry
+                                           or entry["section"] != FEATURE_DETAILS)):
+                raise invalid()
+        elif "context" in entry or entry["role"] == Role.REQUIREMENTS and entry != binding():
             raise invalid()
         if entry["role"] == pending[entry["path"]]:
             connected.add(entry["path"])

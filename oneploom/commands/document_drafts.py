@@ -139,6 +139,9 @@ class Preview:
                 "comparison": details["comparison"], "blocked": [], "requirements": None}
         groups = details.get("features")
         jobs = details["documents"]
+        plan["empty_documents"] = [{"unit": job["unit"], "roles": [g["role"] for g in job["targets"]]}
+                                   for job in jobs if not job["items"]]
+        jobs = [job for job in jobs if job["items"]]
         if groups and feature_drafts.eligible(self):
             jobs = feature_drafts.prepare(self, result, plan, features.distribute(jobs, groups))
         else:
@@ -181,9 +184,10 @@ class Preview:
         allowed = {PureWindowsPath(e.path) for e in self.inputs.inventory.entries
                    if e.root == "wiki" and e.status == SourceStatus.AVAILABLE}
         entries, _ = registered_entries(self.wiki, allowed_maps=allowed | {PureWindowsPath(MAP_PATH)})
-        actual = {(e.role, e.scope, e.path, e.section) for e in entries
+        actual = {(e.role, e.scope, e.path, e.section, e.context) for e in entries
                   if e.root == "wiki" and e.source == MAP_PATH}
-        if any((e["role"], e["scope"], e["path"], e.get("section")) not in actual for e in self.links):
+        if any((e["role"], e["scope"], e["path"], e.get("section"), tuple(e.get("context", ()))) not in actual
+               for e in self.links):
             raise _changed()
 
 
@@ -235,6 +239,8 @@ def display(plan):
                 print("  " + link)
         for feature in plan.get("features", ()):
             drafts.display_changes(feature)
+            for link in feature.get("index", ()):
+                print("  " + link)
         for doc in plan["documents"]:
             print(f"상세 문서 {doc['unit']} · {doc['path']} · {doc['section'] or '본문'}")
             if doc["heading"] and doc["additions"]:
@@ -250,12 +256,16 @@ def display(plan):
         if plan.get("registration"):
             for link in plan["registration"]["entries"]:
                 print(f"  {MAP_PATH} · {link['scope']} / {link['role']} → {link['path']}")
+                if link.get("context"):
+                    print("    함께 읽을 요구사항 ·", ", ".join(link["context"]))
+    for empty in plan["empty_documents"]:
+        document_analysis.display_empty(empty["unit"], empty["roles"])
     for blocked in plan["blocked"]:
         print(f"보류 {blocked['unit']} · {blocked['reason']}")
     if plan["analysis_remaining"]:
         print("상세 분석이 남았습니다. 원래 범위 명령으로 남은 문서를 먼저 분석하세요.")
     comparison = plan["comparison"]
     document_analysis.display_comparison(comparison, limit=PREVIEW_LIMIT)
-    if (plan["remaining"] or plan["unlinked"] or any(comparison.values())
+    if (plan["remaining"] or plan["unlinked"] or plan["empty_documents"] or any(comparison.values())
             or any(doc["held"] for doc in plan["documents"])):
         print(f"검토할 요구와 연결 근거 확인 · oneploom reconstruct --review {plan['record']}")

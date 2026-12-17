@@ -57,7 +57,7 @@ def _preview(inventory, *, summary):
     return result
 
 
-def _choices(choices):
+def _choices(choices, features):
     unknown = bool(choices.unknown_features)
     message = ("미등록 기능이 있습니다. 목록의 이름을 확인하거나 --scope로 코드 경로를 지정하세요."
                if unknown else "등록 문서와 경로 후보입니다. 코드 범위는 --scope로 지정하세요.")
@@ -66,7 +66,7 @@ def _choices(choices):
             "notice": _NOTICE, "features": [_display_name(name) for name in choices.features],
             "unknown_features": [_display_name(name) for name in choices.unknown_features],
             "code_hints": [_display_path(path) for path in choices.code_hints], "unavailable": choices.unavailable,
-            "documents": [_document_summary(doc) for doc in choices.documents]}, 3 if unknown else 0
+            "documents": [_document_summary(doc, features) for doc in choices.documents]}, 3 if unknown else 0
 
 
 def _display_path(value):
@@ -77,9 +77,13 @@ def _display_name(value):
     return "(생략)" if suspect_text(value) else value
 
 
-def _document_summary(doc):
-    references = [{"role": ref.role, "scope": _display_name(ref.scope), "section": _display_name(ref.section)}
-                  for ref in doc.references]
+def _document_summary(doc, features):
+    references = []
+    for ref in doc.references:
+        item = {"role": ref.role, "scope": _display_name(ref.scope), "section": _display_name(ref.section)}
+        if features and ref.scope != "common" and ref.scope not in features:
+            item["read_only"] = True
+        references.append(item)
     return {"path": _display_path(doc.path), "references": references}
 
 
@@ -90,7 +94,7 @@ def _targets(args, choices, selected):
     if not args.summary and not args.inspect:
         features = sorted(set(args.feature or ()))
         targets.update(features=[_display_name(name) for name in features],
-                       documents=[_document_summary(doc) for doc in selected])
+                       documents=[_document_summary(doc, features) for doc in selected])
     return targets
 
 
@@ -378,7 +382,7 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
                 for e in inventory.entries):
             choices = document_choices(wiki, inventory, args.feature or ())
         if args.choices:
-            return _choices(choices)
+            return _choices(choices, args.feature)
         selected = select_documents(choices, args.document or ()) if choices else ()
         if args.inspect or selecting or collecting:
             documents = (selected or choices.documents) if choices else None
@@ -459,6 +463,7 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
 def _print_documents(documents):
     for number, item in enumerate(documents, 1):
         labels = [f"{ref['scope']} / {ref['role']}" + (f" / {ref['section']}" if ref["section"] else "")
+                  + (" (참고용)" if ref.get("read_only") else "")
                   for ref in item["references"]]
         print(f"  {number}. {item['path']} ({', '.join(labels)})")
 

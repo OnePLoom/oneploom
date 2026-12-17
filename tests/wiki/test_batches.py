@@ -93,6 +93,27 @@ class BatchTests(unittest.TestCase):
             self.assertEqual(second["status"], "needed")
             self.assertEqual(second["sources"], [1, 2])
 
+    def test_feature_parent_needs_consistent_evidence_and_never_creates_recursive_routes(self):
+        flow = dict(name="flow", parent="group", related=[1])
+        for bad in ("flow", "../group", "aux", "templates", "common", [], None):
+            with self.subTest(parent=bad), self.assertRaises(Problem):
+                features.check([dict(flow, parent=bad)], {1})
+        for other in ("flow", "higher"):
+            groups = [flow, dict(name="group", parent=other, related=[2])]
+            self.assertEqual(features.layout(features.combine([{"features": groups}])), {})
+        second = dict(name="other", parent="group", related=[2])
+        siblings = features.combine([{"features": [flow, second]}])
+        self.assertEqual(features.layout(siblings), {"flow": "group", "other": "group"})
+        parts = [{"features": [flow, second]}, {"features": [dict(flow, parent="another", related=[3])]}]
+        for order in (parts, parts[::-1]):
+            combined = features.combine(order)
+            self.assertEqual([group["name"] for group in combined], ["other"])
+            self.assertEqual(features.layout(combined), {})
+        jobs = [{"targets": [{"role": "contract"}], "items": [{"related": [1, 2]}, {"related": [1]}]}]
+        routed = features.distribute(jobs, [flow, second])
+        self.assertEqual(set(routed), {"group", "flow"})
+        self.assertEqual(routed["group"][0]["items"], [{"related": [1, 2]}])
+
     def test_feature_groups_follow_visible_numbers_not_paths_or_batch_order(self):
         group = {"name": "first-flow", "related": [1, 2]}
         features.check([group], {1, 2})

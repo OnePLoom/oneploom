@@ -1,10 +1,11 @@
 """같은 분석의 첫 등록과 재개에서 공통 색인, 기능별 요구와 짧은 설명을 한 번에 제안한다."""
 
+from collections import defaultdict
 from pathlib import PureWindowsPath
 
 from ..errors import Problem
 from ..installation.wiki_edits import BatchSource
-from ..wiki import detail_changes
+from ..wiki import detail_changes, features
 from ..wiki.documents import check_document_target
 from ..wiki.mapping import Role
 from ..wiki.registration import (FEATURE_DETAILS, HEADING, MAP_PATH, REQUIREMENTS_PATH, binding,
@@ -73,9 +74,23 @@ def _section(preview, plan, link, body, jobs, before, separate):
         plan["documents"].append(dict(report, unit=job["unit"], held_roles=[]))
         if changed:
             body = changed
-            if not before:
-                preview.links.append(dict(link, role=role.value, section=section))
+        # 같은 절에서 먼저 적은 문장을 재사용해도 해당 역할로 찾아갈 수 있어야 한다.
+        if not before and (changed or report["reused"]):
+            preview.links.append({"scope": link["scope"], "root": "wiki", "path": path,
+                                  "role": role.value, "section": section})
     return body
+
+
+def _index(report, content, title, links):
+    if not links:
+        return content
+    report["index"] = links
+    heading = f"\n## {title}\n"
+    prefix = "" if heading.encode() in content else heading + "\n"
+    content += (prefix + "\n".join(links) + "\n").encode()
+    if check_content(content):
+        raise Problem("invalid_amendment", "기능 색인을 포함한 문서의 크기와 내용을 확인하세요.", 3)
+    return content
 
 
 def prepare(preview, result, plan, documents):
@@ -85,15 +100,21 @@ def prepare(preview, result, plan, documents):
         check_first_document(preview.root, preview.wiki, preview.inputs.inventory, preview.task.scope,
                              resuming=bool(preview.interrupted), created=preview.created)
     request = preview.change["request"]
-    assignments = {n: g["name"] for g in details["features"] for n in g["related"]}
-    answers = result["feedback"]["answers"]
+    groups = details["features"]
+    parents = features.layout(groups)
+    assignments = {n: g["name"] for g in groups for n in g["related"]}
+    answers = defaultdict(list)
+    for answer in result["feedback"]["answers"]:
+        answers[assignments.get(answer["item"], "common")].append(answer)
     jobs = list(documents["common"])
-    index = []
+    links = defaultdict(list)
     plan["features"] = []
-    for group in details["features"]:
-        name = group["name"]
-        link = feature_requirement(name)
-        selected = [a for a in answers if assignments.get(a["item"]) == name]
+    # 저장할 하위 문서를 먼저 정해야 상위 색인에 보류한 문서의 링크가 생기지 않는다.
+    roots = ({g["name"] for g in groups} | set(parents.values())) - parents.keys()
+    for name in [*sorted(parents), *sorted(roots)]:
+        parent = parents.get(name, "")
+        link = feature_requirement(name, parent)
+        selected = answers[name]
         report, content, added, before = _requirement(preview, result, link, selected)
         compact, separate = [], []
         for job in documents[name]:
@@ -102,28 +123,28 @@ def prepare(preview, result, plan, documents):
                 compact.append(job)
             else:
                 separate.append(job)
-        if before or added:
+        if before or added or links[name]:
             key = "feature-" + name
             path = link["path"]
             plan["features"].append(report)
             if not before:
                 preview.links.append(link)
-                index.append(f"- [{name}]({path})")
+                destination = f"{name}.md" if parent else path
+                links[parent or "common"].append(f"- [{name}]({destination})")
+                if not added:
+                    content += "\n[하위 기능별 요구사항](#하위-기능)\n".encode()
             body = _section(preview, plan, link, content, compact, before, separate)
+            body = _index(report, body, "하위 기능", links[name])
             if added or body != content:
                 preview.files[key] = drafts.DraftFile.prepare(Role.REQUIREMENTS, path, before, body)
                 request.setdefault("feature_answers", {})[key] = added
         jobs.extend(dict(job, feature=name) for job in separate)
 
-    common = [a for a in answers if a["item"] not in assignments]
+    common = answers["common"]
+    index = links["common"]
     report, content, added, before = _requirement(preview, result, binding(), common)
     plan["requirements"] = report
-    if index:
-        report["index"] = index
-        title = "" if "\n## 기능별 요구사항\n".encode() in content else "\n## 기능별 요구사항\n\n"
-        content += (title + "\n".join(index) + "\n").encode()
-        if check_content(content):
-            raise Problem("invalid_amendment", "기능 색인을 포함한 문서의 크기와 내용을 확인하세요.", 3)
+    content = _index(report, content, "기능별 요구사항", index)
     if index or added:
         request.update(scope="common", section="", answers=added)
         preview.files["requirements"] = drafts.DraftFile.prepare(Role.REQUIREMENTS, REQUIREMENTS_PATH, before, content)

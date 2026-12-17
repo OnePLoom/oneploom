@@ -1,5 +1,7 @@
 """선별 계획과 실제 문서의 연결을 로컬에서 대조한다. 새 분석이나 저장은 시작하지 않는다."""
 
+from collections import Counter
+
 from .details import Disposition
 from .feedback import conflict_references
 from .mapping import Role
@@ -37,12 +39,17 @@ def compare(documents, coverage, result, *, pending):
                 conflicts.append({"unit": doc["unit"], "item": n, "related": item["related"]})
                 held.update(item["related"])
 
-    # 모델이 다른 번호를 붙여도 보류한 조건의 원문 전체를 다시 인용하면 검토를 기다린다.
-    # 공통으로 참조한 한 줄만으로 독립된 조건까지 보류하지 않는다.
-    anchors = {}
-    for n in held:
-        if 1 <= n <= len(requirements) and (refs := _locations(requirements[n - 1])):
-            anchors.setdefault(min(refs), []).append((n, refs))
+    # 번호가 잘못 붙어도 보류한 조건 전체 또는 그 조건 안의 고유한 분기를 인용했다면 보류한다.
+    # 여러 조건이 공유하는 검사 한 줄로는 다른 분기까지 막지 않는다.
+    anchors, exclusive = {}, {}
+    if held:
+        counts = Counter(line for row in requirements for line in _locations(row))
+        for n in held:
+            if 1 <= n <= len(requirements) and (refs := _locations(requirements[n - 1])):
+                anchors.setdefault(min(refs), []).append((n, refs))
+                for line in refs:
+                    if counts[line] == 1:
+                        exclusive[line] = (n, refs)
     by_line = conflict_references(requirements)
     missing = set(range(1, len(requirements) + 1))
     for route in coverage:
@@ -55,6 +62,10 @@ def compare(documents, coverage, result, *, pending):
             for location in cited:
                 dependencies.update(by_line.get(location, ()))
                 dependencies.update(n for n, refs in anchors.get(location, ()) if refs <= cited)
+                if location in exclusive:
+                    number, evidence = exclusive[location]
+                    if cited <= evidence:
+                        dependencies.add(number)
             item["held_for"] = sorted(dependencies)
             item["held"] = bool(dependencies) or item["basis"] in uncertain
             missing.difference_update(item["related"])

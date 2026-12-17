@@ -27,11 +27,16 @@ def binding():
     return {"role": REFERENCE.role.value, "scope": REFERENCE.scope, "root": "wiki", "path": FIRST_DOCUMENT.path}
 
 
-def feature_requirement(scope):
-    if not valid_name(scope):
+def feature_requirement(scope, parent=""):
+    """분류 이름만 받아 문서 주소를 정한다. 상위의 공유 조건과 쓰기 대상은 다르다."""
+    if not valid_name(scope) or (parent != "" and (not valid_name(parent) or scope == parent)):
         raise _conflict()
-    return {"role": Role.REQUIREMENTS.value, "scope": scope, "root": "wiki",
-            "path": f"features/{scope}.md", "section": FEATURE_REQUIREMENTS}
+    path = f"features/{parent}/{scope}.md" if parent else f"features/{scope}/README.md"
+    entry = {"role": Role.REQUIREMENTS.value, "scope": scope, "root": "wiki",
+             "path": path, "section": FEATURE_REQUIREMENTS}
+    if parent:
+        entry["context"] = [parent]
+    return entry
 
 
 def _conflict():
@@ -69,6 +74,19 @@ def _insert_entry(text, data, entries):
     raise ValueError
 
 
+def _check_parents(entries, existing=()):
+    for entry in entries:
+        if "context" not in entry:
+            continue
+        parents = entry["context"]
+        if (not isinstance(parents, list) or len(parents) != 1
+                or entry != feature_requirement(entry["scope"], parents[0])):
+            raise _conflict()
+        owner = feature_requirement(parents[0])
+        if owner not in entries and owner not in existing:
+            raise _conflict()
+
+
 def registered_content(before, entries=None):
     """이전 항목의 순서와 원문을 유지한다. 기존 소유 위치를 덮어쓰지 않는다."""
     entries = [binding()] if entries is None else entries
@@ -76,9 +94,10 @@ def registered_content(before, entries=None):
     if not entries or len(keys) != len(entries):
         raise _conflict()
     # DB가 키를 정렬해 저장하더라도 미리 본 바이트와 같은 순서로 직렬화한다.
-    entries = [{key: entry[key] for key in ("role", "scope", "root", "path", "section") if key in entry}
+    entries = [{key: entry[key] for key in ("role", "scope", "root", "path", "section", "context") if key in entry}
                for entry in entries]
     if before is None:
+        _check_parents(entries)
         body = (json.dumps({"entries": entries}, indent=2, ensure_ascii=False) + "\n").encode()
         if check_content(body):
             raise _conflict()
@@ -93,6 +112,7 @@ def registered_content(before, entries=None):
                        or item.get("role") == Role.REQUIREMENTS and binding() in entries
                        for item in data.get("entries", []))):
             raise ValueError
+        _check_parents(entries, data.get("entries", ()))
         updated = _insert_entry(text, data, entries)
         expected = {**data, "entries": [*data.get("entries", []), *entries]}
         body = updated.encode("utf-8-sig" if before.startswith(b"\xef\xbb\xbf") else "utf-8")
@@ -123,7 +143,8 @@ def check_first_document(root, wiki, inventory, scope, *, resuming=False, create
             if entry.role == Role.REQUIREMENTS:
                 if (resuming and entry.root == "wiki" and PureWindowsPath(entry.path) in created
                         and entry.source == MAP_PATH and entry.section == FEATURE_REQUIREMENTS
-                        and entry.path == feature_requirement(entry.scope)["path"]):
+                        and len(entry.context) <= 1
+                        and entry.path == feature_requirement(entry.scope, *entry.context)["path"]):
                     continue
                 if resuming and (entry.root, entry.scope, entry.path, entry.section, entry.source) == (
                         "wiki", REFERENCE.scope, REQUIREMENTS_PATH, None, MAP_PATH):

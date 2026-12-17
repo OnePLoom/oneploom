@@ -23,6 +23,20 @@ class DetailsTests(unittest.TestCase):
         detail_review.compare([document], [], result, pending=False)
         self.assertFalse(items[0]["held"])
 
+    def test_a_wrong_number_cannot_restore_the_held_branch_without_its_shared_guard(self):
+        guard, test, first, second = [dict(root="code", path="flow.py", line=n) for n in range(1, 5)]
+        rows = [dict(basis="observed", evidence=[guard, test, branch]) for branch in (first, second)]
+        result = {"items": rows, "review": {"unresolved_items": []},
+                  "feedback": {"draft": {"deferred": [2], "from_user": []}}}
+        items = [dict(basis="observed", related=[1], evidence=evidence)
+                 for evidence in ([test, second], [second], [guard, test], [test, first])]
+        document = {"unit": 1, "items": items, "targets": [], "path": None}
+        detail_review.compare([document], [], result, pending=False)
+        self.assertEqual([item["held_for"] for item in items], [[2], [2], [], []])
+        result["feedback"]["draft"]["deferred"].clear()
+        detail_review.compare([document], [], result, pending=False)
+        self.assertFalse(any(item["held"] for item in items))
+
     def setUp(self):
         self.sources = [{"source": 1, "root": "code", "path": "src/item.py", "text": "limit = 10\n",
                          "first": 1, "references": []},

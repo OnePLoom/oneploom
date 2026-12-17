@@ -49,6 +49,14 @@ class DocumentAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(result["completion"]["held_documents"], [1, 2])
         self.assertEqual(result["completion"]["status"], "needs_review")
         self.assertEqual(self.query(code=0)["details"]["run_usage"]["requests"], 0)
+        self.args = self.args[:3] + ["--draft", str(result["record"]["id"])]
+        plan = self.query(code=0)
+        self.assertEqual(plan["empty_documents"], [{"unit": 1, "roles": ["architecture"]},
+                                                   {"unit": 2, "roles": ["contract"]}])
+        self.assertFalse(plan["documents"])
+        message = self.query(terminal=Terminal(), code=0)
+        self.assertIn("contract에 복원할 문장이 없습니다", message)
+        self.assertIn("--review", message)
         self.assertEqual(self.send.call_count, 4)
 
     def test_whole_wiki_uses_registered_roles_but_never_sends_a_nested_map(self):

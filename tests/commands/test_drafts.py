@@ -40,6 +40,43 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         return json.dumps({"plan_ref": plan["plan_ref"], "decision": "approved",
                            "evidence": {"channel": "agent", "response": "y"}})
 
+    def test_feature_reads_only_linked_parent_rule_but_writes_its_own_section(self):
+        parent = self.wiki / "group.md"
+        original = b"# Shared\nSHARED_RULE\n# Other\nEXCLUDED_NEIGHBOR\n"
+        parent.write_bytes(original)
+        entries = json.loads(self.mapping.read_bytes())["entries"]
+        entries[0]["context"] = ["group"]
+        entries.extend([dict(root="wiki", role="requirements", scope="group", path=parent.name, section="Shared"),
+                        dict(root="wiki", role="development", scope="group", path=parent.name, section="Other")])
+        self.write_json(self.mapping, {"entries": entries})
+        registered = self.mapping.read_bytes()
+        previous = self.args
+        self.args = previous[:3] + ["--choices"] + previous[4:previous.index("--model-id")]
+        choices = self.query(code=0)
+        shared, = [doc for doc in choices["documents"] if doc["path"] == parent.name]
+        self.assertTrue(shared["references"][0]["read_only"])
+        self.assertIn("참고용", self.query(terminal=Terminal(), code=0))
+        self.args = previous
+        limited = self.query("--document", "rules.md")
+        self.assertNotIn(parent.name, {s["path"] for s in limited["sources"]})
+        result = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+        prompt = self.send.call_args.args[-1]
+        self.assertIn(b"SHARED_RULE", prompt)
+        self.assertNotIn(b"EXCLUDED_NEIGHBOR", prompt)
+        self.assertNotIn(b"EXCLUDED_SECOND", prompt)
+        number = str(result["record"]["id"])
+        self.args = self.args[:3]
+        self.query("--review", number, "--edit", terminal=Terminal("확인 1\n저장\n"), code=0)
+        self.args += ["--draft", number]
+        plan = self.query(code=0)
+        self.assertEqual((plan["path"], plan["scope"]), ("rules.md", "primary"))
+        self.query("--apply", "--input", "-", body=self.approval(plan), code=0)
+        self.assertEqual(parent.read_bytes(), original)
+        self.assertEqual(self.mapping.read_bytes(), registered)
+        changed = self.document.read_text(encoding="utf8")
+        self.assertIn("100으로 설정", changed)
+        self.assertTrue(changed.endswith("# Extra\nEXCLUDED_SECOND\n"))
+
     def test_private_backup_stays_with_the_user_who_can_reopen_the_document(self):
         plan = self.prepare()
         original = self.document.read_bytes()
