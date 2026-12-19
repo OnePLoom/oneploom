@@ -73,6 +73,32 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual((self.wiki / "features/group/README.md").read_text(encoding="utf-8"), revision["markdown"])
         self.assertEqual(self.send.call_count, 3)
 
+    def test_broken_body_links_stay_pending_until_corrected_in_the_same_review(self):
+        self.mapping.unlink()
+        self.document.unlink()
+        self.args = [v for v in self.args if v not in ("--feature", "primary")]
+        entry = self.page("# 조건\n\n- [흐름](features/old.md)\n- [상세](features/group/README.md#old)\n",
+                          scope="common", source=0)
+        feature = self.page("# 흐름\n\n## 요구사항\n\n기본값을 사용한다.\n", scope="group", source=0)
+        self.final = self.result([entry, feature])
+        draft = self.prepare()
+        for result in draft, self.apply(draft), self.query(code=0):
+            self.assertEqual(result["completion"]["status"], "needs_review")
+            self.assertEqual(result["completion"]["unverified_links"], [
+                {"path": "REQUIREMENTS.md", "line": 3, "reason": "path"},
+                {"path": "REQUIREMENTS.md", "line": 4, "reason": "heading"}])
+        shown = self.query(terminal=Terminal(), code=0)
+        self.assertIn("REQUIREMENTS.md 3행", shown)
+        self.assertIn("--review " + self.number, shown)
+        self.args = self.args[:3]
+        changed = dict(entry, markdown="# 조건\n\n[흐름](features/group/README.md#요구사항)\n")
+        self.correct(self.record, self.result([changed, feature]))
+        corrected = self.query("--draft", self.number, code=0)
+        self.assertEqual([d["path"] for d in corrected["documents"]], ["REQUIREMENTS.md"])
+        self.assertEqual(self.approve_plan(corrected)["completion"]["status"], "complete")
+        self.assertEqual(self.query("--draft", self.number, code=0)["completion"]["status"], "complete")
+        self.assertEqual(self.send.call_count, 3)
+
     def test_first_map_links_common_and_parent_child_with_multiple_roles(self):
         self.mapping.unlink()
         self.document.unlink()
