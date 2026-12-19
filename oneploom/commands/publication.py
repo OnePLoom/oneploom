@@ -14,6 +14,7 @@ from ..projects.config import parse_json
 from ..wiki import completion, manuscript
 from ..wiki.documents import check_document_target
 from ..wiki.features import valid_name
+from ..wiki.links import unverified_links
 from ..wiki.mapping import Role
 from ..wiki.registration import (FEATURE_DETAILS, MAP_CHANGE, MAP_PATH, binding, check_first_document,
                                  feature_requirement, registered_content)
@@ -201,7 +202,7 @@ def _replace_sections(current, document, pages, sources):
     after = check_sections(document, updated)
     if after and (after.finding or [s.references for s in after.spans] != [s.references for s in checked.spans]):
         raise _blocked()
-    return updated, reversed(edits), detail_changed
+    return updated, list(reversed(edits)), detail_changed
 
 
 def prepare(preview, result, map_source):
@@ -218,6 +219,7 @@ def prepare(preview, result, map_source):
         check_document_target(preview.root, preview.wiki, path, page["role"])
         grouped.setdefault(path, []).append((page, link))
     detail_count = 0
+    proposed = {}
     plan = {"operation": "wiki.reconstruct", "stage": "document_draft", "status": "needs_input",
             "record": task.record.id, "message": (
                 "먼저 삭제된 줄에서 없어지는 규칙과 이유를 확인하세요. 근거 없이 빠진 내용은 복구하고 "
@@ -280,6 +282,7 @@ def prepare(preview, result, map_source):
             body, edits, detail_changed = _replace_sections(current, documents[key], [p for p, _ in entries], sources)
         if check_content(body):
             raise _blocked()
+        proposed[path] = edits
         if body == current:
             continue
         # 원고에는 앞서 저장한 답도 남아 있다. 이번에 바꾸는 상세 문서만 파일별로 센다.
@@ -324,7 +327,10 @@ def prepare(preview, result, map_source):
         if result.get(key):
             plan[key] = result[key]
     phase = "draft" if preview.files else "unchanged"
-    plan["completion"] = completion.outcome(result, result["completion"], phase=phase)
+    facts = dict(result["completion"])
+    if pending := unverified_links(sources, proposed, inputs.inventory.entries):
+        facts["unverified_links"] = pending
+    plan["completion"] = completion.outcome(result, facts, phase=phase)
     return plan
 
 
@@ -345,6 +351,9 @@ def _show_completion(result):
             print("  " + changes["action"])
     for item in state["uncited"]:
         print(f"  검토 근거를 확인할 구간 · {item['path']} {item['first']}~{item['last']}행")
+    for item in state.get("unverified_links", ()):
+        target = "문서" if item["reason"] == "path" else "제목"
+        print(f"  {item['path']} {item['line']}행의 링크가 가리키는 {target}을 확인하지 못했습니다.")
     if state["missing_requirements"]:
         print("  요구사항 연결 확인 · " + ", ".join(state["missing_requirements"]))
         print("  oneploom reconstruct --choices로 기존 요구사항과 기능을 확인하세요. "
@@ -386,7 +395,8 @@ def display(result):
         print(f"기존 답을 바꾸려면 oneploom reconstruct --review {number} --edit를 사용하세요.")
     if data["questions"]:
         print(f"남은 질문은 Codex에서 $oneploom-reconstruct --resume {number} 뒤에 답을 적으세요.")
-    if data[pending] or result["completion"]["uncited"] or result["completion"]["missing_requirements"]:
+    state = result["completion"]
+    if data[pending] or state["uncited"] or state["missing_requirements"] or state.get("unverified_links"):
         print(f"Codex에서 $oneploom-reconstruct --review {number} 뒤에 누락된 내용과 연결을 확인해 달라고 요청하세요.")
 
 

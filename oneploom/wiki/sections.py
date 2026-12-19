@@ -46,22 +46,34 @@ _RAW = re.compile(r" {0,3}<(pre|script|style|textarea)(?:\s|>|$)", re.I)
 _FRONT_END = re.compile(r"^(?:---|\.\.\.)[ \t]*\r?$", re.M)
 
 
-def _markdown_lines(text):
+def markdown_lines(text, *, include_lists=False):
     """문서 앞의 메타데이터와 예제는 빈 줄로 취급해 원문 줄 번호를 보존한다."""
     close = None
     list_indent = 0
+    paragraph = False
     for number, raw in enumerate(io.StringIO(text, newline=None), 1):
         line = raw.removesuffix("\n")
-        if list_indent and line.strip() and not line.expandtabs(4).startswith(" " * list_indent):
+        if list_indent and not close and line.strip() and not line.expandtabs(4).startswith(" " * list_indent):
             list_indent = 0
-        if close:
-            if close.search(line):
-                close = None
+        if include_lists:
+            # 제목은 본문에서만 찾지만 링크는 목록과 그 아래의 문단에도 올 수 있다.
+            if not close and (item := _LIST.match(line)):
+                list_indent = item.end()
+            if list_indent:
+                line = line.expandtabs(4)[list_indent:]
+            if not close and not paragraph and line.expandtabs(4).startswith("    "):
+                yield ""
+                continue
         elif list_indent:
             yield ""
             continue
-        elif item := _LIST.match(line):
+        elif not close and (item := _LIST.match(line)):
             list_indent = item.end()
+            yield ""
+            continue
+        if close:
+            if close.search(line):
+                close = None
         elif number == 1 and line.rstrip() == "---" and _FRONT_END.search(text, len(raw)):
             close = _FRONT_END
         elif re.match(r" {0,3}<!--", line):
@@ -78,16 +90,18 @@ def _markdown_lines(text):
                 continue
             close = re.compile(rf"^ {{0,3}}{marker[0]}{{{len(marker)},}}[ \t]*$")
         else:
+            paragraph = bool(line.strip())
             yield line
             continue
+        paragraph = False
         yield ""
 
 
-def _headings(text):
+def headings(text):
     """최상위 ATX와 Setext를 읽는다. 마지막에는 실제 마지막 줄 다음의 경계를 보낸다."""
     paragraph = []
     number = 0
-    for number, line in enumerate(_markdown_lines(text), 1):
+    for number, line in enumerate(markdown_lines(text), 1):
         heading = _ATX.fullmatch(line)
         if heading:
             paragraph.clear()
@@ -143,7 +157,7 @@ def check_sections(document, body):
     start = 1
     spans = []
     text = body.decode("utf-8-sig")
-    for line, level, title in _headings(text):
+    for line, level, title in headings(text):
         while stack and stack[-1][0] >= level:
             stack.pop()
         refs = stack[-1][1] if stack else whole

@@ -28,7 +28,7 @@ def outcome(result, facts, *, phase="candidate"):
     data = result["manuscript"]
     if facts.get("withheld") or facts["history_gap"] or data["remaining"] or result.get("note_pending"):
         status = "incomplete"
-    elif (data["questions"] or facts["uncited"] or facts["missing_requirements"]
+    elif (data["questions"] or facts["uncited"] or facts["missing_requirements"] or facts.get("unverified_links")
           or result.get("decision_review")):
         status = "needs_review"
     elif data["limitations"] or result.get("excluded_notes") or not data["pages"] and not data["review_evidence"]:
