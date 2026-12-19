@@ -59,6 +59,28 @@ class InputTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertIsNone(check_content(source.encode()))
 
+    def test_credential_columns_and_key_value_rows_do_not_require_inline_assignments(self):
+        protected = (
+            "| user | Password |\n| --- | --- |\n| one | sample |",
+            "account | `session_token`\r\n:---|---:\r\none|sample",
+            "label|value\n-|-\nuser|one\n**clientSecret**|sample",
+            "|db.password|sample|", 'user,"db.password",role\none,sample,reader',
+            "# \ufeffpassword;user\nsample;one", "// user,,password,\none,,sample,",
+            "> user | password\n> --- | ---\n> one | sample",
+        )
+        public = (
+            "type Field = Id | Password | Description",
+            "if (!token || !password) return false;",
+            "| field | status |\n| --- | --- |\n| password rules | enabled |",
+            "name|active\n----|------\nuser|yes\n\ntype Field = Id | Password | Description",
+        )
+        for text in protected:
+            with self.subTest(text=text):
+                self.assertEqual(check_content(text.encode()), Finding.SENSITIVE)
+        for text in public:
+            with self.subTest(text=text):
+                self.assertIsNone(check_content(text.encode()))
+
     def test_nested_secrets_and_private_links_are_checked_before_transfer(self):
         for text in (r'{"body":"{\"password\":\"demo\"}"}', r'\"api_key\"%3A\"sample\"',
                      'password = """\nexample\n"""', "secret = '''example'''", "password is 'example'",
