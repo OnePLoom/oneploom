@@ -58,8 +58,17 @@ _KEY = (
 )
 # 비밀 전용 리소스와 구분자로 나눈 표는 키와 값이 다른 줄에 있을 수 있다.
 _SECRET_RESOURCE = re.compile(r"""\bkind["']?\s*:\s*["']?Secret\b""", re.IGNORECASE)
-_HEADER = re.compile(r"""(?:^|(?<=[:#|]))[\w ."'-]++(?:[,;\t][\w ."'-]++)++\r?$""", re.MULTILINE)
-_PRIVATE_COLUMN = re.compile(rf"""(?:^|[,;\t]) *["']?{_KEY}["']? *(?=[,;\t]|\r?$)""", re.IGNORECASE)
+_LABEL = r"""[\w ."'<>\[\]-]"""
+_HEADER = re.compile(
+    rf"""(?:^|(?<=[:#|]))[ \ufeff>/]*+({_LABEL}*+[,;\t](?:{_LABEL}|[,;\t])*+)\r?$""", re.MULTILINE,
+)
+_PRIVATE_COLUMN = re.compile(
+    rf"""(?:^|[,;\t|])[ \ufeff"`'*_~\[]*+(?:[a-z0-9]++[._-])*{_KEY}["`'*_~ \]]*+(?=[,;\t|]|\r?$)""",
+    re.IGNORECASE,
+)
+# 표 앞의 인용·주석 기호와 설명을 제외한다. 인접한 행만 같은 표로 본다.
+_PIPE_ROW = re.compile(r"^(?:[^\n|:]++:)?[ \t\ufeff>#/]*+(.*\|.*)$", re.MULTILINE)
+_DIVIDER = re.compile(r"\|?[ \t]*+:?-++:?[ \t]*+(?:\|[ \t]*+:?-++:?[ \t]*+)*+\|?")
 # 구분자와 camelCase 경계에서만 이름을 찾는다. 따옴표 안의 첫 기호도 값의 일부다.
 _ASSIGNMENT = re.compile(
     rf"""(?:--(?:[a-z0-9]+[._-])*{_KEY}[ \t]+|(?-i:-D){_KEY}=|<{_KEY}>\s*+(?!<)|"""
@@ -111,8 +120,31 @@ def _token_expression(text, match):
     return bool(_LOOP.match(text, start) and re.search(r"\bfor\s*\(\s*\w+\s+$", prefix))
 
 
+def _private_table(text):
+    """양끝 파이프가 없는 표는 구분선과 이어진 행만 살핀다. 코드의 | 연산자는 구분자가 아니다."""
+    if "|" not in text:
+        return False
+    previous = None
+    in_table = False
+    for row in _PIPE_ROW.finditer(text):
+        adjacent = previous is not None and previous.end() + 1 == row.start()
+        line = row[1].strip()
+        if _DIVIDER.fullmatch(line):
+            in_table = adjacent
+            if adjacent and _PRIVATE_COLUMN.search(previous[1]):
+                return True
+        else:
+            in_table = in_table and adjacent
+            if (in_table or line.startswith("|") and line.endswith("|")) and _PRIVATE_COLUMN.search(line):
+                return True
+        previous = row
+    return False
+
+
 def credentials_present(text):
-    if _SECRET_RESOURCE.search(text) or any(_PRIVATE_COLUMN.search(row[0]) for row in _HEADER.finditer(text)):
+    if _SECRET_RESOURCE.search(text) or any(_PRIVATE_COLUMN.search(row[1]) for row in _HEADER.finditer(text)):
+        return True
+    if _private_table(text):
         return True
     for match in _CREDENTIALS.finditer(text):
         if not _description(text, match):
