@@ -13,7 +13,7 @@ def conflict(name, reason):
 
 
 def text(name, body):
-    if check_content(body):
+    if check_content(body, local_only=True):
         raise conflict(name, "원문에 민감한 값이 의심되거나 안전하게 비교할 수 없는 형식입니다.")
     return body.decode("utf-8-sig").replace("\r\n", "\n")
 
