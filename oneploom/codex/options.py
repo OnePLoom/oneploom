@@ -51,7 +51,7 @@ def _image_argument(value, cwd):
     return "--image=" + ",".join(paths)
 
 
-def parse_options(arguments, *, root, wiki_root, cwd, state_directories=()):
+def parse_options(arguments, *, root, wiki_root, cwd, state_directories=(), resume=False):
     """긴 옵션만 받아 위치 인자와 구분한다. 값은 --name=value로 함께 전달한다."""
     if not isinstance(arguments, (list, tuple)) or any(
             not isinstance(value, str) or not value or any(ord(c) < 32 for c in value)
@@ -97,11 +97,13 @@ def parse_options(arguments, *, root, wiki_root, cwd, state_directories=()):
         result.append(original)
         if name in {"--config", "--enable", "--disable", "--strict-config"}:
             queries.append(original)
-    if wiki_root != root and not wiki_root.is_relative_to(root) and wiki_root not in extras:
-        extras.append(wiki_root)
-    for path in state_directories:
-        if path not in extras:
-            extras.append(path)
+    # 재개 시 작업 범위는 Codex가 복원한다. 같은 경로를 다시 추가해도 재개를 거부할 수 있다.
+    if not resume:
+        if not wiki_root.is_relative_to(root) and wiki_root not in extras:
+            extras.append(wiki_root)
+        for path in state_directories:
+            if path not in extras:
+                extras.append(path)
     result.extend(("--cd", str(root)))
     for path in extras:
         result.extend(("--add-dir", str(path)))

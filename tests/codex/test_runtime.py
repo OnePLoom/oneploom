@@ -71,6 +71,19 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(launch.command[1], "resume")
         self.assertNotIn("--last", launch.command)
         self.assertNotIn("--all", launch.command)
+        self.assertNotIn("--add-dir", launch.command)
+
+    def test_resume_leaves_saved_roots_to_codex_and_keeps_explicit_options(self):
+        state = self.root / ".oneploom/state"
+        state.mkdir(parents=True)
+        with patch("oneploom.codex.runtime.resolve_session", return_value="confirmed-id"):
+            launch = self.prepare(operation="resume", session="chosen", arguments=["--sandbox=read-only"])
+            explicit = self.prepare(operation="resume", session="chosen",
+                                    arguments=["--add-dir=" + str(self.wiki), "--add-dir=wiki"])
+        self.assertEqual(launch.command[1:], ("resume", "confirmed-id", "--sandbox=read-only", "--cd", str(self.root)))
+        self.assertEqual([path for path, _ in launch.state_directories], [state])
+        self.assertEqual(explicit.command[1:], ("resume", "confirmed-id", "--cd", str(self.root),
+                                                "--add-dir", str(self.wiki)))
 
     def test_explicit_resume_resolves_name_to_verified_id(self):
         with patch("oneploom.codex.runtime.resolve_session", return_value="confirmed-id") as resolve:
