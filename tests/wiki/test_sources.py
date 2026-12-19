@@ -10,6 +10,7 @@ from oneploom.errors import Problem
 from oneploom.projects.git import GitQuery
 from oneploom.wiki.sources import SourceStatus, collect_sources
 from tests.projects.fixtures import ConnectionFixture
+from tests.test_file_rename import set_junction
 
 
 @unittest.skipUnless(os.name == "nt", "Windows WIKI 복원 범위")
@@ -68,6 +69,20 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
         self.assertTrue(selected["local.toml"].explicit)
         selected = self.by_path(self.scan(includes=("cache/large.data",)))
         self.assertEqual(selected["cache/large.data"].reason, "git_ignored")
+
+    def test_explicit_scope_does_not_follow_an_ignored_junction_to_a_different_directory(self):
+        link = self.root / "cache" / "shortcut"
+        link.mkdir(parents=True)
+        set_junction(link, self.source)
+        self.addCleanup(set_junction, link)
+        for path in (link, link / "core.py"):
+            with self.subTest(path=path), self.assertRaises(Problem) as caught:
+                self.scan(includes=(str(path),))
+            self.assertEqual(caught.exception.reason, "invalid_source_scope")
+        result = self.scan(includes=("src/core.py",), excludes=("later/new.md",))
+        self.assertEqual(result.includes, ("src/core.py",))
+        self.assertEqual(result.excludes, ("later/new.md",))
+        self.assertEqual(self.by_path(result)["src/core.py"].status, SourceStatus.AVAILABLE)
 
     def test_ignored_tracked_files_and_local_exclusions(self):
         with (self.root / ".gitignore").open("a") as rules:
@@ -141,6 +156,19 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
             self.assertEqual(files["src/" + name].reason, "sensitive_filename")
             self.assertIsNone(files["src/" + name].size)
         self.assertEqual(self.by_path(self.scan())[".oneploom"].reason, "private_directory")
+
+    def test_private_parent_stays_excluded_for_tracked_code_and_wiki(self):
+        path = ".ENV.local/sub/notes.md"
+        for base in (self.root, self.wiki):
+            item = base / path
+            item.parent.mkdir(parents=True)
+            item.write_text("local only")
+        subprocess.run(["git", "-C", str(self.root), "add", "--", path], check=True, capture_output=True)
+        result = self.scan(includes=(path,))
+        self.assertEqual(self.by_path(result)[path].reason, "private_directory")
+        self.assertNotIn(path, self.by_path(result, "wiki"))
+        subprocess.run(["git", "init", "--quiet", str(self.wiki)], check=True, capture_output=True)
+        self.assertEqual(self.by_path(self.scan(), "wiki")[path].reason, "private_directory")
 
     def test_deleted_tracked_file_is_missing_not_success_or_silent_omission(self):
         (self.source / "core.py").unlink()
