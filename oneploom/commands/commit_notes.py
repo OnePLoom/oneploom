@@ -8,7 +8,8 @@ from ..codex import analysis
 from ..errors import Problem
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.git import GitQuery
-from ..wiki import commit_notes, details
+from ..wiki import commit_notes, manuscript
+from ..wiki.mapping import Role
 from ..wiki.changes import private_text
 from ..wiki.history import read_descriptions
 from ..wiki.requirements import valid_statement
@@ -58,9 +59,18 @@ def _select(root, changes, rows):
 def run(args, connection, session, choice, inputs, task, result):
     store = session.store
     entry = task.record
-    summary = result.get("details", {})
-    rows = commit_notes.target_rows(summary.get("coverage", []))
-    if not inputs.changes or not inputs.changes.parts or not rows or summary.get("remaining"):
+    sources = inputs.materials.sources
+    rows = []
+    if entry.documents_requested:
+        destinations = {(r["scope"], source["path"]) for source in sources if source["root"] == "wiki"
+                        for r in source["references"] if r["role"] == Role.DECISION}
+        if not inputs.choices or not inputs.choices.unavailable:
+            for scope, files in manuscript.destinations(sources, vars(task.scope), True).items():
+                if Role.DECISION in files:
+                    destinations.add((scope, files[Role.DECISION]))
+        rows = [{"target": n, "scope": scope, "role": Role.DECISION, "path": path}
+                for n, (scope, path) in enumerate(sorted(destinations), 1)]
+    if not inputs.changes or not inputs.changes.parts or not rows:
         raise Problem("no_commit_notes", "현재 기록에 보강할 결정 근거가 없습니다. --review로 선택한 문서와 "
                       "남은 분석, 허용한 이력을 확인하세요.", 3)
     steps = store.documents(entry)
@@ -72,7 +82,7 @@ def run(args, connection, session, choice, inputs, task, result):
                                          directory, choice["model"])
         conditions = [entry.input_ref, row["target"], choice["model"], choice["effort"],
                       choice["authentication"], session.context.account_key if session.context else None, policy.fingerprint]
-        ref = details.request_ref(conditions, commit_notes.SCHEMA, prompt)
+        ref = manuscript.request_ref(conditions, commit_notes.SCHEMA, prompt)
         previous = next((s for s in steps.values() if s.input_ref == ref), None)
         if previous and previous.result is not None:
             result.update(message="같은 설명의 검토 결과를 재사용했습니다. 추가 분석은 없습니다.")
@@ -80,7 +90,7 @@ def run(args, connection, session, choice, inputs, task, result):
         if bool(previous) != args.retry:
             raise Problem("note_retry_required", "응답 미확인 시에만 실행 종료와 비용을 확인하고 같은 선택에 "
                           "--retry를 붙이세요. 새 전송은 없었습니다.", 3)
-        unit = previous.unit if previous else max(len(summary["coverage"]), *steps) + 1
+        unit = previous.unit if previous else max(steps, default=0) + 1
         print_model(choice)
         print("공통 지침: " + (", ".join(policy.instructions) or "없음"))
         print("선택한 설명과 해당 커밋의 허용된 변경 줄만 별도 분석합니다. 추가 토큰이 들고 한도에 걸릴 수 있습니다.")
@@ -103,6 +113,6 @@ def run(args, connection, session, choice, inputs, task, result):
     print(f"설명 보강 분석 1회 · 입력 {(usage or {}).get('input_tokens', '미확인')} · "
           f"출력 {(usage or {}).get('output_tokens', '미확인')} 토큰")
     result["message"] = (f"변경 이유 후보 {len(candidate['items'])}건을 검토 기록에 추가했습니다. "
-                         f"oneploom reconstruct --draft {entry.id}로 변경안을 확인하세요."
+                         f"Codex에서 $oneploom-reconstruct --review {entry.id} 뒤에 결정 문서 보강을 요청하세요."
                          if candidate["items"] else "선택한 설명에서 직접 근거를 확인하지 못했습니다. 기존 후보는 유지했습니다.")
     return result

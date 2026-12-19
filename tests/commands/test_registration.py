@@ -22,11 +22,10 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         self.args = [v for v in self.args if v not in ("--feature", "primary")]
 
     def prepare(self, *, answer=True):
-        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
-        self.number = str(first["record"]["id"])
+        pages = [self.page("# 요구사항\n\n- 시간을 100으로 설정합니다.\n", scope="common", source=0)]
+        self.final = self.result(pages if answer else [])
+        self.number = str(self.analyze()["record"]["id"])
         self.use_local_review()
-        if answer:
-            self.query(self.number, "--edit", terminal=Terminal("확인 1\n저장\n"), code=0)
         self.args = self.args[:3] + ["--draft", self.number]
 
     def apply(self, plan, *, code=0):
@@ -38,8 +37,8 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         original = self.code.read_bytes()
         self.prepare()
         plan = self.query(code=0)
-        self.assertEqual(plan["path"], "REQUIREMENTS.md")
-        self.assertEqual(plan["registration"], {"path": "map.json", "action": "create", "entry": binding()})
+        self.assertEqual(plan["documents"][0]["path"], "REQUIREMENTS.md")
+        self.assertEqual(plan["registration"], {"path": "map.json", "action": "create", "entries": [binding()]})
         screen = self.query("--apply", terminal=Terminal("\n"), code=4)
         self.assertIn("map.json", screen)
         self.assertIn("# 요구사항", screen)
@@ -51,7 +50,7 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(found["entries"][0]["path"], str(self.document))
         self.assertEqual(self.query(code=0)["status"], "unchanged")
         self.assertEqual(self.code.read_bytes(), original)
-        self.send.assert_called_once()
+        self.assertEqual(self.send.call_count, 3)
 
     def test_no_accepted_claim_creates_neither_file(self):
         self.prepare(answer=False)
@@ -71,7 +70,7 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
                 raise KeyboardInterrupt
             return save(journal, content)
 
-        with patch("oneploom.commands.drafts.apply_file_edit", side_effect=stop):
+        with patch("oneploom.commands.document_drafts.apply_file_edit", side_effect=stop):
             self.assertEqual(self.apply(plan, code=4)["reason"], "user_cancelled")
         self.assertTrue(self.document.exists())
         return plan
@@ -85,19 +84,19 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertTrue(record["write_pending"])
         self.args = draft
         plan = self.query(code=0)
-        self.assertTrue(plan["continue_registration"])
+        self.assertTrue(plan["continue_batch"])
         self.assertNotIn("followup", plan)
         self.assertEqual(first["plan_ref"], plan["plan_ref"])
         request = json.dumps({"plan_ref": plan["plan_ref"], "decision": "continue"})
         with patch.object(editing, "_write_body", wraps=editing._write_body) as write:
             saved = self.query("--apply", "--input", "-", body=request, code=0)
-            self.assertEqual(saved["followup"]["items"], [1])
+            self.assertEqual(saved["status"], "applied")
             self.assertEqual([call.args[1] for call in write.call_args_list], [self.mapping])
         with self.tx() as db:
             self.assertEqual(db.execute("SELECT count(DISTINCT attempt_id), count(result_json) FROM file_edits").fetchone(),
                              (1, 2))
         self.assertEqual(self.query(code=0)["status"], "unchanged")
-        self.send.assert_called_once()
+        self.assertEqual(self.send.call_count, 3)
 
     def test_user_edits_after_interruption_keep_the_index_pending(self):
         self.interrupt_before_map()
@@ -105,7 +104,7 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query()["reason"], "resume_source_changed")
         self.assertFalse(self.mapping.exists())
         self.assertEqual(self.document.read_bytes(), b"team change")
-        self.send.assert_called_once()
+        self.assertEqual(self.send.call_count, 3)
 
     def index_for_existing_document(self):
         guide = self.wiki / "design.md"

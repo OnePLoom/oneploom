@@ -286,7 +286,8 @@ def _apply(journal, intent, content, *, recovery, registration=False):
                 journal.save(progress)
                 actual = _write_body(stream, path, content)
                 return _cleanup(journal, progress, _result(journal, progress, actual, EditPhase.APPLIED), work)
-            if phase is EditPhase.RESTORING and not (registration and actual == before):
+            wiki_batch = intent["target"] == "wiki" and journal.change_id.startswith("page-")
+            if phase is EditPhase.RESTORING and not ((registration or wiki_batch) and actual == before):
                 raise Problem("edit_recovery_pending", "복구 작업이 중단됐습니다. 현재 파일을 확인한 뒤 복구를 이어가 주세요.", 3)
             if phase is EditPhase.WRITING and body == content:
                 # 파일 저장 완료와 DB 결과 저장 사이의 중단. 사본도 실제로 재확인한다.
@@ -317,10 +318,13 @@ def _apply(journal, intent, content, *, recovery, registration=False):
                     except OSError as restore_error:
                         raise Problem("file_edit_recovery_failed", "저장과 복원을 완료하지 못했습니다. 현재 파일과 사본을 보존하고 "
                                       "쓰기 조건을 해결한 뒤 복구 상태를 확인해 주세요.", 3) from restore_error
-                    if registration and restored == before:
+                    if (registration or wiki_batch) and restored == before:
                         # 문서는 이미 저장됐다. 기존 표를 복원해도 연결 작업은 아직 끝나지 않았다.
                         progress["phase"] = EditPhase.READY.value
                         journal.save(progress)
+                        if wiki_batch:
+                            raise Problem("document_write_pending", "문서 저장에 실패해 원문을 복원했습니다. "
+                                          "쓰기 문제를 해결한 뒤 --resume에서 번호를 확인하고 --draft 번호로 이어가세요.", 3) from error
                         raise Problem("registration_pending", "위치표 저장이 실패해 원문을 복원했습니다. "
                                       "--resume에서 번호를 확인한 뒤 --draft 번호로 이어가세요.", 3) from error
                     result = _result(journal, progress, restored, EditPhase.RESTORED)
