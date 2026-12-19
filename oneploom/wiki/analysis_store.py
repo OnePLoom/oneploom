@@ -1,9 +1,10 @@
-"""동의한 복원 분석 한 건을 같은 연결에서만 시작하고, 결과가 확인된 후보를 다시 읽는다."""
+"""한 연결에서 사용자가 허용한 요청과 Codex가 제출한 검토본을 보관한다."""
 
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from hashlib import sha256
 import json
+import secrets
 from pathlib import Path
 
 from ..errors import Problem
@@ -14,8 +15,7 @@ from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database
 from ..projects.store import read_settings, resolve_saved_connection
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
-from . import completion, part_store
-from .manuscript import Edition, MANUSCRIPT, validate
+from .manuscript import Edition, validate
 from .resumption import ReviewScope, review_changed
 
 
@@ -25,9 +25,8 @@ def _changed():
 
 
 def _pending():
-    return Problem("analysis_pending", "이전 요청의 응답을 확인하지 못했습니다. 토큰이 이미 사용됐을 수 있습니다. "
-                   "같은 범위에서 --review로 기록을 확인하세요. 이전 작업이 끝났고 재전송을 원할 때만 "
-                   "원래 복원 명령에 --retry를 추가하세요.", 3)
+    return Problem("analysis_pending", "아직 제출된 원고가 없습니다. --resume에서 기록을 확인하고 "
+                   "Codex 대화에서 이어가세요.", 3)
 
 
 def _invalid():
@@ -73,40 +72,9 @@ _RESULT_FIELDS = "candidate,result_sha256,review_revision,feedback,review_ref"
 
 
 @dataclass(frozen=True)
-class ChatSettings:
-    model_id: str | None = None
-    model: str | None = None
-    effort: str | None = None
-    approved_policy: str | None = None
-
-
-@dataclass(frozen=True)
 class Chat:
     key: str
-    settings: ChatSettings
-
-
-@dataclass(frozen=True)
-class DocumentAnalysis:
-    unit: int
-    input_ref: str
-    attempts: int
-    result: dict | None = None
-    result_digest: str | None = None
-
-    def digest(self, entry, text):
-        return entry.digest(json.dumps([self.unit, self.input_ref, self.attempts, text]))
-
-
-def document_revision(rows):
-    return sha256(json.dumps(list(rows)).encode()).hexdigest()
-
-
-def _check_documents(db, number, expected):
-    rows = db.execute("SELECT unit,input_ref,attempts,result_sha256 FROM document_analyses "
-                      "WHERE analysis_id=? ORDER BY unit", (number,))
-    if document_revision(rows) != expected:
-        raise review_changed()
+    approved_policy: str | None
 
 
 @dataclass(frozen=True)
@@ -118,22 +86,6 @@ class PendingReview:
     write_pending: bool
     analysis_pending: bool
     full: bool = False
-
-
-def _unfinished_documents(db, number):
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='document_analyses'").fetchone():
-        return set()
-    # 목록을 열 때 문서 본문 전체를 다시 해석하지 않는다. 개별 조회에서는 입력과 후보를 다시 검사한다.
-    query = ("SELECT analysis_id FROM document_analyses d JOIN requirement_analyses r USING(analysis_id) ")
-    if number is not None:
-        query += "WHERE analysis_id=? "
-    query += ("GROUP BY analysis_id HAVING count(d.candidate) < count(*) "
-              "OR count(d.candidate) < max(d.document_count) + 1 "
-              "OR max(CASE WHEN json_valid(d.candidate) THEN "
-              "json_array_length(d.candidate,'$.candidate.items') > 0 AND "
-              "json_extract(d.candidate,'$.candidate.revision') = r.review_revision END)")
-    params = () if number is None else (number,)
-    return {row[0] for row in db.execute(query, params)}
 
 
 def _unfinished_writes(db):
@@ -200,49 +152,18 @@ class AnalysisStore:
                 raise _changed()
             yield db
 
-    def _settings(self, db, key):
+    def _permission(self, db, key):
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reconstruction_chats'").fetchone():
-            raise Problem("chat_unavailable", "이 DB는 대화별 모델을 지원하지 않습니다. 기존 기록을 유지하고 "
-                          "--chat 없이 이번 복원을 진행하세요.", 3)
-        row = db.execute("SELECT model_id,model,effort,approved_policy FROM reconstruction_chats "
-                         "WHERE thread_key=? AND revision=?", (key, self.revision)).fetchone()
-        return ChatSettings(*row) if row else ChatSettings()
+            raise Problem("chat_unavailable", "이 DB에서는 대화별 동의를 기록할 수 없습니다. 기존 기록을 유지하고 "
+                          "터미널에서 이번 복원을 요청하세요.", 3)
+        row = db.execute("SELECT approved_policy FROM reconstruction_chats WHERE thread_key=? AND revision=?",
+                         (key, self.revision)).fetchone()
+        return row[0] if row else None
 
     def chat(self, thread_key):
         key = sha256(f"{self.db_id}/{self.project_id}/{thread_key}".encode()).hexdigest()
         with self._read() as db:
-            return Chat(key, self._settings(db, key))
-
-    def _save_settings(self, db, chat, settings):
-        if self._settings(db, chat.key) != chat.settings:
-            raise Problem("chat_changed", "다른 요청으로 복원 설정이 바뀌었습니다. 모델을 다시 확인하세요.", 3)
-        if settings != chat.settings:
-            db.execute("INSERT INTO reconstruction_chats(thread_key,revision,model_id,model,effort,approved_policy) "
-                       "VALUES(?,?,?,?,?,?) ON CONFLICT(thread_key) DO UPDATE SET revision=excluded.revision, "
-                       "model_id=excluded.model_id,model=excluded.model,effort=excluded.effort, "
-                       "approved_policy=excluded.approved_policy",
-                       (chat.key, self.revision, settings.model_id, settings.model, settings.effort, settings.approved_policy))
-
-    def set_chat_model(self, chat, choice):
-        settings = ChatSettings(choice["model_id"], choice["model"], choice["effort"], chat.settings.approved_policy)
-        with self._write() as db:
-            self._save_settings(db, chat, settings)
-
-    def progress(self, number):
-        with self._read() as db:
-            return part_store.progress(db, number)
-
-    def pause(self, number):
-        with self._write() as db:
-            part_store.pause(db, number)
-
-    def reserve_part(self, part, *, retry):
-        with self._write() as db:
-            return part.reserve(db, retry=retry)
-
-    def finish_part(self, part, value):
-        with self._write() as db:
-            return part.finish(db, value)
+            return Chat(key, self._permission(db, key))
 
     def records(self, source_ref):
         with self._read() as db:
@@ -272,8 +193,8 @@ class AnalysisStore:
 
     def history_options(self, scope):
         """같은 연결과 범위에서 저장된 번호와 선택만 읽는다. 본문과 사용자 답변은 열지 않는다."""
-        query = ("SELECT analysis_id,json_extract(candidate,'$.scope') FROM requirement_analyses "
-                 "WHERE json_valid(candidate) AND json_extract(candidate,'$.scope.workspace')=? "
+        query = ("SELECT analysis_id,json_extract(coalesce(candidate,pending_scope),'$.scope') "
+                 "FROM requirement_analyses WHERE workspace=? AND json_valid(coalesce(candidate,pending_scope)) "
                  "ORDER BY analysis_id DESC")
         options = {}
         with self._read() as db:
@@ -312,10 +233,10 @@ class AnalysisStore:
                 raise Problem("old_analysis", "이전 방식의 기록은 보존했습니다. 새 복원에서 사용하려면 "
                               "같은 범위의 분석을 새로 요청하세요. 자동으로 전송하지 않습니다.", 3)
             scope = ReviewScope.restore(result.pop("scope"))
-            if result.keys() != {"manuscript", "usage"} or type(revision) is not int or revision < 0:
+            if result.keys() - {"usage"} != {"manuscript"} or type(revision) is not int or revision < 0:
                 raise ValueError
             current = parse_json(body) if revision else result["manuscript"]
-            validate(current, MANUSCRIPT)
+            validate(current)
             edition = Edition(digest, revision, current)
             if (edition.reference if revision else None) != ref or not revision and body is not None:
                 raise ValueError
@@ -337,10 +258,9 @@ class AnalysisStore:
         record_size = len(fields(AnalysisRecord))
         with self._read() as db:
             unfinished = _unfinished_writes(db)
-            pending = _unfinished_documents(db, number) if pending_only else set()
             if pending_only and number is None:
                 # 완료된 후보 본문과 답변을 매번 역직렬화하지 않는다.
-                active = sorted(pending | {n for n, _ in unfinished})
+                active = sorted(n for n, _ in unfinished)
                 query += " AND (review_open=1 OR candidate IS NULL"
                 if active:
                     query += " OR analysis_id IN (SELECT value FROM json_each(?))"
@@ -374,88 +294,50 @@ class AnalysisStore:
                     continue
                 feedback = saved["feedback"]
                 remaining = feedback.remaining
-                if feedback.manuscript["remaining"] or row[-3] and not remaining:
-                    pending.add(entry.id)
                 writing = (entry.id, entry.input_ref) in unfinished
-                if remaining or writing or entry.id in pending or not pending_only:
-                    tasks.append(PendingReview(entry, scope, remaining, saved["feedback"].reference,
-                                               writing, entry.id in pending))
+                if remaining or writing or row[-3] or not pending_only:
+                    tasks.append(PendingReview(entry, scope, remaining, feedback.reference,
+                                               writing, bool(feedback.manuscript["remaining"]), entry.documents_requested))
         return tasks
 
-    def save_feedback(self, entry, before, after, document_batch, facts):
+    def save_feedback(self, entry, before, after, *, unpublished):
         with analysis_ownership(entry.source_ref), self._write() as db:
             _check_unfinished(db, entry.id, entry.input_ref)
-            _check_documents(db, entry.id, document_batch)
             cursor = db.execute(
                 "UPDATE requirement_analyses SET review_revision=?,feedback=?,review_ref=?,review_open=? "
                 "WHERE analysis_id=? AND input_ref=? AND result_sha256=? AND review_revision=? AND review_ref IS ?",
                 (after.revision, json.dumps(after.values(), ensure_ascii=False), after.reference,
-                 completion.pending_status(after.manuscript, facts) is not None,
+                 bool(unpublished or after.remaining or after.manuscript["remaining"]),
                  entry.id, entry.input_ref, before.candidate_hash, before.revision,
                  before.reference if before.revision else None))
             if cursor.rowcount != 1:
                 raise review_changed()
 
-    def documents(self, entry, *, required=False):
-        """같은 요구사항 기록의 선별과 상세 후보를 한 시점에서 읽는다."""
-        with self._read() as db:
-            if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='document_analyses'").fetchone():
-                if not required:
-                    return {}
-                raise Problem("analysis_store_missing", "이 상태 DB에는 상세 문서 기록 구조가 없습니다. "
-                              "기존 자료를 보존하고 설치본과 상태 DB를 확인하세요.", 3)
-            if entry is None:
-                return {}
-            rows = db.execute("SELECT unit,input_ref,attempts,candidate,result_sha256 FROM document_analyses "
-                              "WHERE analysis_id=? ORDER BY unit", (entry.id,))
-            steps = {}
-            for unit, ref, attempts, text, digest in rows:
-                step = DocumentAnalysis(unit, ref, attempts)
-                if text is not None:
-                    if not isinstance(text, str) or step.digest(entry, text) != digest:
-                        raise _invalid()
-                    try:
-                        data = parse_json(text)
-                        if not isinstance(data, dict) or data.keys() != {"candidate", "usage"}:
-                            raise ValueError
-                    except (ValueError, TypeError, RecursionError) as error:
-                        raise _invalid() from error
-                    step = DocumentAnalysis(unit, ref, attempts, data, digest)
-                steps[unit] = step
-            return steps
-
-    def reserve_document(self, entry, unit, ref, previous, *, chat=None, settings=None):
+    def authorize_notes(self, entry, positions):
+        """터미널에서 사용자가 고른 줄의 위치만 한 번 열 수 있도록 보관한다."""
+        key = secrets.token_hex(16)
+        text = json.dumps(positions, separators=(",", ":"))
+        digest = entry.digest(key + text)
         with self._write() as db:
             _check_unfinished(db, entry.id, entry.input_ref)
-            if not db.execute("SELECT 1 FROM requirement_analyses WHERE analysis_id=? AND input_ref=? "
-                              "AND candidate IS NOT NULL", (entry.id, entry.input_ref)).fetchone():
-                raise _changed()
-            if chat is not None:
-                self._save_settings(db, chat, settings)
-            if previous is None:
-                cursor = db.execute("INSERT INTO document_analyses(analysis_id,unit,input_ref) VALUES(?,?,?) "
-                                    "ON CONFLICT(analysis_id,unit) DO NOTHING", (entry.id, unit, ref))
-            else:
-                cursor = db.execute("UPDATE document_analyses SET attempts=attempts+1, approved_at=CURRENT_TIMESTAMP "
-                                    "WHERE analysis_id=? AND unit=? AND input_ref=? AND attempts=? AND candidate IS NULL",
-                                    (entry.id, unit, ref, previous.attempts))
-            if cursor.rowcount != 1:
-                raise _changed()
-            return DocumentAnalysis(unit, ref, previous.attempts + 1 if previous else 1)
+            db.execute("INSERT INTO document_analyses(analysis_id,unit,input_ref,candidate,result_sha256,received_at) "
+                       "SELECT ?,coalesce(max(unit),0)+1,?,?,?,CURRENT_TIMESTAMP FROM document_analyses "
+                       "WHERE analysis_id=?", (entry.id, sha256(key.encode()).hexdigest(), text, digest, entry.id))
+        return key
 
-    def complete_document(self, entry, step, candidate, usage, *, document_count):
-        data = {"candidate": candidate, "usage": usage}
-        text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    def close_notes(self, entry, key):
         with self._write() as db:
-            cursor = db.execute("UPDATE document_analyses SET candidate=?,result_sha256=?,document_count=?, "
-                                "received_at=CURRENT_TIMESTAMP "
-                                "WHERE analysis_id=? AND unit=? AND input_ref=? AND attempts=? AND candidate IS NULL",
-                                (text, step.digest(entry, text), document_count, entry.id, step.unit,
-                                 step.input_ref, step.attempts))
-            if cursor.rowcount != 1:
-                raise _changed()
-            part_store.settle(db, entry.id, step.unit)
-        return DocumentAnalysis(step.unit, step.input_ref, step.attempts, data, step.digest(entry, text))
+            db.execute("DELETE FROM document_analyses WHERE analysis_id=? AND input_ref=? AND unit>0",
+                       (entry.id, sha256(key.encode()).hexdigest()))
+
+    def take_notes(self, entry, key):
+        with self._write() as db:
+            row = db.execute("DELETE FROM document_analyses WHERE analysis_id=? AND input_ref=? AND unit>0 "
+                             "RETURNING candidate,result_sha256",
+                             (entry.id, sha256(key.encode()).hexdigest())).fetchone()
+            if row is None or row[0] is None or entry.digest(key + row[0]) != row[1]:
+                raise review_changed()
+            return parse_json(row[0])
 
     @contextmanager
     def document_transaction(self, request):
@@ -469,47 +351,50 @@ class AnalysisStore:
             if not row:
                 raise review_changed()
             saved = self._decode(AnalysisRecord(*row[:size]), row[size:])
-            if saved["feedback"].reference != request["review_ref"]:
+            review = saved["feedback"]
+            if review.reference != request.get("review_ref") or review.reference != request.get("document_batch"):
                 raise review_changed()
-            _check_documents(db, request["analysis_id"], request.get("document_batch"))
+            # 승인과 저장 시작을 함께 기록한다. 도중에 끊긴 쓰기는 file_edits에서 찾는다.
+            db.execute("UPDATE requirement_analyses SET review_open=? WHERE analysis_id=?",
+                       (bool(review.remaining or review.manuscript["remaining"]), request["analysis_id"]))
             yield db
 
-    def reserve(self, ref, source_ref, choice, previous, *, scope=None, full=False,
-                parent=None, chat=None, settings=None):
+    def open_request(self, ref, source_ref, choice, *, scope, full, parent, existing, chat, permission):
+        """같은 원고를 다시 여는 경우에도 이번 대화의 첫 동의는 기록한다."""
+        if existing and not chat:
+            return existing
         with self._write() as db:
+            if chat:
+                if self._permission(db, chat.key) != chat.approved_policy:
+                    raise Problem("chat_changed", "다른 요청으로 복원 동의가 바뀌었습니다. 범위를 다시 확인하세요.", 3)
+                db.execute("INSERT INTO reconstruction_chats(thread_key,revision,approved_policy) VALUES(?,?,?) "
+                           "ON CONFLICT(thread_key) DO UPDATE SET revision=excluded.revision, "
+                           "approved_policy=excluded.approved_policy", (chat.key, self.revision, permission))
+            if existing:
+                return existing
             if parent is not None:
                 # 승인해 저장한 문서는 현재 전송할 자료와 기준 기록의 지문이 다를 수 있다.
                 row = db.execute(_RECORD + "WHERE analysis_id=? AND source_ref=? AND workspace=?",
                                  (parent.id, parent.source_ref, scope["workspace"])).fetchone()
                 if not row or not parent.received or AnalysisRecord(*row) != parent:
                     raise _changed()
-            if chat is not None:
-                self._save_settings(db, chat, settings)
             labels = (choice["model_id"], choice["name"], choice["effort"])
             recheck_of = parent.id if parent else None
-            if previous is None:
-                cursor = db.execute("INSERT INTO requirement_analyses"
-                                    "(input_ref,source_ref,model_id,model_name,effort,recheck_of,documents_requested) "
-                                    "VALUES(?,?,?,?,?,?,?) ON CONFLICT(input_ref) DO NOTHING",
-                                    (ref, source_ref, *labels, recheck_of, full))
-            else:
-                cursor = db.execute("UPDATE requirement_analyses SET approved_at=CURRENT_TIMESTAMP, attempts=attempts+1, "
-                                    "model_id=?,model_name=?,effort=?,documents_requested=documents_requested OR ? "
-                                    "WHERE input_ref=? AND source_ref=? "
-                                    "AND analysis_id=? AND attempts=? AND recheck_of IS ? AND candidate IS NULL",
-                                    (*labels, full, ref, source_ref, previous.id, previous.attempts, recheck_of))
+            cursor = db.execute("INSERT INTO requirement_analyses"
+                                "(input_ref,source_ref,model_id,model_name,effort,recheck_of,documents_requested) "
+                                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(input_ref) DO NOTHING",
+                                (ref, source_ref, *labels, recheck_of, full))
             if cursor.rowcount != 1:
                 raise _pending()
             entry = AnalysisRecord(*db.execute(_RECORD + "WHERE input_ref=?", (ref,)).fetchone())
-            if scope is not None:
-                raw = json.dumps({"scope": scope, "full": full}, ensure_ascii=False, separators=(",", ":"))
-                db.execute("UPDATE requirement_analyses SET workspace=?,pending_scope=?,scope_sha256=? "
-                           "WHERE analysis_id=?", (scope["workspace"], raw, entry.digest(raw), entry.id))
+            raw = json.dumps({"scope": scope, "full": full}, ensure_ascii=False, separators=(",", ":"))
+            db.execute("UPDATE requirement_analyses SET workspace=?,pending_scope=?,scope_sha256=? "
+                       "WHERE analysis_id=?", (scope["workspace"], raw, entry.digest(raw), entry.id))
             return entry
 
-    def complete(self, entry, result, facts):
+    def save_first(self, entry, result, *, unpublished):
         text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-        pending = completion.pending_status(result["manuscript"], facts) is not None
+        pending = bool(unpublished or result["manuscript"]["questions"] or result["manuscript"]["remaining"])
         with self._write() as db:
             cursor = db.execute("UPDATE requirement_analyses SET candidate=?, result_sha256=?, received_at=CURRENT_TIMESTAMP, "
                                 "pending_scope=NULL, scope_sha256=NULL, review_open=? "
@@ -518,5 +403,4 @@ class AnalysisStore:
                                  entry.attempts, entry.recheck_of))
             if cursor.rowcount != 1:
                 raise _pending()
-            part_store.settle(db, entry.id, -1)
             return AnalysisRecord(*db.execute(_RECORD + "WHERE analysis_id=?", (entry.id,)).fetchone())

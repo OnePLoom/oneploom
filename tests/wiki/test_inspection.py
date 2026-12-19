@@ -177,7 +177,7 @@ class InputTests(unittest.TestCase):
                 self.assertIsNone(check_content(source.encode()))
                 self.assertEqual(check_content((source + " token = 'demo'").encode()), Finding.SENSITIVE)
         for source in ("// Authorization: Basic abcdefgh in the example", "* Basic dXNlcjpwYXNz in the example",
-                       "// Bearer abcdefgh in the example", "Basic description of the interface",
+                       "// Bearer abcdefgh in the example",
                        "token == 'demo'", 'token = parser.read("demo");', 'config.token = part.read(value);',
                        "token: abcdefgh", "access_token = item.read(name);", "* Basic description of the Bearer example-only"):
             with self.subTest(source=source):
@@ -187,7 +187,9 @@ class InputTests(unittest.TestCase):
         descriptions = ('"""A basic overview of the interface\ncontinues here."""',
                         '# This is a basic description\n# of the available settings.',
                         '// Basic overview of the available settings',
-                        'A basic command handles arguments.', 'Basic list')
+                        'A basic command handles arguments.', 'Basic list', 'Basic description of the interface',
+                        'Basic configuration', 'Basic Configuration', 'Basic authentication을 지원한다.',
+                        '基本設定｜Basic configuration — проверка', 'BASIC CONFIGURATION GUIDE')
         for text in descriptions:
             with self.subTest(text=text):
                 self.assertIsNone(check_content(text.encode()))
@@ -498,9 +500,11 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
             result = self.run_cli("--feature", "primary", code=3)
         self.assertEqual(result["findings"], {"unavailable": 1, "split_required": 1})
 
-    def test_inspect_identifies_a_line_that_cannot_be_sent_without_truncation(self):
+    def test_inspection_checks_a_long_line_without_an_assumed_model_budget(self):
         report = self.source / "report.txt"
         report.write_bytes(b"line\n" + b"[] " * 35000)
-        self.assertEqual(self.run_cli(code=3)["findings"], {"split_required": 1})
+        self.assertEqual(self.run_cli()["findings"], {})
+        report.write_bytes(b"[] " * 35000 + b" password=PRIVATE_VALUE")
+        self.assertEqual(self.run_cli(code=3)["findings"], {"sensitive_content": 1})
         report.write_bytes(b"[]\n" * 35000)
         self.assertEqual(self.run_cli()["findings"], {})

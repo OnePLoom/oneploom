@@ -29,7 +29,11 @@ for line in sys.stdin:
     elif method=='account/read':result=scenario['account']
     elif method=='config/read':result={'config':scenario['config']}
     elif method=='configRequirements/read':result={'requirements':scenario.get('requirements')}
-    elif method=='modelProvider/list':result={'defaultProviderId':'example'}
+    elif method=='modelProvider/list':
+        if 'provider_error' in scenario:
+            print(json.dumps({'id':request['id'],'error':{'code':scenario['provider_error']}}),flush=True)
+            continue
+        result={'defaultProviderId':'example'}
     elif method=='thread/read':result={'thread':scenario['thread']}
     elif method=='model/list':
         cursor=request['params']['cursor']
@@ -111,6 +115,9 @@ class ModelTests(unittest.TestCase):
                                "status": {"type": "notLoaded"}}
         with patch.dict(os.environ, CODEX_THREAD_ID=thread_id):
             catalog = self.read(chat=True)
+            terminal = self.read(defaults=True).context
+            self.assertEqual(terminal.account_key, catalog.context.account_key)
+            self.assertIsNone(terminal.thread_key)
             self.assertEqual(catalog.context.model, "model-a-backend")
             self.assertIn("저장", catalog.context.source)
             self.assertNotIn("private-value", str(catalog))
@@ -126,6 +133,16 @@ class ModelTests(unittest.TestCase):
             with self.assertRaises(Problem) as caught:
                 self.read(chat=True)
             self.assertEqual(caught.exception.reason, "chat_mismatch")
+
+    def test_only_an_older_terminal_can_continue_without_provider_discovery(self):
+        self.data.update(config={}, provider_error=-32601)
+        self.assertIsNone(self.read(defaults=True).context.thread_key)
+        for chat, result in ((True, -32601), (False, -32603)):
+            self.data["provider_error"] = result
+            with self.subTest(chat=chat), self.assertRaises(Problem):
+                self.read(defaults=True, chat=chat)
+        self.data["config"]["model_provider"] = "configured"
+        self.assertTrue(self.read(defaults=True).context.account_key)
 
     def test_terminal_ignores_thread_and_respects_managed_and_explicit_defaults(self):
         self.data["config"] = {"model": "other", "model_reasoning_effort": "low"}

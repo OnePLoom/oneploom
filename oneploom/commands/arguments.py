@@ -82,7 +82,6 @@ def parse_args(argv):
     preview.add_argument("--draft", metavar="N", type=int, action="append",
                          help="기록 N의 요구사항·상세 문서 변경과 필요한 위치표 연결 또는 중단된 저장 확인. 새 분석과 저장 없음")
     reconstruct.add_argument("--apply", action="store_true", help="--draft N에서 확인한 문서와 필요한 위치표 연결 반영 또는 중단된 저장 재개")
-    reconstruct.add_argument("--retry", action="store_true", help="응답이 확인되지 않은 분석 한 건의 재전송 동의 요청")
     reconstruct.add_argument("--recheck", metavar="N", type=int, action="append",
                              help="--requirements에서 기록 N과 같은 원문의 누락과 오판을 별도 후보로 검토")
     feedback = reconstruct.add_mutually_exclusive_group()
@@ -90,12 +89,13 @@ def parse_args(argv):
                           help="--resume 기록번호와 함께 로컬 터미널에서 커밋 설명을 골라 과거 결정 근거 보강")
     feedback.add_argument("--edit", action="store_true", help="--review 또는 --resume N에서 확인 후 Codex 대화로 정정")
     feedback.add_argument("--input", choices=["-"], action="append", help="수정한 원고 또는 --draft N --apply 승인을 UTF-8 JSON 표준 입력으로 전달")
-    preview.add_argument("--set-chat-model", action="store_true", help="현재 대화의 복원 모델만 설정. 모델을 생략하면 Codex 설정을 다시 확인")
+    preview.add_argument("--set-chat-model", action="store_true", help=argparse.SUPPRESS)
     reconstruct.add_argument("--chat", action="store_true", help="복원 스킬에서 현재 대화의 모델과 동의 범위 확인 (--json)")
     approval = reconstruct.add_mutually_exclusive_group()
     approval.add_argument("--approve-analysis", action="append", metavar="REF", help="--json에서 사용자가 전송에 동의한 분석 번호")
-    reconstruct.add_argument("--confirm-chat-hooks", action="store_true",
-                             help="표시된 시작 훅이 모두 일반 대화용 알림일 때만 --approve-analysis와 함께 사용")
+    feedback.add_argument("--source", action="append", type=int, metavar="N", help="허용한 기록의 원문 번호. 여러 개 지정 가능")
+    feedback.add_argument("--notes", metavar="ID", help="터미널에서 승인한 커밋 설명 줄을 한 번만 열기")
+    reconstruct.add_argument("--lines", metavar="FIRST-LAST", help="한 원문에서 읽을 줄 범위")
     approval.add_argument("--continue-analysis", action="append", metavar="REF", help="동일 대화에서 직접 요청한 후속 복원의 확인 번호")
     reconstruct.add_argument("--model-id", action="append", metavar="ID", help="계획 또는 분석에서 현재 목록의 모델 ID 선택")
     reconstruct.add_argument("--effort", action="append", metavar="LEVEL", help="선택한 모델이 지원하는 추론 강도")
@@ -104,7 +104,6 @@ def parse_args(argv):
     history.add_argument("--no-history", action="store_true", help="상세 문서에도 현재 자료만 사용")
     reconstruct.add_argument("--feature", action="append", metavar="NAME", help="위치표에 등록한 기능 이름. 코드 경로는 --scope로 지정")
     reconstruct.add_argument("--document", action="append", metavar="PATH", help="후보 중 선택할 WIKI 상대 경로. 여러 번 지정 가능")
-    reconstruct.add_argument("--pause", action="store_true", help="--resume 번호와 함께 진행 중인 묶음이 끝나면 중지 요청")
     reconstruct.add_argument("--max-documents", metavar="N", type=int, action="append", help="전체 목표를 유지하고 이번 착수량만 제한")
     reconstruct.add_argument("--summary", action="store_true", help="미리보기나 본문 점검에서 경로와 파일 목록 없이 집계만 표시")
     reconstruct.add_argument("--scope", action="append", metavar="PATH", help="분석할 파일/폴더. 단계 생략 시 동의 후 핵심 문서 전체의 후보 분석")
@@ -274,7 +273,7 @@ def parse_args(argv):
                 args.record = args.record[0]
         if args.command == "reconstruct":
             modes = (args.models, args.choices, args.preview, args.inspect, args.plan, args.requirements,
-                     args.review, args.resume, args.draft, args.set_chat_model)
+                     args.review, args.resume, args.draft)
             args.full = bool(args.scope) and not any(modes)
             args.analyze = args.full or args.requirements
             select_model = args.plan or args.analyze
@@ -286,8 +285,6 @@ def parse_args(argv):
             if args.apply and (not args.draft or args.json != bool(args.input)):
                 raise Problem("invalid_document_approval", "--draft 번호 --apply로 변경안을 확인하세요. "
                               "자동 입력은 --json --input -로 실제 승인을 전달하세요.", 2)
-            if args.pause and (not args.resume or args.resume[0] is None or args.input or args.edit or args.commit_notes):
-                raise Problem("invalid_pause", "--resume 기록번호와 --pause만 지정하세요.", 2)
             if args.resume:
                 number = args.resume[0]
                 if (len(args.resume) != 1 or number is not None and not 1 <= number <= 2**63 - 1
@@ -307,15 +304,21 @@ def parse_args(argv):
             if args.commit_notes and (not args.resume or args.review_id is None or args.json or args.chat or args.edit):
                 raise Problem("invalid_commit_notes", "로컬 터미널에서 --resume 기록번호 --commit-notes를 사용하세요. "
                               "설명 원문은 채팅에 붙이지 마세요.", 2)
-            if args.retry and (not (args.analyze or args.commit_notes) or args.continue_analysis):
-                raise Problem("invalid_retry", "원래 분석 명령에 --retry를 붙여 재전송 비용을 다시 확인하세요.", 2)
+            if args.source or args.notes is not None or args.lines is not None:
+                if not (args.review and args.review_id and args.json and not args.scope and not args.input):
+                    raise Problem("invalid_review", "원문은 --review 번호 --json에서 확인하세요.", 2)
+                if args.lines is not None and (not args.source or len(args.source) != 1
+                                               or not re.fullmatch(r"[1-9][0-9]{0,8}-[1-9][0-9]{0,8}", args.lines)):
+                    raise Problem("invalid_review", "원문 번호 하나와 --lines 시작줄-끝줄을 사용하세요.", 2)
             if args.recheck is not None:
                 if not args.requirements or len(args.recheck) != 1 or not 1 <= args.recheck[0] <= 2**63 - 1:
                     raise Problem("invalid_recheck", "추가 검토는 --requirements --recheck 뒤에 "
                                   "기존 후보의 기록 번호 한 개를 지정하세요.", 2)
                 args.recheck = args.recheck[0]
-            args.chat = args.chat or args.set_chat_model
-            if args.chat and not (args.json and (select_model or args.models or args.set_chat_model)):
+            if args.set_chat_model or args.chat and (args.model_id or args.effort):
+                raise Problem("chat_model_selection", "현재 대화에서 /model로 모델과 추론 강도를 선택한 뒤 복원을 요청하세요. "
+                              "터미널에서 시작할 때만 --model-id와 --effort를 지정할 수 있습니다.", 2)
+            if args.chat and not (args.json and (select_model or args.models)):
                 raise Problem("invalid_chat", "대화별 설정은 복원 스킬에서 --json과 함께 사용하세요.", 2)
             if args.continue_analysis is not None:
                 if not (args.analyze and args.chat and len(args.continue_analysis) == 1
@@ -326,8 +329,6 @@ def parse_args(argv):
                 raise Problem("invalid_analysis", "요구사항 단독 분석은 현재 자료만 사용합니다. --summary는 조회에만 쓰세요.", 2)
             if args.no_history and not (args.full or args.plan):
                 raise Problem("invalid_history", "--no-history는 상세 문서 분석이나 --plan에 사용하세요.", 2)
-            if args.confirm_chat_hooks and not args.approve_analysis:
-                raise Problem("invalid_approval", "시작 알림 확인은 --approve-analysis로 전송에 동의할 때만 사용하세요.", 2)
             if args.approve_analysis is not None:
                 if not (args.analyze and args.json and len(args.approve_analysis) == 1
                         and args.approve_analysis[0].strip()):
@@ -348,7 +349,7 @@ def parse_args(argv):
             for option in ("model_id", "effort"):
                 values = getattr(args, option)
                 if values is not None:
-                    if not (select_model or args.set_chat_model or args.commit_notes) or len(values) != 1 or not values[0].strip():
+                    if not select_model or len(values) != 1 or not values[0].strip():
                         raise Problem("invalid_model_choice", "계획 또는 분석에서 모델과 추론 강도는 한 번씩만 지정하세요.", 2)
                     setattr(args, option, values[0])
             if args.history is not None:
@@ -362,6 +363,6 @@ def parse_args(argv):
                 if len(args.max_documents) != 1 or args.max_documents[0] < 1:
                     parser.error("positive limit required")
                 args.max_documents = args.max_documents[0]
-            if not (args.models or select_model or args.set_chat_model or args.commit_notes) and (args.codex or args.forwarded):
+            if not (args.models or select_model or args.commit_notes) and (args.codex or args.forwarded):
                 parser.error("file preview does not run Codex")
     return args

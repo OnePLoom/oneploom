@@ -143,8 +143,7 @@ def _inspection(args, inventory, checks, unavailable, analysis, *, collecting=Fa
               "checked": {name: sum(item.entry.root == name and item.observation is not None
                                     for item in checks.files) for name in ("code", "wiki")},
               "excluded": sum(entry.status == SourceStatus.EXCLUDED and entry.reason != "git_conflict"
-                              for entry in inventory.entries),
-              "history": "not_selected"}
+                              for entry in inventory.entries)}
     if history is not None:
         result["history"] = {"limit": args.history, "commits": len(history.commits), "blobs": history.blobs,
                              "more": history.more, "shallow": history.shallow, "has_head": inventory.head is not None,
@@ -152,6 +151,8 @@ def _inspection(args, inventory, checks, unavailable, analysis, *, collecting=Fa
         if not args.summary:
             result["history"]["revisions"] = history.commits
         findings.update(history.findings)
+    elif args.inspect:
+        result["history"] = "not_selected"
     if any(item.sections for item in checks.files):
         result["sections"] = sum(item.sections.count for item in checks.files if item.sections)
     if not args.summary:
@@ -186,12 +187,12 @@ def _inspection(args, inventory, checks, unavailable, analysis, *, collecting=Fa
     return result, 3 if pending else 0
 
 
-def _from_record(root, connection, args, *, session=None, analysis=None):
-    store = session.store if session else AnalysisStore.open(root, connection)
+def _from_record(root, connection, args):
+    store = AnalysisStore.open(root, connection)
     wiki = connection.wiki_root
     with protected_root(root), protected_root(wiki):
         key = workspace_key(store, directory_identity(root), directory_identity(wiki))
-        tasks = store.reviews(key, args.review_id, pending_only=bool(args.resume and not args.commit_notes))
+        tasks = store.reviews(key, args.review_id, pending_only=args.review_id is None)
     if args.review_id is None:
         # 1건이어도 조회를 저장 동의나 사용자의 답변으로 취급하지 않는다.
         records = [{"id": task.record.id, "recheck_of": task.record.recheck_of,
@@ -200,12 +201,9 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
                     "write_pending": task.write_pending, "analysis_pending": task.analysis_pending,
                     **({"first_pending": True} if not task.record.received else {})}
                    for task in tasks]
-        for row in records:
-            if row["analysis_pending"] and (progress := store.progress(row["id"])):
-                row["progress"] = progress.summary()
         return {"operation": "wiki.reconstruct", "stage": "resume", "status": "ready",
                 "records": records, "message": (
-                    "검토, 상세 후보 분석 또는 저장 확인이 남았습니다. 저장 중단은 --draft 번호로, "
+                    "검토나 저장 확인이 남았습니다. 저장 중단은 --draft 번호로, "
                     "검토는 --resume 번호로 이어가세요." if records else
                     "현재 연결에 재개할 검토 항목이 없습니다. 범위를 저장하지 않은 기록은 원래 조건으로 "
                     "--review를 사용하세요. 상세 문서 완료 여부는 별도입니다.")}, 0
@@ -222,17 +220,13 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
                       "다른 보류 항목은 --resume으로 확인하세요. 새 분석은 시작하지 않았습니다.", 3)
     task, = tasks
     scope = task.scope
-    if args.pause:
-        store.pause(task.record.id)
-        return {"operation": "wiki.reconstruct", "stage": "resume", "status": "pause_requested",
-                "records": [], "message": "현재 묶음의 응답을 확인한 뒤 다음 묶음 전에 멈춥니다."}, 0
     selected = copy(args)
     selected.feature, selected.document = scope.features, scope.documents
     selected.scope = scope.includes
     selected.exclude = scope.excludes + tuple(str(wiki / name) for name in scope.wiki_excludes)
     selected.max_documents = scope.max_documents
     selected.change_limit = scope.change_limit
-    if args.resume and not args.commit_notes and task.remaining and not args.json and sys.stdin.isatty():
+    if args.resume and not args.commit_notes and not args.json and sys.stdin.isatty():
         selected.edit = True
     pending = ()
     if args.draft and args.apply:
@@ -244,7 +238,7 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
         path = root / ".oneploom/state/state.db"
         with protected_root(root), transaction(path, db_id=store.db_id, schema_version=SCHEMA_VERSION) as db:
             pending = pending_copies(db, "wiki")
-    result, code = _collect(root, connection, selected, store=store, pending=task, analysis=analysis, session=session)
+    result, code = _collect(root, connection, selected, store=store, pending=task)
     if pending and code == 0:
         with protected_root(root):
             retained = retry_copies(root, store.db_id, pending)
@@ -267,13 +261,13 @@ def run(root, args):
 def _run(root, args):
     if args.commit_notes and not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise Problem("terminal_required", "커밋 설명은 직접 연 로컬 터미널에서만 선택하세요. 출력 리디렉션은 지원하지 않습니다.", 3)
-    if not args.commit_notes and (args.resume or args.draft or args.review):
+    if args.resume or args.draft or args.review:
         connection = load_connection(root)
         if args.review and args.scope:
             return _collect(root, connection, args, store=None)
         return _from_record(root, connection, args)
-    selecting = args.plan or args.analyze or args.commit_notes
-    if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting):
+    selecting = args.plan or args.analyze
+    if not (args.models or args.preview or args.choices or args.inspect or selecting):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
                 "message": "WIKI 복원 준비 · 조회만 하며 AI 분석이나 저장을 시작하지 않습니다.",
                 "examples": ["--preview --summary", "--preview --scope src --exclude src/private",
@@ -286,7 +280,7 @@ def _run(root, args):
     analysis = None
     store = None
     chat = None
-    if args.models or args.set_chat_model or selecting:
+    if args.models or selecting:
         options = parse_options(args.forwarded, root=root, wiki_root=connection.wiki_root, cwd=Path.cwd())
         if selecting or args.chat:
             reconstruction_plan.check_lookup_options(args.forwarded, options)
@@ -307,28 +301,21 @@ def _run(root, args):
                     "message": "현재 Codex 모델 목록을 조회했습니다. AI 분석은 시작하지 않았습니다.",
                     "catalog": catalog.public(), "quality": "not_verified"}, 0
         if args.models:
-            return reconstruction_plan.chat_models(catalog, args, chat)
-        analysis, needed = reconstruction_plan.choose_analysis(catalog, args, chat)
+            return reconstruction_plan.chat_models(catalog, args)
+        analysis, needed = reconstruction_plan.choose_analysis(catalog, args)
         if needed:
             return {"operation": "wiki.reconstruct", "stage": "plan", "status": "needs_input",
                     "notice": _NOTICE, **needed}, 3
         if load_connection(root) != connection:
             raise Problem("connection_changed", "모델 선택 중 WIKI 또는 Codex 연결이 바뀌었습니다. 현재 연결을 확인하고 다시 선택하세요.", 3)
-        if args.set_chat_model:
-            store.set_chat_model(chat, analysis)
-            return {"operation": "wiki.reconstruct", "stage": "chat_model", "status": "ready",
-                    "analysis": analysis, "message": "이 대화의 복원 기본값만 변경했습니다. "
-                    "일반 Codex 설정은 그대로이며 분석은 시작하지 않았습니다."}, 0
     if args.preview and args.feature and not args.scope:
         raise Problem("feature_scope_required", "기능 이름만으로 코드 범위를 넓히지 않습니다. "
                       "--choices --feature 이름으로 후보를 확인하고 --scope에 경로를 지정하세요.", 3)
-    session = None
-    if args.analyze or args.commit_notes:
+    if args.analyze:
         store = store or AnalysisStore.open(root, connection)
-        session = requirements.AnalysisSession(installation, options, catalog.context, store, chat)
-    if args.commit_notes:
-        return _from_record(root, connection, args, session=session, analysis=analysis)
-    return _collect(root, connection, args, store=store, analysis=analysis, session=session)
+    return _collect(root, connection, args, store=store, analysis=analysis, chat=chat,
+                    context=catalog.context if args.analyze else None)
+
 
 
 def _previous_documents(store, inventory, args, pending):
@@ -376,7 +363,7 @@ def _change_summary(changes, *, compact=False):
     return result
 
 
-def _collect(root, connection, args, *, store, analysis=None, session=None, pending=None):
+def _collect(root, connection, args, *, store, analysis=None, chat=None, context=None, pending=None):
     selecting = args.plan or args.analyze
     collecting = args.analyze or args.review is not None or pending is not None
     wiki = connection.wiki_root
@@ -446,9 +433,6 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
                     result["changes"] = _change_summary(changes, compact=args.summary)
                 elif not changes and selecting:
                     result["history_notice"] = "선택한 코드에 조회할 Git 이력이 없어 현재 자료만 사용합니다."
-                if args.plan and args.history:
-                    commits = result.get("changes", {}).get("commits", [])
-                    result["history"] = {"limit": args.history, "commits": len(commits) if isinstance(commits, list) else commits}
             if choices:
                 roles = checked_roles(documents, checks, args.feature or ())
                 result["wiki_references"] = _reference_summary(roles, summary=args.summary)
@@ -466,13 +450,11 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
                     response["changes"] = result["changes"]
                 return document_drafts.run(connection, args, store, inputs, pending, response, originals, interrupted)
             if args.commit_notes and code == 0:
-                added = commit_notes.run(args, connection, session, analysis, inputs, pending, response)
-                message = added["message"]
-                response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)
-                response["message"] = message
+                return commit_notes.run(args, connection, store, inputs, pending)
         else:
-            response, code = requirements.run(connection, args, result, inputs, session, recheck=recheck)
-        if changes and not args.recheck and (not pending or pending.record.documents_requested):
+            response, code = requirements.run(connection, args, result, inputs, store, chat, context, recheck=recheck)
+        if (changes and not args.recheck and not args.source and not args.input
+                and (not pending or pending.record.documents_requested)):
             response["changes"] = result.get("changes")
         return response, code
     return result, code
@@ -507,25 +489,24 @@ def print_result(result):
     if result["stage"] == "manuscript" or result["stage"] == "document_draft" and "questions" in result:
         publication.display(result)
         return
+    if result["stage"] == "materials":
+        print(f"  oneploom reconstruct --resume {result['record']['id']}")
+        return
     if result["stage"] == "resume":
         for record in result["records"]:
             label = ", ".join(record["features"] or record["scope"])
             print(f"  기록 {record['id']} · {label} · 답변 대기 {len(record['remaining'])}개 항목")
-            if progress := record.get("progress"):
-                state = "범위 조정 필요" if progress["blocked"] else "응답 미확인" if progress["pending"] else "나머지 진행 가능"
-                print(f"    묶음 {progress['received']}/{progress['total']} · {state} · "
-                      f"oneploom reconstruct --resume {record['id']}")
-            elif record.get("first_pending"):
-                print(f"    최초 응답 미확인 · oneploom reconstruct --resume {record['id']}")
+            if record.get("first_pending"):
+                print(f"    첫 원고 작성 전 · oneploom reconstruct --resume {record['id']}")
             elif record["analysis_pending"]:
                 print(f"    남은 검토 확인 · oneploom reconstruct --review {record['id']}")
             if record["write_pending"]:
                 print(f"    먼저 저장 상태 확인 · oneploom reconstruct --draft {record['id']}")
             elif record["remaining"]:
                 print(f"    질문 보기와 답변 · oneploom reconstruct --resume {record['id']}")
+            elif not record["analysis_pending"]:
+                print(f"    미반영 원고 보기 · oneploom reconstruct --draft {record['id']}")
         return
-    if result["stage"] == "analysis_rejected":
-        return  # CLI가 이미 사유와 사용량, 재개 방법을 출력했다.
     if result["stage"] == "reviews":
         for field, title in (("scope", "코드"), ("features", "기능"), ("documents", "문서"),
                              ("excludes", "제외"), ("wiki_excludes", "WIKI 제외")):
@@ -537,16 +518,12 @@ def print_result(result):
             print(f"  이력 · {result['history'] or '사용하지 않음'}")
         for entry in result["records"]:
             effort = entry["effort"] or "강도 선택 없음"
-            status = "후보 있음" if entry["received"] else "응답 미확인"
+            status = "원고 있음" if entry["received"] else "첫 원고 작성 전"
             label = f" · 기록 {entry['recheck_of']}의 추가 검토" if entry["recheck_of"] else ""
-            print(f"  {entry['id']}. {entry['name']} ({entry['model_id']}, {effort}) · {status} · 시도 {entry['attempts']}회{label}")
+            print(f"  {entry['id']}. {entry['name']} ({entry['model_id']}, {effort}) · {status}{label}")
         return
     if result["stage"] == "analysis_consent":
         requirements.display_consent(result)
-        if result.get("chat_hooks"):
-            print(result["hook_review"])
-            for label in result["chat_hooks"]:
-                print(f"  {label}")
         return
     if result["stage"] == "guide":
         for example in result["examples"]:
@@ -589,7 +566,7 @@ def print_result(result):
             if sections and sections["ranges"]:
                 spans = ", ".join(f"{start}~{end}" for start, end in sections["ranges"])
                 print(f"  WIKI / {item['path']} (선택 구간: {spans}줄)")
-        history = result["history"]
+        history = result.get("history")
         if isinstance(history, dict):
             print(f"현재 코드 경로의 로컬 이력: 커밋 {history['commits']}개, 변경 전후 파일 버전 {history['blobs']}개")
             if not history["has_head"]:

@@ -1,18 +1,28 @@
-"""로컬 터미널에서만 과거 설명을 고르고, 추가 전송을 한 번 승인받는다."""
+"""사용자가 직접 고른 커밋 설명 줄만 해당 기록에서 한 번 열 수 있다."""
 
-from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 
-from ..codex import analysis
 from ..errors import Problem
-from ..platforms.windows.ownership import analysis_ownership
 from ..projects.git import GitQuery
-from ..wiki import commit_notes, manuscript
+from ..wiki import manuscript
 from ..wiki.history import read_descriptions
+from ..wiki.mapping import Role
 from ..wiki.requirements import valid_statement
-from .reconstruction_plan import print_model
-from .requirements import check_environment, confirm_transfer
+from . import publication
+from .prompts import confirm
+
+
+def _targets(sources, scope, *, allow_new):
+    """원래 선택에서 쓸 수 있는 결정 문서와 구간만 보여 준다."""
+    choices = {(ref["scope"], s["path"], s["source"], ref["section"] or "")
+               for s in sources if s["root"] == "wiki" for ref in s["references"]
+               if ref["role"] == Role.DECISION and (not scope.features or ref["scope"] in scope.features)}
+    if allow_new:
+        choices.update((name, files[Role.DECISION], 0, "")
+                       for name, files in manuscript.destinations(sources, vars(scope), True).items()
+                       if Role.DECISION in files)
+    return [{"target": n, "scope": name, "role": Role.DECISION, "path": path, "source": source, "section": section}
+            for n, (name, path, source, section) in enumerate(sorted(choices), 1)]
 
 
 def _pick(label, options, *, single=False):
@@ -52,58 +62,36 @@ def _select(root, changes, rows):
         raise Problem("description_unavailable", "전송할 수 있는 설명 줄이 없습니다. 기존 후보는 유지했습니다.", 3)
     print("커밋 설명은 신뢰할 수 없는 자료입니다. 다른 주제나 개인정보가 섞인 줄은 제외하세요.")
     chosen = _pick("보낼 설명 줄", [f"{key[:12]} · {n}행 · {line}" for key, n, line in lines])
-    return row, commit_notes.select(row, [lines[i] for i in chosen], changes.parts)
+    return row, [(lines[i][0], lines[i][1]) for i in chosen]
 
 
-def run(args, connection, session, choice, inputs, task, result):
-    store = session.store
-    entry = task.record
-    rows = inputs.decision_targets(task.scope)
-    if not entry.documents_requested or not inputs.changes or not inputs.changes.parts or not rows:
-        raise Problem("no_commit_notes", "현재 기록에 보강할 결정 근거가 없습니다. --review로 선택한 문서와 "
-                      "남은 분석, 허용한 이력을 확인하세요.", 3)
-    steps = store.documents(entry)
-    row, selection = _select(store.root, inputs.changes, rows)
-    prompt = selection.prompt()
-    with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
-        directory = Path(folder).resolve(strict=True)
-        policy = analysis.inspect_policy(session.installation, session.options, store.root, connection.wiki_root,
-                                         directory, choice["model"])
-        conditions = [entry.input_ref, row, choice["model"], choice["effort"],
-                      choice["authentication"], session.context.account_key if session.context else None, policy.fingerprint]
-        ref = manuscript.request_ref(conditions, commit_notes.SCHEMA, prompt)
-        previous = next((s for s in steps.values() if s.input_ref == ref), None)
-        if previous and previous.result is not None:
-            result.update(message="같은 설명의 검토 결과를 재사용했습니다. 추가 분석은 없습니다.")
-            return result
-        if bool(previous) != args.retry:
-            raise Problem("note_retry_required", "응답 미확인 시에만 실행 종료와 비용을 확인하고 같은 선택에 "
-                          "--retry를 붙이세요. 새 전송은 없었습니다.", 3)
-        unit = previous.unit if previous else max(steps, default=0) + 1
-        print_model(choice)
-        print("공통 지침: " + (", ".join(policy.instructions) or "없음"))
-        print("선택한 설명과 해당 커밋의 허용된 변경 줄만 별도 분석합니다. 추가 토큰이 들고 한도에 걸릴 수 있습니다.")
-        for source in selection.sources:
-            print(f"  {source['root']}/{source['path']} · {source['first']}행부터 {len(source['text'].splitlines())}줄")
-        print("후보는 로컬에 저장됩니다. WIKI 반영은 별도입니다.")
-        if not confirm_transfer(policy, "이번 한 번만 전송할까요?"):
-            raise Problem("user_cancelled", "설명 전송을 취소했습니다. 기존 후보를 유지했습니다.", 4)
-        with analysis_ownership(entry.source_ref):
-            check_environment(args, session, connection, directory, policy, choice)
-            inputs.check_current(store.root, connection, task.scope.features)
-            if store.documents(entry) != steps or store.load(entry)["feedback"].reference != task.reference:
-                raise Problem("analysis_changed", "분석 기록이 바뀌었습니다. 다시 검토하세요.", 3)
-            step = store.reserve_document(entry, unit, ref, previous)
-            response, usage = analysis.analyze(session.installation, session.options, directory, choice,
-                                               commit_notes.SCHEMA, prompt)
-            candidate = selection.verify(response)
-            candidate["revision"] = result["revision"]
-            store.complete_document(entry, step, candidate, usage, document_count=None)
-            inputs.check_current(store.root, connection, task.scope.features)
-    print(f"설명 보강 분석 1회 · 입력 {(usage or {}).get('input_tokens', '미확인')} · "
-          f"출력 {(usage or {}).get('output_tokens', '미확인')} 토큰")
-    result["message"] = (f"변경 이유 후보 {len(candidate['items'])}건을 검토 기록에 추가했습니다. "
-                         f"Codex에서 $oneploom-reconstruct --review {entry.id} {row['path']} 결정 문서에 "
-                         "선택한 이유와 당시 변경을 대조해서 반영해 주세요."
-                         if candidate["items"] else "기존 후보는 유지했습니다. 선택한 설명을 반영하지 않은 이유를 확인하세요.")
-    return result
+def run(args, connection, store, inputs, task):
+    choices = _targets(inputs.materials.sources, task.scope,
+                       allow_new=not inputs.choices or not inputs.choices.unavailable)
+    if not task.record.documents_requested or not inputs.changes or not inputs.changes.parts or not choices:
+        raise Problem("no_commit_notes", "선택한 변경이나 보강할 결정 문서가 없습니다. --review로 확인하세요.", 3)
+    target, positions = _select(store.root, inputs.changes, choices)
+    if not confirm(sys.stdin, sys.stdout, "선택한 줄만 Codex 대화에서 검토할까요? 토큰을 사용합니다.", default=False)[1]:
+        raise Problem("user_cancelled", "선택을 취소했습니다. 설명은 전달하지 않았습니다.", 4)
+    inputs.check_current(store.root, connection, task.scope.features)
+    key = store.authorize_notes(task.record, {"target": target, "positions": positions})
+    try:
+        return publication.terminal(store.root, connection, args, task.record.id, notes=key)
+    finally:
+        store.close_notes(task.record, key)
+
+
+def read(store, entry, inputs, key):
+    choice = store.take_notes(entry, key)
+    commits = {p["commit"] for p in inputs.changes.parts} if inputs.changes else set()
+    selected = dict.fromkeys(rev for rev, _ in choice["positions"])
+    if not commits.issuperset(selected):
+        raise Problem("invalid_commit_note", "현재 기록의 변경을 확인하세요.", 3)
+    bodies = read_descriptions(GitQuery(store.root), list(selected))
+    result = []
+    for rev, number in choice["positions"]:
+        lines = bodies.get(rev, "").splitlines()
+        if not 1 <= number <= len(lines) or not valid_statement(lines[number - 1]):
+            raise Problem("invalid_commit_note", "허용한 설명 줄을 확인할 수 없습니다.", 3)
+        result.append({"commit": rev, "line": number, "text": lines[number - 1]})
+    return {"target": choice["target"], "lines": result}

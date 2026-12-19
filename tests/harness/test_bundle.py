@@ -50,18 +50,12 @@ class BundleTests(unittest.TestCase):
 
     def test_restore_skill_explains_changes_and_separates_viewing_from_sending(self):
         body = bundle.assets()[".agents/skills/oneploom-reconstruct/SKILL.md"].decode()
-        for instruction in ("--scope PATH --chat --json", "--document", "--requirements", "--exclude",
-                            "복원 모델 목록 보여줘", "이번 복원만", "앞으로 이 대화", "Codex 설정에 다시",
-                            "--no-history", "--commit-notes", "--set-chat-model", "--approve-analysis",
-                            "--continue-analysis", "직접 요청", "--review N --json", "--retry", "이번 재전송",
-                            "--recheck 번호", "--input -", "review_ref", "manuscript", "decision_evidence",
-                            "--resume --json", "--resume N --json --input -", "번호 없이", "단위와 적용 시점",
-                            "continue_batch", "registration.entries", "map.json", "--draft N --json",
-                            "--draft N --apply --json --input -", "plan_ref", "실제 승인", "questions",
-                            "detail_roles", "remaining", "outside", "질문 도구", "직접 최종 원고",
-                            "$OutputEncoding", "UTF8Encoding", "context_action", "set_chat_model",
-                            "reset_chat_model", "별도 실행 승인"):
-            self.assertIn(instruction, body)
+        for flag in ("--scope", "--exclude", "--requirements", "--document", "--review", "--source", "--lines",
+                     "--no-history", "--commit-notes", "--notes", "--approve-analysis", "--continue-analysis",
+                     "--input -", "review_ref", "manuscript", "--resume", "--draft", "--apply", "plan_ref", "/model"):
+            self.assertIn(flag, body)
+        for obsolete in ("--retry", "--set-chat-model", "--confirm-chat-hooks", "completion.status"):
+            self.assertNotIn(obsolete, body)
 
     def test_hooks_preserve_unrelated_handlers_and_reuse_inline_registration(self):
         original = {"description": "existing", "future": {"x": 4}, "hooks": {"PreToolUse": [

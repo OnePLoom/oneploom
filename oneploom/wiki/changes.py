@@ -7,7 +7,6 @@ import re
 
 from ..errors import Problem
 from ..projects.git import GitQuery
-from .batches import fits_lines
 from .documents import is_guidance
 from .history import MAX_HISTORY_LIMIT, check_history, read_hunks, read_objects
 from .requirements import MAX_INPUT_BYTES as MAX_PREPARED_BYTES
@@ -66,9 +65,7 @@ class Changes:
                 parts = list(_diff(row, blobs, rank, current, changes.get((row.before, row.after), [])))
                 size = sum(len(part["text"].encode()) for part in parts)
                 # 자료 번호는 현재 파일을 다 모은 뒤 정하므로 자릿수의 상한으로 확인한다.
-                if self.size + size > self.available or any(
-                        not fits_lines(dict(part, source=MAX_PREPARED_BYTES)) for part in parts):
-                    findings.append(Finding.LARGE)
+                if self.size + size > self.available:
                     self.skipped += 1
                     continue
                 self.parts.extend(parts)

@@ -7,7 +7,6 @@ from ..errors import Problem
 from ..installation.editing import apply_file_edit
 from ..installation.wiki_edits import BatchSource, approve_documents, document_history
 from ..platforms.windows.files import protected_root, read_observed_file
-from ..wiki import completion
 from ..wiki.mapping import registered_entries
 from ..wiki.registration import MAP_PATH, MAP_CHANGE
 from ..wiki.screening import MAX_INPUT_BYTES
@@ -119,5 +118,4 @@ def run(connection, args, store, inputs, task, result, histories, interrupted):
     if cleanup != "complete":
         message += " 작업용 사본 정리가 남았습니다. 보존한 원본과 작업 기록을 직접 지우지 마세요."
     plan.update(status="applied", cleanup=cleanup, message=message)
-    plan["completion"] = completion.outcome(result, plan["completion"], phase="applied")
     return plan, 0

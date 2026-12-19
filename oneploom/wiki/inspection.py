@@ -8,7 +8,7 @@ from pathlib import PureWindowsPath
 from ..errors import Problem
 from ..platforms.windows.files import FileObservation, observe_stream, protected_file
 from ..projects.git import GitQuery
-from . import batches, requirements
+from . import requirements
 from .history import HistoryCheck, check_history
 from .screening import Finding, MAX_INPUT_BYTES, check_content, suspect_text
 from .sections import Excerpt, SectionCheck, check_sections, selected_excerpts
@@ -167,10 +167,6 @@ def _check_file(root, entry, document, prepare, collect, history=None):
     # 공통 파일을 여러 기능이 가리켜도 같은 줄은 한 번만 준비한다. 원문은 결과에 보관하지 않는다.
     size = count = 0
     for part in selected_excerpts(body, document, sections):
-        # 실제 자료 번호는 다른 파일을 점검한 뒤 정해진다. 점검과 복원에 같은 상한을 쓴다.
-        if entry.root == "code" and not batches.fits_lines(
-                requirements.current_source(entry, part, requirements.MAX_INPUT_BYTES)):
-            return FileCheck(entry, None, Finding.LARGE)
         if not prepare:
             continue
         size += len(part.text.encode("utf-8"))

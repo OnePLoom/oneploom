@@ -32,7 +32,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         page = self.page("# Api\n지연 시간은 사용자가 정한 값을 유지합니다.\n")
         page["evidence"].append({"source": 2, "line": 2})
         self.final = self.result([page])
-        self.number = str(self.analyze()["record"]["id"])
+        self.number = str(self.submit()["record"]["id"])
         self.use_local_review()
         self.review_args = self.args
         self.args = self.args[:3] + ["--draft", self.number]
@@ -66,11 +66,8 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         notice = self.query()
         target = next(i for i, source in enumerate(notice["sources"], 1) if source["path"] == "rules.md")
         self.final = self.result([self.page("# Api\n100으로 설정\n", source=target)])
-        result = self.query("--approve-analysis", notice["analysis_ref"], code=0)
-        prompt = self.send.call_args.args[-1]
-        self.assertIn(b"SHARED_RULE", prompt)
-        self.assertNotIn(b"EXCLUDED_NEIGHBOR", prompt)
-        self.assertNotIn(b"EXCLUDED_SECOND", prompt)
+        result = self.submit(notice=notice)
+        self.assertNotIn("completion", result)
         number = str(result["record"]["id"])
         self.args = self.args[:3]
         review = self.query("--review", number, code=0)
@@ -205,7 +202,6 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query("--apply", "--input", "-", body=self.approval(ready), code=0)["status"], "applied")
         self.assertEqual([r[0] for r in self.edits()], [before[0][0]])
         self.assertEqual(self.document.read_text(encoding="utf8").count("지연 시간"), 1)
-        self.assertEqual(self.send.call_count, 3)
 
     def test_after_writing_only_confirms_the_result_and_never_rewrites_the_document(self):
         plan = self.prepare()
@@ -227,13 +223,12 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         with patch.object(editing, "_write_body", side_effect=AssertionError("unexpected second write")):
             done = self.query("--apply", "--input", "-", body=self.approval(ready), code=0)
         self.assertEqual((done["status"], done["cleanup"]), ("applied", "complete"))
-        self.assertEqual(done["completion"]["status"], "complete")
+        self.assertNotIn("completion", done)
         self.assertEqual(self.document.read_bytes(), current)
         self.assertEqual([r[0] for r in self.edits()], [pending[0][0]])
         self.assertEqual(self.query(code=0)["status"], "unchanged")
         self.args = draft[:3] + ["--resume"]
         self.assertEqual(self.query(code=0)["records"], [])
-        self.assertEqual(self.send.call_count, 3)
 
     def test_incomplete_or_new_user_content_is_never_replaced_by_retry(self):
         plan = self.prepare()
@@ -248,7 +243,6 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
             self.assertNotIn("team note", failed["message"])
             self.assertEqual(self.document.read_bytes(), changed)
             self.assertEqual(self.edits(), pending)
-        self.assertEqual(self.send.call_count, 3)
 
     def test_edit_during_approval_cannot_be_replaced_and_map_cannot_be_retargeted(self):
         self.prepare()
@@ -291,4 +285,3 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.query("--apply", terminal=Terminal(), code=0)
         self.assertEqual(len(self.edits()), 1)
         self.assertTrue(self.document.read_bytes().endswith(b"# Extra\nEXCLUDED_SECOND\n"))
-        self.assertEqual(self.send.call_count, 3)

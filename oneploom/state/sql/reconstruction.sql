@@ -1,4 +1,4 @@
--- 같은 동의에 대한 중복 전송을 막는다. 응답을 확인하기 전에는 실행 여부를 단정할 수 없다.
+-- 범위에 동의하면 기록을 만들고, 첫 원고 제출 뒤에는 같은 판본에서 검토를 이어 간다.
 CREATE TABLE requirement_analyses (
     analysis_id INTEGER PRIMARY KEY,
     recheck_of INTEGER REFERENCES requirement_analyses(analysis_id)
@@ -33,46 +33,20 @@ CREATE TABLE requirement_analyses (
 CREATE INDEX requirement_reviews ON requirement_analyses(workspace, review_open, analysis_id);
 CREATE INDEX requirement_analyses_by_source ON requirement_analyses(source_ref);
 
--- 0은 문서 선별이다. 양수는 선별 결과를 원문 경로별로 합친 문서의 첫 대상 번호다.
+-- 직접 선택한 결정 문서와 커밋 설명의 위치를 한 번만 전달한다. 선택한 원문은 기록하지 않는다.
 CREATE TABLE document_analyses (
     analysis_id INTEGER NOT NULL REFERENCES requirement_analyses(analysis_id),
-    unit INTEGER NOT NULL CHECK (unit >= 0),
+    unit INTEGER NOT NULL CHECK (unit > 0),
     input_ref TEXT NOT NULL CHECK (length(input_ref) = 64),
-    attempts INTEGER NOT NULL DEFAULT 1 CHECK (attempts > 0),
-    approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    candidate TEXT,
-    result_sha256 TEXT,
-    received_at TEXT,
-    document_count INTEGER CHECK (document_count IS NULL OR (unit = 0 AND document_count >= 0)),
-    PRIMARY KEY (analysis_id, unit),
-    CHECK ((unit = 0 AND candidate IS NOT NULL) = (document_count IS NOT NULL)),
-    CHECK ((candidate IS NULL AND result_sha256 IS NULL AND received_at IS NULL)
-        OR (candidate IS NOT NULL AND result_sha256 IS NOT NULL AND length(result_sha256) = 64 AND received_at IS NOT NULL))
+    candidate TEXT NOT NULL,
+    result_sha256 TEXT NOT NULL CHECK (length(result_sha256) = 64),
+    received_at TEXT NOT NULL,
+    PRIMARY KEY (analysis_id, unit)
 );
 
--- 큰 요청의 검증된 조각만 임시 보관한다. 부모 후보가 확정되는 트랜잭션에서 함께 정리한다.
-CREATE TABLE reconstruction_parts (
-    analysis_id INTEGER NOT NULL REFERENCES requirement_analyses(analysis_id),
-    unit INTEGER NOT NULL CHECK (unit >= -1),
-    part INTEGER NOT NULL CHECK (part >= 1),
-    total INTEGER NOT NULL CHECK (total >= part AND total > 1),
-    input_ref TEXT NOT NULL CHECK (length(input_ref) = 64),
-    result TEXT,
-    result_sha256 TEXT,
-    pause_requested INTEGER NOT NULL DEFAULT 0 CHECK (pause_requested IN (0, 1)),
-    PRIMARY KEY (analysis_id, unit, part),
-    CHECK ((result IS NULL AND result_sha256 IS NULL)
-        OR (result IS NOT NULL AND result_sha256 IS NOT NULL AND length(result_sha256) = 64))
-);
-
--- 로컬 연결이 바뀌면 이전 대화의 모델과 동의를 사용하지 않는다.
+-- 연결이나 대화가 바뀌면 이전 동의를 사용하지 않는다. 모델은 Codex에서 확인한다.
 CREATE TABLE reconstruction_chats (
     thread_key TEXT PRIMARY KEY NOT NULL CHECK (length(thread_key) = 64),
     revision INTEGER NOT NULL CHECK (revision >= 0),
-    model_id TEXT,
-    model TEXT,
-    effort TEXT,
-    approved_policy TEXT CHECK (approved_policy IS NULL OR length(approved_policy) = 64),
-    CHECK ((model_id IS NULL AND model IS NULL AND effort IS NULL)
-        OR (model_id IS NOT NULL AND length(model_id) > 0 AND model IS NOT NULL AND length(model) > 0))
+    approved_policy TEXT NOT NULL CHECK (length(approved_policy) = 64)
 );

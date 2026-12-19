@@ -84,9 +84,6 @@ _ASSIGNMENT = re.compile(
     r"""(?:(?:["]{3}|'{3})\s*+|["'][ \t]*)?(?=[^\s"'])""",
     re.IGNORECASE,
 )
-_COMMENT = re.compile(r"""(?:^|\s)(?:\*|//|/\*|#+|"{3}|'{3}|[-+](?=[ \t]))[^:]*$""")
-_WORD = re.compile(r"[ \t]+[A-Z]?[a-z]+\b")
-_TITLE = re.compile(r"[^:\r\n]*\r?\n {0,3}(?:=+|-+)[ \t]*\r?$", re.MULTILINE)
 _NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 _CALL = re.compile(rf"token[ \t]*=[ \t]*[A-Za-z_]\w*\.{_NAME}\((?:[ \t]*{_NAME}(?:,[ \t]*{_NAME})*)?[ \t]*\)"
                    r"[ \t]*(?=;|\r?$)", re.MULTILINE)
@@ -134,34 +131,12 @@ def _properties(text):
     return _PROPERTY.sub(r"\1=", logical)
 
 
-def _description(text, match):
-    """RFC 7617의 user:password 구분자는 짧은 값과 설명 속에서도 먼저 확인한다."""
-    value = match["basic"]
-    if value is None:
-        return False
+def _basic_credentials(value):
+    """RFC 7617의 user-pass는 디코딩하면 반드시 구분자를 포함한다. 헤더는 별도로 검사한다."""
     try:
-        decoded = base64.b64decode(value + "===")
+        return b":" in base64.b64decode(value + "===")
     except ValueError:
-        decoded = b""
-    if b":" in decoded:
         return False
-    # 인증 필드는 별도 검사한다. 일반 문장에서는 불완전한 긴 값까지 보수적으로 확인한다.
-    if len(value) < 8:
-        return True
-    if not re.fullmatch("[A-Z]?[a-z]+", value):
-        return False
-    prefix = text[text.rfind("\n", 0, match.start()) + 1:match.start()].lstrip()
-    if "auth" in prefix.casefold():
-        return False
-    following = _WORD.match(text, match.end())
-    if following:
-        if not prefix:
-            return bool(_TITLE.match(text, following.end()))
-        if re.fullmatch(r"#{1,6}[ \t]+", prefix):
-            return True
-        if _WORD.match(text, following.end()) and (prefix.strip().isalpha() or _COMMENT.search(prefix)):
-            return True
-    return bool(_COMMENT.search(prefix) and re.search(r"\b[a-z]+[ \t]+[a-z]+[ \t]+$", prefix))
 
 
 def _token_expression(text, match):
@@ -216,7 +191,7 @@ def credentials_present(text):
                 and not _ENVIRONMENT.match(text, item.end())):
             return True
     for match in _CREDENTIALS.finditer(text):
-        if not _description(text, match):
+        if match["basic"] is None or _basic_credentials(match["basic"]):
             return True
     for match in _ASSIGNMENT.finditer(text):
         if _token_expression(text, match):
