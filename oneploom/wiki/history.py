@@ -69,9 +69,19 @@ def _changes(raw, paths, limit):
     return commits, changes, special, False
 
 
+def _blob_paths(rows):
+    """동일한 Git 객체가 다른 경로에도 쓰이면 한 경로의 구문만으로 예외를 허용하지 않는다."""
+    paths = {}
+    for row in rows:
+        for oid in (row.before, row.after):
+            if oid and paths.setdefault(oid, row.path) != row.path:
+                paths[oid] = ""
+    return paths
+
+
 def _check_batch(query, batch, collect):
     stream = io.BytesIO(query.run(*_LOCAL, "cat-file", "--batch", input=b"".join(batch)).stdout)
-    for request, (kind, size) in batch.items():
+    for request, (kind, size, path) in batch.items():
         oid = request.rstrip(b"\n")
         if stream.readline().split() != [oid, kind, str(size).encode()]:
             raise ValueError("object mismatch")
@@ -83,7 +93,7 @@ def _check_batch(query, batch, collect):
             _, separator, data = data.partition(b"\n\n")
             if not separator:
                 raise ValueError("invalid commit")
-        finding = check_content(data)
+        finding = check_content(data, code_path=path)
         if finding:
             yield finding
         elif collect:
@@ -92,12 +102,13 @@ def _check_batch(query, batch, collect):
         raise ValueError("unexpected object")
 
 
-def _check_objects(query, objects, collect=None):
-    """파일 수만큼 프로세스를 만들지 않고 크기를 먼저 확인한 뒤 나눠 읽는다."""
+def read_objects(query, objects, collect=None):
+    """내용을 크기별로 나눠 검사한다. 경로가 None이면 커밋, 빈 문자열이면 경로가 겹친 파일이다."""
     lines = query.run(*_LOCAL, "cat-file", "--batch-check",
                       input=b"".join(oid + b"\n" for oid in objects)).stdout.splitlines()
     batch, total = {}, 0
-    for (oid, kind), line in zip(objects.items(), lines, strict=True):
+    for (oid, path), line in zip(objects.items(), lines, strict=True):
+        kind = b"commit" if path is None else b"blob"
         actual, object_type, length = line.split()
         if oid != actual or kind != object_type or not length.isdigit():
             raise ValueError("invalid object")
@@ -108,7 +119,7 @@ def _check_objects(query, objects, collect=None):
         if batch and total + size > MAX_INPUT_BYTES:
             yield from _check_batch(query, batch, collect)
             batch, total = {}, 0
-        batch[oid + b"\n"] = kind, size
+        batch[oid + b"\n"] = kind, size, path or ""
         total += size
     if batch:
         yield from _check_batch(query, batch, collect)
@@ -148,25 +159,20 @@ def check_history(query, head, paths, limit, *, changes=None, working=None):
                         "--no-ext-diff", "--no-textconv", "--no-renames", "--no-notes", "--no-color",
                         "--no-show-signature", "--no-merges", *parents, f"--max-count={limit + 1}", head, input=request).stdout
         commits, rows, special, more = _changes(raw, paths, limit)
-        blobs = {oid: b"blob" for row in rows for oid in (row.before, row.after) if oid}
+        blobs = _blob_paths(rows)
         findings = [Finding.SPECIAL] if special else []
         if changes is None:
-            objects = dict.fromkeys(commits, b"commit") | blobs
+            objects = dict.fromkeys(commits) | blobs
             if objects:
-                findings.extend(_check_objects(query, objects))
+                findings.extend(read_objects(query, objects))
         else:
             edited = sorted({row.path for row in rows if working and row.path in working})
-            changes.collect(rows, query, findings, _head_versions(query, head, edited), working)
+            changes.collect(rows, query, findings, _head_versions(query, head, edited), working, blobs)
         return HistoryCheck(tuple(oid.decode("ascii") for oid in commits), more, shallow == b"true",
                             len(blobs), tuple(findings))
     except (Problem, ValueError) as error:
         raise Problem("history_unavailable", "지정한 이력이나 파일을 대조하지 못했습니다. "
                       "Git의 로컬 객체와 조회 옵션 지원을 확인하거나 이력 없이 현재 파일만 점검하세요.", 3) from error
-
-
-def read_blobs(query, ids, collect):
-    """선택한 변경의 객체를 묶어 검사하고 통과한 내용만 호출부로 전달한다."""
-    return tuple(_check_objects(query, dict.fromkeys(ids, b"blob"), collect))
 
 
 _PATCH = re.compile(rb"^index ([a-f0-9]+)\.\.([a-f0-9]+)|^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
@@ -224,7 +230,7 @@ def read_descriptions(query, commits):
         def collect(oid, data):
             messages[oid.decode()] = data.decode("utf-8-sig")
 
-        issues = tuple(_check_objects(query, dict.fromkeys(ids, b"commit"), collect))
+        issues = tuple(read_objects(query, dict.fromkeys(ids), collect))
         if issues:
             raise Problem("description_unavailable", "민감 자료 의심 또는 크기·형식 제한으로 커밋 설명을 보류했습니다. "
                           "다른 커밋을 선택하거나 설명 없이 기존 후보를 검토하세요.", 3)
