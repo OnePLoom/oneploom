@@ -16,7 +16,7 @@ from ..errors import Problem
 from ..platforms.windows.files import protected_root
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.loading import load_connection
-from ..wiki import batches, manuscript
+from ..wiki import batches, commit_notes, completion, manuscript
 from ..wiki.part_store import Part
 from ..wiki.screening import suspect_text
 from ..wiki.analysis_store import (AnalysisRecord, AnalysisStore, Chat, ChatSettings, DocumentAnalysis,
@@ -55,12 +55,24 @@ class Inputs:
     def detail_sources(self):
         return self.changes.sources(self.materials.sources) if self.changes else self.materials.sources
 
+    def decision_targets(self, scope):
+        return commit_notes.targets(self.materials.sources, scope,
+                                    allow_new=not self.choices or not self.choices.unavailable)
+
+    def coverage(self, data, scope, full):
+        facts = completion.coverage(data, self.materials.sources, scope, full, self.changes)
+        if withheld := self.checks.withheld:
+            facts["withheld"] = withheld
+        return facts
+
     def source_reference(self, store, plan):
         # 로컬 열람은 현재 모델 목록과 무관하다. 원문과 제외, 문서별 선택은 그대로 대조한다.
         inventory = self.inventory
         selected = [store.db_id, store.project_id, store.revision, inventory.project_identity,
-                    inventory.wiki_identity, inventory.includes, inventory.excludes, inventory.wiki_excludes,
+                    inventory.wiki_identity, inventory.includes, inventory.excludes, inventory.wiki_excludes, inventory.head,
                     plan["targets"]["features"], plan["targets"]["documents"], self.materials.sources]
+        if withheld := self.checks.withheld:
+            selected.append(withheld)
         if self.changes:
             selected.extend((self.changes.summary(), self.changes.parts))
         return sha256(json.dumps(selected, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -122,7 +134,8 @@ def display_consent(result):
     print("함께 적용할 공통 지침: " + (", ".join(result["common_instructions"]) or "별도 사용자 지침 없음"))
     print(f"현재 본문: {result['source_bytes']:,} bytes · 제외한 지침/서식 등 {result['omitted_guidance']}개")
     for source in result["sources"]:
-        print(f"  {source['root']}/{source['path']} · {source['first']}~{source['last']}줄")
+        suffix = " · 미커밋" if source.get("uncommitted") else ""
+        print(f"  {source['root']}/{source['path']} · {source['first']}~{source['last']}줄{suffix}")
     print(result["notice"])
 
 
@@ -183,8 +196,9 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
     """현재 연결과 원문에 일치하는 기록만 로컬에서 검토한다. 실행기나 계정 조회는 하지 않는다."""
     source_ref = inputs.source_reference(store, plan)
     if pending and pending.record.source_ref != source_ref:
-        raise Problem("resume_source_changed", "원문 또는 문서 선택이 달라졌습니다. 이전 의견은 유지했습니다. "
-                      "변경한 범위를 확인한 뒤 현재 자료의 요구사항을 검토하세요.", 3)
+        raise Problem("resume_source_changed", "원문이나 선택한 범위가 바뀌어 이전 승인을 적용하지 않았습니다. "
+                      "기존 문서와 의견을 보존했습니다. 원래 범위로 새 복원을 요청하고 현재 원문과 "
+                      "이전에 정한 조건을 대조한 뒤 변경안을 확인하세요.", 3)
     matches = _select_records(store.records(source_ref), args.review_id)
     if len(matches) > 1 or not matches[0].received:
         inputs.check_current(store.root, connection, args.feature)
@@ -192,23 +206,27 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         message = ("같은 범위의 기록이 여러 개입니다. --review 뒤에 원하는 기록 번호를 붙이세요." if multiple else
                    "응답을 확인하지 못했습니다. 이전 작업이 끝났는지, 사용량이 발생했는지 확인하세요. "
                    "재전송하려면 원래 복원 명령에 --retry를 추가하세요.")
+        progress = store.progress(matches[0].id) if not multiple else None
+        required = "review_id" if multiple else "check_previous_attempt"
+        if progress and progress.blocked:
+            required, message = "split_required", str(manuscript.split_required())
+        elif progress and not progress.pending:
+            required = "continue_analysis"
+            message = (f"{progress.received}/{progress.total}단계를 확인했습니다. "
+                       "원래 명령으로 다음 단계부터 이어가세요. --retry는 빼세요.")
         if pending and not multiple:
             if pending.record != matches[0]:
                 raise review_changed()
             mode = "상세 복원" if pending.full else "요구사항 분석"
-            progress = store.progress(pending.record.id)
-            if progress and not progress.pending:
-                message = (f"{progress.received}/{progress.total}개 묶음을 확인했습니다. "
-                           "원래 명령으로 다음 묶음부터 이어가세요. --retry는 빼세요.")
             return {"operation": "wiki.reconstruct", "stage": "reviews", "status": "needs_input",
-                    "required": "check_previous_attempt" if not progress or progress.pending else "continue_analysis",
+                    "required": required,
                     "progress": progress.summary() if progress else None, "message": f"{mode} · {message}",
                     "records": [pending.record.summary()], "scope": list(pending.scope.includes),
                     "features": list(pending.scope.features), "documents": list(pending.scope.documents),
                     "excludes": list(pending.scope.excludes), "wiki_excludes": list(pending.scope.wiki_excludes),
                     "max_documents": pending.scope.max_documents, "history": pending.scope.change_limit}, 3
         return {"operation": "wiki.reconstruct", "stage": "reviews", "status": "needs_input",
-                "required": "review_id" if multiple else "check_previous_attempt",
+                "required": required,
                 "records": [entry.summary() for entry in matches], "message": message}, 3
 
     entry = matches[0]
@@ -251,7 +269,7 @@ def _authorization(ref, chat, args, policy, records, retry, *, split=False):
         ref = sha256(f"retry/{retry.input_ref}/{retry.attempts}/{ref}".encode()).hexdigest()
     if chat:
         ref = sha256(f"{chat.key}/{bool(args.model_id)}/{ref}".encode()).hexdigest()
-    environment = sha256(f"manuscript/{policy.environment or policy.fingerprint}".encode()).hexdigest()
+    environment = sha256(f"bounded-review/{policy.environment or policy.fingerprint}".encode()).hexdigest()
 
     def with_history(limit):
         return sha256(f"documents-with-changes/{limit}/{environment}".encode()).hexdigest()
@@ -292,7 +310,7 @@ def _permission(consent, args, plan, inputs, session, connection, directory, pol
             request.update(mode="documents",
                            message="요구사항을 먼저 대조하고, 선택 범위에서 필요한 상세 문서 후보까지 분석합니다.")
             if args.change_limit:
-                request["conditions"] += (" 상세 분석에는 선택한 추적 코드의 Git 변경 전후 줄이 포함될 수 있습니다. "
+                request["conditions"] += (" 상세 분석에는 선택한 추적 코드의 Git 변경 전후와 인접 문맥이 포함될 수 있습니다. "
                                           "커밋 제목·본문은 보내지 않습니다. 현재 자료만 쓰려면 --no-history를 사용하세요.")
             request["conditions"] += (" 이 범위 안에서 원문 일부가 여러 번 전송될 수 있습니다. "
                                       "추가 전송마다 토큰이 들며 문서 수는 호출 수나 토큰 한도가 아닙니다. "
@@ -306,7 +324,11 @@ def _permission(consent, args, plan, inputs, session, connection, directory, pol
         request["conditions"] += (" 이번에 만든 분석과 초안, 필요한 원문을 같은 모델에 보내 작성하고 검토합니다. "
                                   "각 단계에서 토큰이 들며 이전 사용자 답변과 대화는 보내지 않습니다.")
         request["requests"] = (len(groups) if groups else 1) + 2
-        request["conditions"] += f" 전체 분석부터 최종 대조까지 {request['requests']}회입니다."
+        request["max_requests"] = (len(groups) if groups else 1) * 3
+        request["conditions"] += f" 전체 분석부터 최종 대조까지 기본 {request['requests']}회입니다."
+        if groups:
+            request["conditions"] += (f" 원고가 크면 작성과 검토를 나눠 최대 {request['max_requests']}회까지 "
+                                      "자동으로 진행합니다. 재전송은 별도로 확인합니다.")
         if progress:
             request["progress"] = progress.summary()
             request["message"] += f" 이전에 확인한 {progress.received}/{progress.total}개 묶음을 재사용합니다."
@@ -348,31 +370,61 @@ def _sender(args, session, connection, inputs, policy, choice):
 
 def read_edition(saved, entry, inputs, store, args, choice, connection, *, reused=True):
     edition = saved["feedback"]
-    editing = args.input and not args.draft
-    if editing:
-        edition = publication.revise(edition, entry, saved["scope"], inputs)
-    data = edition.manuscript
     steps = store.documents(entry)
     version = document_revision((s.unit, s.input_ref, s.attempts, s.result_digest) for s in steps.values())
+
+    def review_ref(value):
+        reference = manuscript.fingerprint([value.reference, version]) if steps else value.reference
+        return publication.REVIEW_MARK + reference
+
+    editing = args.input and not args.draft
     visible = inputs.detail_sources if entry.documents_requested else inputs.materials.sources
-    manuscript.validate(data, manuscript.MANUSCRIPT, visible)
+    if editing:
+        edition = publication.revise(edition, entry, saved["scope"], inputs, review_ref(edition))
+    else:
+        manuscript.validate(edition.manuscript, manuscript.MANUSCRIPT, visible)
+    data = edition.manuscript
     result = {"operation": "wiki.reconstruct", "stage": "manuscript", "status": "review",
               "analysis": choice, "record": entry.summary(), "analysis_ref": entry.input_ref,
-              "review_ref": edition.reference, "revision": edition.revision, "manuscript": data,
+              "review_ref": review_ref(edition), "revision": edition.revision, "manuscript": data,
               "document_batch": version,
               "usage": saved["usage"], "reused": reused, "security_review": _SECURITY_REVIEW,
               "message": "Codex가 검토한 문서를 확인하세요. 이 조회로 WIKI를 변경하지 않았습니다.",
               "action": f"oneploom reconstruct --draft {entry.id}"}
     if args.review or args.resume:
-        result["sources"] = [{k: v for k, v in s.items() if k in ("source", "root", "path", "first", "references")}
-                             for s in visible]
+        fields = {"source", "root", "path", "first", "references", "uncommitted", "order", "changed", "head_version"}
+        result["sources"] = [{k: v for k, v in s.items() if k in fields} for s in visible]
+        if args.json and not editing:
+            result = publication.review_context(result, inputs.materials.sources, saved["scope"],
+                                                entry.documents_requested, "--resume" if args.resume else "--review")
     if steps:
+        allowed = inputs.decision_targets(saved["scope"])
         result["decision_evidence"] = [s.result["candidate"] for s in steps.values() if s.result]
+        for candidate in result["decision_evidence"]:
+            if not isinstance(candidate, dict) or not any(row.items() <= candidate.items() for row in allowed):
+                raise _changed()
+        result["decision_review"] = any(commit_notes.pending(c, edition, visible) for c in result["decision_evidence"])
+        result["excluded_notes"] = [item for c in result["decision_evidence"] for item in c["excluded"]]
         result["note_pending"] = any(not s.result for s in steps.values())
+    facts = inputs.coverage(data, saved["scope"], entry.documents_requested)
+    if result.get("decision_review"):
+        facts["decision_review"] = True
+    result["completion"] = completion.outcome(result, facts)
     if editing:
+        if edition.revision == saved["feedback"].revision:
+            result.update(review_saved=False, message="전달한 원고가 기존 원고와 같아 판본을 유지했습니다. "
+                          "같은 입력을 반복하지 마세요. 빠진 답변이 있다면 해당 문서와 질문을 대조하세요.")
+            return result, 0
         task = PendingReview(entry, saved["scope"], edition.remaining, edition.reference, False, False)
-        document_drafts.validate_revision(connection, store, inputs, task, result)
-        store.save_feedback(entry, saved["feedback"], edition)
+        documents = document_drafts.validate_revision(connection, store, inputs, task, result)
+        result["removed_lines"] = publication.removed_lines(documents)
+        result["previous_removed_lines"] = publication.previous_removed_lines(
+            saved["feedback"].manuscript["pages"], data["pages"])
+        store.save_feedback(entry, saved["feedback"], edition, version, facts)
+        result.update(review_saved=True, message="검토 원고를 갱신했습니다. WIKI에는 아직 쓰지 않았습니다. "
+                      "빠지는 각 조건과 예외가 어디 남는지 확인하세요. 변경하지 않은 주석과 표까지 포함해 "
+                      "최종 원고에서 답과 반대로 읽히는 곳을 찾아 바로잡으세요.")
+        return result, 0
     if args.edit:
         return publication.terminal(result, entry, store.root, connection, args)
     return result, 0
@@ -383,8 +435,7 @@ def run(connection, args, plan, inputs, session):
     source_ref = inputs.source_reference(store, plan)
     records = store.records(source_ref)
     parent = _select_records(records, args.recheck)[0] if args.recheck is not None else None
-    if parent:
-        store.load(parent)
+    prior = store.load(parent)["feedback"] if parent else None
     inputs.materials.require_code()
     scope = ReviewScope.capture(store, inputs.inventory, args)
     if scope is None or any(suspect_text(ref["scope"]) or suspect_text(ref["section"])
@@ -394,13 +445,21 @@ def run(connection, args, plan, inputs, session):
     locations = {} if existing_only else manuscript.destinations(inputs.materials.sources, scope, args.full)
     roles = {r["role"] for source in inputs.materials.sources for r in source["references"]}
     limits = {"requirements_only": not args.full, "max_documents": args.max_documents,
+              "head": inputs.inventory.head,
               "features": list(scope["features"]), "existing_only": existing_only,
               "common_files": locations.pop("common", {}), "feature_files": locations,
               "allow_features": args.full and not existing_only and not scope["features"] and "requirements" not in roles}
     groups = batches.partition(inputs.detail_sources if args.full else inputs.materials.sources)
-    signature = manuscript.encode([manuscript.RULES, manuscript.ANALYZE, manuscript.WRITE, manuscript.REVIEW,
-                                   manuscript.FORMAT, manuscript.REPORT, limits,
-                                   [[(s["source"], s["first"]) for s in group] for group in groups]])
+    if withheld := inputs.checks.withheld:
+        limits["withheld"] = withheld
+        limits["input_notice"] = ("현재 코드에서 보류한 파일과 그 이력은 제공하지 않습니다. "
+                                  "제공한 자료로 확인할 수 없는 동작은 추정하지 말고 영향과 한계를 밝히세요.")
+    if prior:
+        limits["recheck"] = [row["source"] for row in manuscript.uncited(inputs.materials.sources, prior.manuscript)]
+    if args.full and inputs.changes:
+        history = inputs.changes.summary()
+        limits["history"] = {key: history[key] for key in ("limit", "skipped", "more", "shallow", "findings")}
+    signature = manuscript.signature(groups, limits)
     choice = plan["analysis"]
     with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
         directory = Path(folder).resolve(strict=True)
@@ -409,6 +468,8 @@ def run(connection, args, plan, inputs, session):
         ref = _input_reference(source_ref, choice, policy, manuscript.MANUSCRIPT, signature, session.context, parent)
         previous = next((r for r in records if r.input_ref == ref), None)
         progress = store.progress(previous.id) if previous else None
+        if progress and progress.blocked:
+            raise manuscript.split_required()
         continuing = progress and not progress.pending
         consent = _authorization(ref, session.chat, args, policy, records,
                                  previous if previous and not previous.received and not continuing else None,
@@ -417,6 +478,9 @@ def run(connection, args, plan, inputs, session):
             saved = store.load(previous)
             inputs.check_current(store.root, connection, args.feature)
             return read_edition(saved, previous, inputs, store, args, choice, connection)
+        pipeline = manuscript.requests(groups, limits)
+        request = next(pipeline)
+        request.prompt()
         notice, settings = _permission(consent, args, plan, inputs, session, connection, directory, policy,
                                        previous=previous, groups=groups if len(groups) > 1 else None, progress=progress)
         if notice:
@@ -429,19 +493,15 @@ def run(connection, args, plan, inputs, session):
             parent=parent, chat=session.chat, settings=settings)
         calls = []
         send = _sender(args, session, connection, inputs, policy, choice)
-        pipeline = manuscript.requests(groups, limits)
-        request = next(pipeline)
-        total = len(groups) + 2
-        for number in range(1, total + 1):
+        for number in range(1, 3 * len(groups) + 1):
+            total = number + request.remaining
             prompt = request.prompt()
             part = Part(entry.id, -1, number, total, manuscript.request_ref(ref, request.schema, prompt))
             cached = store.reserve_part(part, retry=bool(args.retry and progress and progress.pending
                                                        and number == progress.started))
-            pause = False
             if cached is None:
                 if sys.stderr.isatty():
-                    phase = "원문 분석" if number <= len(groups) else "문서 작성" if number < total else "최종 검토"
-                    print(f"기록 {entry.id} · {phase} {number}/{total} · 일시 정지 --resume {entry.id} --pause",
+                    print(f"기록 {entry.id} · {request.phase} {number}/{total} · 일시 정지 --resume {entry.id} --pause",
                           file=sys.stderr, flush=True)
                 answer, cost = send(request.schema, prompt)
                 try:
@@ -452,19 +512,30 @@ def run(connection, args, plan, inputs, session):
                                   f"출력 {(cost or {}).get('output_tokens', '미확인')} 토큰입니다. "
                                   "원문과 이전 단계를 보존했습니다. 추가 비용을 확인한 후 이 단계만 다시 보내려면 "
                                   "원래 요청에 --retry를 추가하세요.", 3) from error
-                pause = store.finish_part(part, {"candidate": answer, "usage": cost})
             else:
                 answer, cost = cached["candidate"], cached["usage"]
                 manuscript.validate(answer, request.schema, request.sources)
             calls.append(cost)
-            if (pause or args.retry and cached is None) and number < total:
-                raise Problem("analysis_paused", f"기록 {entry.id} · {number}/{total}단계를 보존했습니다. "
-                              "원래 명령을 --retry 없이 실행하면 다음 단계부터 이어갑니다.", 3)
+            result = {"candidate": answer, "usage": cost}
             try:
                 request = pipeline.send(answer)
+            except Problem as error:
+                if error.reason != "split_required":
+                    raise
+                if cached is None:
+                    store.finish_part(part, {**result, "blocked": True})
+                raise Problem(error.reason, f"기록 {entry.id} · {number}단계까지 보존했습니다. {error}", 3) from error
             except StopIteration as finished:
+                if cached is None:
+                    store.finish_part(part, result)
                 inputs.check_current(store.root, connection, args.feature)
+                facts = inputs.coverage(finished.value, ReviewScope(**scope), args.full)
                 entry = store.complete(entry, {"manuscript": finished.value, "usage": manuscript.usage(calls),
-                                               "scope": scope})
+                                               "scope": scope}, facts)
                 return read_edition(store.load(entry), entry, inputs, store, args, choice, connection, reused=False)
+            if cached is None:
+                pause = store.finish_part(part, result)
+                if pause or args.retry:
+                    raise Problem("analysis_paused", f"기록 {entry.id} · {number}/{total}단계를 보존했습니다. "
+                                  "원래 명령을 --retry 없이 실행하면 다음 단계부터 이어갑니다.", 3)
         raise _changed()

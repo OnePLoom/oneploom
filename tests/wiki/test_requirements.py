@@ -20,7 +20,8 @@ class RequirementsTests(unittest.TestCase):
 
     def test_per_user_rules_and_templates_are_not_sources(self):
         for path in ("AGENTS.md", "sub/AGENTS.override.md", ".agents/skills/format/SKILL.md",
-                     ".codex/config.toml", "templates/limit.md", ".github/ISSUE_TEMPLATE/bug.yml"):
+                     ".codex/config.toml", "templates/limit.md", ".github/ISSUE_TEMPLATE/bug.yml",
+                     "OnepLoom/followup.py"):
             self.add("code", path, 1, "PERSONAL_TEMPLATE")
         self.add("wiki", "map.json", 1, "PERSONAL_TEMPLATE")
         self.assertEqual(len(self.materials.sources), 2)
@@ -29,9 +30,9 @@ class RequirementsTests(unittest.TestCase):
         self.assertEqual(self.materials.size, len("period = 100\n# 시간\r\n계약상 90밀리초\r\n".encode()))
 
     def test_source_templates_and_workflow_are_still_application_evidence(self):
-        for path in ("templates/limit.html", ".github/workflows/test.yml", "map.json"):
+        for path in ("templates/limit.html", ".github/workflows/test.yml", "map.json", "src/oneploom/followup.py"):
             self.add("code", path, 1, "application")
-        self.assertEqual(len(self.materials.sources), 5)
+        self.assertEqual(len(self.materials.sources), 6)
 
     def test_blank_excerpt_never_leaves_the_selected_scope(self):
         self.add("code", "empty.py", 6, " \r\n")
@@ -53,6 +54,7 @@ class RequirementsTests(unittest.TestCase):
     def test_rejects_unsupported_fields_invalid_bytes_and_sensitive_data(self):
         good = {"findings": "기존 정책을 참조했습니다.", "evidence": []}
         for bad in (dict(good, path="unknown"), dict(good, findings="x\x00x"),
+                    dict(good, findings="contact@example.invalid"), dict(good, findings="/home/example/file"),
                     dict(good, findings="secret = test_fixture"), dict(good, findings=" ")):
             with self.subTest(bad=bad), self.assertRaises(Problem):
                 manuscript.validate(bad, manuscript.REPORT, self.materials.sources)

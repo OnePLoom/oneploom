@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass, field
 from pathlib import PureWindowsPath
-import re
 
 from ..errors import Problem
 from .documents import is_guidance
@@ -26,6 +25,16 @@ def source_lines(part):
     return range(part["first"], part["first"] + count)
 
 
+def current_source(entry, part, number):
+    """로컬 점검과 전송 준비에 같은 원문·경로·줄 번호를 쓴다."""
+    return {"source": number, "root": entry.root, "path": entry.path,
+            **({"uncommitted": True} if entry.uncommitted else {}),
+            "first": part.first,
+            "references": [{"scope": ref.scope, "role": ref.role, "section": ref.section}
+                           for ref in part.references],
+            "text": part.text}
+
+
 @dataclass
 class Materials:
     sources: list = field(default_factory=list, repr=False)
@@ -44,17 +53,14 @@ class Materials:
         self.size += len(part.text.encode("utf-8"))
         if self.size > MAX_INPUT_BYTES:
             raise Problem("split_required", "선택한 원문이 한 번에 준비할 크기를 넘었습니다. --scope로 범위를 나눠 주세요.", 3)
-        self.sources.append({"source": len(self.sources) + 1, "root": entry.root, "path": entry.path,
-                             "first": part.first,
-                             "references": [{"scope": ref.scope, "role": ref.role, "section": ref.section}
-                                            for ref in part.references],
-                             "text": part.text})
+        self.sources.append(current_source(entry, part, len(self.sources) + 1))
 
     def source_ranges(self):
         """전송 동의와 결과 검토에 동일한 원문 구간을 표시한다."""
         for part in self.sources:
             last = source_lines(part).stop - 1
-            yield {"root": part["root"], "path": part["path"], "first": part["first"], "last": last}
+            yield {"root": part["root"], "path": part["path"], "first": part["first"], "last": last,
+                   **({"uncommitted": True} if part.get("uncommitted") else {})}
 
     def require_code(self):
         if not any(s["root"] == "code" and s["text"].strip() for s in self.sources):
@@ -63,5 +69,4 @@ class Materials:
 
 def valid_statement(text):
     """분석 문장과 사용자 보완에 같은 한 줄·민감 정보 기준을 적용한다."""
-    return (isinstance(text, str) and bool(text.strip()) and text.isprintable() and not suspect_text(text)
-            and not re.search(r"[A-Za-z]:[\\/]|\\\\|/(?:home|Users|mnt)/", text))
+    return isinstance(text, str) and bool(text.strip()) and text.isprintable() and not suspect_text(text)

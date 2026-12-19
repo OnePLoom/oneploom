@@ -31,6 +31,7 @@ class SourceEntry:
     size: int | None
     explicit: bool = False
     tracked: bool | None = None
+    uncommitted: bool = False
 
 
 @dataclass(frozen=True)
@@ -122,17 +123,56 @@ def _entry(root, kind, relative, *, explicit=False, excluded=None):
         return SourceEntry(kind, relative.as_posix(), SourceStatus.UNREADABLE, "path_unavailable", None, explicit)
 
 
+def _ignored_paths(query, names, *location):
+    """추적 여부와 무관하게 지정한 이름만 Git의 실제 제외 규칙과 대조한다."""
+    if not names:
+        return set()
+    result = query.run(*location, "check-ignore", "--no-index", "--stdin", "-z", allowed=(0, 1),
+                       input=("\0".join(sorted(names)) + "\0").encode("utf-8"))
+    ignored = _names(result.stdout)
+    if result.stderr or not ignored.issubset(names) or bool(ignored) != (result.returncode == 0):
+        raise Problem("source_ignore_unavailable", "Git 제외 규칙을 확인하지 못했습니다. 설정과 파일 접근 상태를 확인하세요.", 3)
+    return ignored
+
+
+def _tracked_files(query):
+    # Windows에서는 Git 링크가 경로만 적힌 일반 파일일 수 있다. 원문을 열기 전에 인덱스를 본다.
+    tracked = {}
+    for record in _names(query.run("ls-files", "-t", "--stage", "-z").stdout):
+        header, _, name = record.partition("\t")
+        try:
+            tag, mode, _, stage = header.split()
+            if not name or stage not in ("0", "1", "2", "3"):
+                raise ValueError
+        except ValueError as error:
+            raise Problem("source_list_invalid", "Git 추적 파일의 종류를 확인하지 못했습니다.", 3) from error
+        if stage != "0":
+            reason = "git_conflict"
+        elif mode == "160000":
+            reason = "nested_repository"
+        elif mode == "120000":
+            reason = "linked_path"
+        elif tag == "S":
+            reason = "git_skip_worktree"
+        else:
+            reason = None if mode in ("100644", "100755") else "not_regular_file"
+        tracked[name] = reason
+    return tracked
+
+
 def _git_entries(query, root, kind, includes, excludes, wiki=None):
-    tracked = _names(query.run("ls-files", "-z", "--cached").stdout)
-    names = tracked | _names(query.run("ls-files", "-z", "--others", "--exclude-standard").stdout)
-    conflicts = _names(query.run("diff", "--name-only", "--diff-filter=U", "--no-ext-diff", "--no-textconv",
-                                "--relative", "-z", "--", ".").stdout)
-    # 추적을 시작한 뒤 제외 규칙을 추가한 경우도 복원에서는 그 규칙을 적용한다.
-    rules = query.run("ls-files", "-z", "--cached", "--others", "--ignored",
-                      "--exclude-standard", "--directory")
+    tracked = _tracked_files(query)
+    names = tracked.keys() | _names(query.run("ls-files", "-z", "--others", "--exclude-standard").stdout)
+    # 무시한 폴더는 이름만 표시한다. 추적 파일의 제외 판정은 범위를 좁힌 뒤 한다.
+    rules = query.run("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
     if rules.stderr:
         raise Problem("source_ignore_unavailable", "Git 제외 규칙을 확인하지 못했습니다. 설정과 파일 접근 상태를 확인하세요.", 3)
     ignored = _names(rules.stdout)
+    if root not in includes:
+        # 큰 저장소에서 선택 밖의 모든 이름을 Windows 경로로 만들지 않는다.
+        prefixes = tuple(path.relative_to(root).as_posix().lower() + "/" for path in includes)
+        names = {name for name in names if (name.lower() + "/").startswith(prefixes)}
+    ignored.update(_ignored_paths(query, {name for name in names if name in tracked and not tracked[name]}))
     explicit = {path for path in includes if path.is_file()}
     # Git이 무시한 디렉터리를 한 줄로 줄여도 하위 파일의 직접 지정이 제외를 풀지 않는다.
     if explicit:
@@ -146,8 +186,8 @@ def _git_entries(query, root, kind, includes, excludes, wiki=None):
         if wiki is not None and path.is_relative_to(wiki):
             continue  # 동일 파일은 WIKI 원문으로 한 번만 표시한다.
         reason = "user_excluded" if any(path.is_relative_to(scope) for scope in excludes) else None
-        if reason is None and name in conflicts:
-            reason = "git_conflict"
+        if reason is None:
+            reason = tracked.get(name)
         if reason is None and name in ignored:
             reason = "git_ignored"
         yield replace(_entry(root, kind, relative, explicit=path in explicit, excluded=reason), tracked=name in tracked)
@@ -192,15 +232,9 @@ def _ignored_local(query, root, names):
     try:
         with TemporaryDirectory() as metadata:
             query.run("init", "--quiet", "--bare", "--template=", metadata)
-            result = query.run("--git-dir", metadata, "--work-tree", str(root), "check-ignore",
-                               "--no-index", "--stdin", "-z", allowed=(0, 1),
-                               input=("\0".join(names) + "\0").encode("utf-8"))
+            return _ignored_paths(query, names, "--git-dir", metadata, "--work-tree", str(root))
     except OSError as error:
         raise Problem("wiki_ignore_unavailable", "WIKI 제외 규칙을 확인하지 못했습니다. 임시 폴더 접근 상태를 확인하세요.", 3) from error
-    ignored = _names(result.stdout)
-    if result.stderr or not ignored.issubset(names) or bool(ignored) != (result.returncode == 0):
-        raise Problem("wiki_ignore_unavailable", "WIKI 제외 규칙을 확인하지 못했습니다. Git 설정과 파일 접근 상태를 확인하세요.", 3)
-    return ignored
 
 
 def _unversioned_wiki(query, root, excludes):
@@ -220,8 +254,7 @@ def check_wiki_destinations(root, wiki, inventory, names):
     query = GitQuery(wiki)
     status = query.run("rev-parse", "--is-inside-work-tree", allowed=(0, 128))
     if status.returncode == 0 and status.stdout.strip() == b"true":
-        result = query.run("check-ignore", "--no-index", "--", *names, allowed=(0, 1))
-        ignored = result.returncode == 0 or result.stderr
+        ignored = _ignored_paths(query, names)
     elif status.returncode == 128 and not any((p / ".git").exists() for p in (wiki, *wiki.parents)):
         ignored = _ignored_local(query, wiki, names)
     else:
@@ -237,8 +270,12 @@ def collect_sources(root, wiki, *, cwd, includes=(), excludes=()):
     omitted = _minimal(_path(value, root, cwd, existing=False, wiki=wiki) for value in excludes)
     query = GitQuery(root)
     head = query.run("rev-parse", "--verify", "--quiet", "HEAD", allowed=(0, 1)).stdout.decode("ascii").strip() or None
-    status = query.run("status", "--porcelain=v1", "-z", "--untracked-files=all").stdout
-    entries = list(_git_entries(query, root, "code", selected, omitted, wiki))
+    # 이름 변경을 두 경로로 받아 선택하지 않은 옛 이름을 원문에 붙이지 않는다.
+    status = query.run("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
+                       "--ignore-submodules=all").stdout
+    changed = {row[3:] for row in status.split(b"\0") if row}
+    entries = [replace(entry, uncommitted=entry.path.encode() in changed)
+               for entry in _git_entries(query, root, "code", selected, omitted, wiki)]
     wiki_query = GitQuery(wiki)
     repository = wiki_query.run("rev-parse", "--is-inside-work-tree", allowed=(0, 128))
     if repository.returncode == 0 and repository.stdout.strip() == b"true":

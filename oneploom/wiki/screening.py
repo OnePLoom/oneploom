@@ -28,6 +28,7 @@ _PERSONAL = re.compile(
     r"(?<![a-zA-Z0-9])[a-zA-Z]:[\\/]|(?<!\w)~[\\/]"
     r"|/(?:home|Users|mnt|root)/[^\s/]+"
     r"|(?i:\bfile://)[^\s/]+/"
+    r"|(?i:\bobsidian://|%USERPROFILE%[\\/])"
     r"""|(?i:\b[\w.-]{0,128}(?:dir|directory|home))["']?[ \t]*[:=][ \t]*["']?/(?!/)[^\s"'<>]+"""
     r"|(?<![\w\\])\\{2,}(?!u[0-9a-fA-F]{4})[\w.$-]+\\+[\w.$-]+"
     # 주소 전체를 추출하지 않고 @ 바로 앞의 일반 문자 또는 닫는 따옴표를 확인한다.
@@ -41,16 +42,19 @@ _CREDENTIALS = re.compile(
     r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"
     rf"""|\bauthorization{_FIELD_END},\s*["']?[^\s"']"""
     rf"""|\bcookie{_FIELD_END}[:=,]\s*["']?[^\s;=]+=[^\s"';]"""
-    r"|\b(?P<scheme>Basic|Bearer)[ \t]+(?P<credential>[A-Za-z0-9._~+/=-]{8,})"
+    r"|\bBearer[ \t]+[A-Za-z0-9._~+/-]+=*"
+    r"|\bBasic[ \t]+(?P<basic>[A-Za-z0-9._~+/-]+=*)"
     r"|\beyJ[\w-]+\.[\w-]+\.[\w-]+"
     r"|\b[a-z][a-z0-9+.-]{0,31}://[^\s/@?#]+@"
+    r"""|[?&](?:sig(?:nature)?|x-(?:amz|goog)-signature)=[^\s&#"']"""
+    r"""|\b(?:password|passwd|pwd|secret)[ \t]+\w+[ \t]+["'][^\s"']"""
     r"|\b(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{16,}"
     r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
     re.IGNORECASE,
 )
 _KEY = (
     r"(?:password|passwd|pwd|secret|token|auth(?:orization)?|client[._-]?secret|secret[._-]?access[._-]?key"
-    r"|(?:api|private|secret|access)[._-]?key|access[._-]?key[._-]?id)"
+    r"|(?:api|private|secret|access)[._-]?key|access[._-]?key[._-]?id|session[._-]?cookie)"
 )
 # 비밀 전용 리소스와 구분자로 나눈 표는 키와 값이 다른 줄에 있을 수 있다.
 _SECRET_RESOURCE = re.compile(r"""\bkind["']?\s*:\s*["']?Secret\b""", re.IGNORECASE)
@@ -58,12 +62,12 @@ _HEADER = re.compile(r"""(?:^|(?<=[:#|]))[\w ."'-]++(?:[,;\t][\w ."'-]++)++\r?$"
 _PRIVATE_COLUMN = re.compile(rf"""(?:^|[,;\t]) *["']?{_KEY}["']? *(?=[,;\t]|\r?$)""", re.IGNORECASE)
 # 구분자와 camelCase 경계에서만 이름을 찾는다. 따옴표 안의 첫 기호도 값의 일부다.
 _ASSIGNMENT = re.compile(
-    rf"""(?:--{_KEY}[ \t]+|<{_KEY}>\s*+(?!<)|"""
+    rf"""(?:--(?:[a-z0-9]+[._-])*{_KEY}[ \t]+|(?-i:-D){_KEY}=|<{_KEY}>\s*+(?!<)|"""
     rf"""(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=[A-Z])))(?P<key>{_KEY}){_FIELD_END}[:=]\s*+)"""
-    r"""(?:["'][ \t]*)?(?=[^\s"'])""",
+    r"""(?:(?:["]{3}|'{3})\s*+|["'][ \t]*)?(?=[^\s"'])""",
     re.IGNORECASE,
 )
-_COMMENT = re.compile(r"(?:^|\s)(?:\*|//|/\*|#)[^:]*$")
+_COMMENT = re.compile(r"""(?:^|\s)(?:\*|//|/\*|#|"{3}|'{3})[^:]*$""")
 _PROSE = re.compile(r"[ \t]+[a-z]+[ \t]+[a-z]+\b")
 _NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 _CALL = re.compile(rf"token[ \t]*=[ \t]*[A-Za-z_]\w*\.{_NAME}\((?:[ \t]*{_NAME}(?:,[ \t]*{_NAME})*)?[ \t]*\)"
@@ -76,19 +80,25 @@ _LOOP = re.compile(rf"token[ \t]*:[ \t]*{_NAME}[ \t]*\)")
 
 
 def _description(text, match):
-    """설명 주석의 형용사 Basic과 HTTP 인증 값을 구분한다."""
-    if match["scheme"] not in ("Basic", "basic") or not re.fullmatch("[a-z]+", match["credential"]):
+    """RFC 7617의 user:password 구분자는 짧은 값과 설명 속에서도 먼저 확인한다."""
+    value = match["basic"]
+    if value is None:
+        return False
+    try:
+        decoded = base64.b64decode(value + "===")
+    except ValueError:
+        decoded = b""
+    if b":" in decoded:
+        return False
+    # 인증 필드는 별도 검사한다. 일반 문장에서는 불완전한 긴 값까지 보수적으로 확인한다.
+    if len(value) < 8:
+        return True
+    if not re.fullmatch("[a-z]+", value):
         return False
     prefix = text[text.rfind("\n", 0, match.start()) + 1:match.start()].lstrip()
     if "auth" in prefix.casefold() or not _COMMENT.search(prefix):
         return False
-    if not _PROSE.match(text, match.end()):
-        return False
-    # Basic 인증은 사용자와 암호 사이의 구분자까지 인코딩한다.
-    try:
-        return b":" not in base64.b64decode(match["credential"] + "===")
-    except ValueError:
-        return True
+    return bool(_PROSE.match(text, match.end()) or re.search(r"\b[a-z]+[ \t]+[a-z]+[ \t]+$", prefix))
 
 
 def _token_expression(text, match):
@@ -116,7 +126,16 @@ def credentials_present(text):
     return False
 
 
+# .NET의 따옴표 안 전체 어셈블리 이름에서만 버전과 공개 키 식별자를 구분한다.
+_ASSEMBLY = re.compile(
+    r'"([A-Za-z_][\w.-]*), Version=\d{1,5}(?:\.\d{1,5}){3}, '
+    r'Culture=[a-zA-Z-]+, PublicKeyToken=[0-9a-fA-F]{16}"'
+)
+
+
 def _sensitive(text):
+    if "PublicKeyToken=" in text:
+        text = _ASSEMBLY.sub(r'"\1"', text)
     if credentials_present(text) or _PERSONAL.search(text):
         return True
     for match in _ADDRESS.finditer(text):
@@ -132,6 +151,7 @@ def _sensitive(text):
 
 
 _ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})|(?:\\x|%)([0-9a-fA-F]{2})")
+_QUOTED = re.compile(r"""(?<!\\)\\++(?=["'/])""")
 
 
 def suspect_text(text):
@@ -140,9 +160,11 @@ def suspect_text(text):
         return True
     if "\\" not in text and "%" not in text:
         return False
-    decoded = text.replace("\\/", "/")
+    decoded = text
     if "\\u" in decoded or "\\x" in decoded or "%" in decoded:
         decoded = _ESCAPE.sub(lambda m: chr(int(m[1] or m[2], 16)), decoded)
+    if "\\" in decoded:
+        decoded = _QUOTED.sub("", decoded)
     return decoded != text and _sensitive(decoded)
 
 

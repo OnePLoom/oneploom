@@ -19,18 +19,21 @@ class Progress:
     total: int
     started: int
     received: int
+    blocked: bool
 
     @property
     def pending(self):
         return self.received < self.started
 
     def summary(self):
-        return {"unit": self.unit, "total": self.total, "received": self.received, "pending": self.pending}
+        return {"unit": self.unit, "total": self.total, "received": self.received, "pending": self.pending,
+                "blocked": self.blocked}
 
 
 def progress(db, number):
-    rows = db.execute("SELECT unit,total,MAX(part),count(result),count(*) FROM reconstruction_parts "
-                      "WHERE analysis_id=? GROUP BY unit,total", (number,)).fetchall()
+    # 원고 크기를 실제로 확인한 뒤 작성 또는 검토 횟수가 늘 수 있다.
+    rows = db.execute("SELECT unit,MAX(total),MAX(part),count(result),count(*) FROM reconstruction_parts "
+                      "WHERE analysis_id=? GROUP BY unit", (number,)).fetchall()
     if not rows:
         return None
     if len(rows) != 1:
@@ -38,7 +41,13 @@ def progress(db, number):
     unit, total, last, received, count = rows[0]
     if last != count or count - received not in (0, 1):
         raise _changed()
-    return Progress(unit, total, last, received)
+    blocked = False
+    if received == last and last < total:
+        ref, = db.execute("SELECT input_ref FROM reconstruction_parts WHERE analysis_id=? AND unit=? AND part=?",
+                          (number, unit, last)).fetchone()
+        result = Part(number, unit, last, total, ref).reserve(db, retry=False)
+        blocked = result.get("blocked", False)
+    return Progress(unit, total, last, received, blocked)
 
 
 @dataclass(frozen=True)

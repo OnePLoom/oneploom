@@ -39,7 +39,7 @@ def _keys(path, text):
 
 
 def connections(sources):
-    """자료 번호끼리만 연결한다. 같은 키의 환경별 후보도 원래 전송 범위 안에서만 대조한다."""
+    """같은 설정을 쓰는 자료가 많아도 키마다 한 묶음만 만들고 공유한다."""
     entries = defaultdict(set)
     consumers = defaultdict(set)
     prefixes = defaultdict(set)
@@ -55,14 +55,14 @@ def connections(sources):
             consumers[(match[1] or match[2]).casefold()].add(number)
         for prefix in _BINDING.findall(text):
             prefixes[prefix.casefold()].add(number)
-    links = defaultdict(set)
+    links = defaultdict(list)
     for key, providers in entries.items():
         related = providers | consumers.get(key, set())
         prefix = key
-        while "." in prefix:
+        while prefixes and "." in prefix:
             prefix = prefix.rpartition(".")[0]
             related.update(prefixes.get(prefix, ()))
-        # 한 파일의 무관한 다른 키로 재귀 확장하지 않는다.
-        for number in related:
-            links[number].update(related - {number})
+        if len(related) > 1:
+            for number in related:
+                links[number].append(related)
     return links

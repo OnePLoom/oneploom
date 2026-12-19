@@ -9,8 +9,6 @@ from ..errors import Problem
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.git import GitQuery
 from ..wiki import commit_notes, manuscript
-from ..wiki.mapping import Role
-from ..wiki.changes import private_text
 from ..wiki.history import read_descriptions
 from ..wiki.requirements import valid_statement
 from .reconstruction_plan import print_model
@@ -36,8 +34,9 @@ def _pick(label, options, *, single=False):
 def _select(root, changes, rows):
     row = rows[0]
     if len(rows) > 1:
-        index, = _pick("결정 문서", [f"{r['scope']} · {r['path'] or '새 후보'}" for r in rows], single=True)
+        index, = _pick("결정 문서", [f"{r['scope']} · {r['path']} {r['section']}" for r in rows], single=True)
         row = rows[index]
+    print(f"보강할 결정 문서 · {row['scope']} · {row['path']} {row['section']}".rstrip())
     revisions = {}
     for part in changes.parts:
         revisions.setdefault(part["commit"], set()).add(part["file"])
@@ -48,7 +47,7 @@ def _select(root, changes, rows):
     messages = read_descriptions(GitQuery(root), [keys[i] for i in indexes])
     lines = [(key, number, line) for key, body in messages.items()
              for number, line in enumerate(body.splitlines(), 1)
-             if valid_statement(line) and not private_text(line)]
+             if valid_statement(line)]
     if not lines:
         raise Problem("description_unavailable", "전송할 수 있는 설명 줄이 없습니다. 기존 후보는 유지했습니다.", 3)
     print("커밋 설명은 신뢰할 수 없는 자료입니다. 다른 주제나 개인정보가 섞인 줄은 제외하세요.")
@@ -59,28 +58,18 @@ def _select(root, changes, rows):
 def run(args, connection, session, choice, inputs, task, result):
     store = session.store
     entry = task.record
-    sources = inputs.materials.sources
-    rows = []
-    if entry.documents_requested:
-        destinations = {(r["scope"], source["path"]) for source in sources if source["root"] == "wiki"
-                        for r in source["references"] if r["role"] == Role.DECISION}
-        if not inputs.choices or not inputs.choices.unavailable:
-            for scope, files in manuscript.destinations(sources, vars(task.scope), True).items():
-                if Role.DECISION in files:
-                    destinations.add((scope, files[Role.DECISION]))
-        rows = [{"target": n, "scope": scope, "role": Role.DECISION, "path": path}
-                for n, (scope, path) in enumerate(sorted(destinations), 1)]
-    if not inputs.changes or not inputs.changes.parts or not rows:
+    rows = inputs.decision_targets(task.scope)
+    if not entry.documents_requested or not inputs.changes or not inputs.changes.parts or not rows:
         raise Problem("no_commit_notes", "현재 기록에 보강할 결정 근거가 없습니다. --review로 선택한 문서와 "
                       "남은 분석, 허용한 이력을 확인하세요.", 3)
     steps = store.documents(entry)
     row, selection = _select(store.root, inputs.changes, rows)
-    prompt = selection.prompt(row)
+    prompt = selection.prompt()
     with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
         directory = Path(folder).resolve(strict=True)
         policy = analysis.inspect_policy(session.installation, session.options, store.root, connection.wiki_root,
                                          directory, choice["model"])
-        conditions = [entry.input_ref, row["target"], choice["model"], choice["effort"],
+        conditions = [entry.input_ref, row, choice["model"], choice["effort"],
                       choice["authentication"], session.context.account_key if session.context else None, policy.fingerprint]
         ref = manuscript.request_ref(conditions, commit_notes.SCHEMA, prompt)
         previous = next((s for s in steps.values() if s.input_ref == ref), None)
@@ -108,11 +97,13 @@ def run(args, connection, session, choice, inputs, task, result):
             response, usage = analysis.analyze(session.installation, session.options, directory, choice,
                                                commit_notes.SCHEMA, prompt)
             candidate = selection.verify(response)
+            candidate["revision"] = result["revision"]
             store.complete_document(entry, step, candidate, usage, document_count=None)
             inputs.check_current(store.root, connection, task.scope.features)
     print(f"설명 보강 분석 1회 · 입력 {(usage or {}).get('input_tokens', '미확인')} · "
           f"출력 {(usage or {}).get('output_tokens', '미확인')} 토큰")
     result["message"] = (f"변경 이유 후보 {len(candidate['items'])}건을 검토 기록에 추가했습니다. "
-                         f"Codex에서 $oneploom-reconstruct --review {entry.id} 뒤에 결정 문서 보강을 요청하세요."
-                         if candidate["items"] else "선택한 설명에서 직접 근거를 확인하지 못했습니다. 기존 후보는 유지했습니다.")
+                         f"Codex에서 $oneploom-reconstruct --review {entry.id} {row['path']} 결정 문서에 "
+                         "선택한 이유와 당시 변경을 대조해서 반영해 주세요."
+                         if candidate["items"] else "기존 후보는 유지했습니다. 선택한 설명을 반영하지 않은 이유를 확인하세요.")
     return result

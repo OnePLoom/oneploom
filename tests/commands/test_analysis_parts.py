@@ -110,3 +110,49 @@ class AnalysisPartsTests(RequirementsFixture, unittest.TestCase):
         retry = self.query("--retry")
         self.assertEqual(self.query("--retry", "--approve-analysis", retry["analysis_ref"])["reason"], "analysis_changed")
         self.assertEqual(self.send.call_count, 2)
+
+    def test_large_reports_pause_after_first_pass_and_preserve_the_draft(self):
+        def respond(*args):
+            schema, prompt = args[-2:]
+            data = json.loads(prompt[prompt.index(b'{"allow_features"'):])
+            result, cost = RequirementsFixture.respond(self, *args)
+            if schema == manuscript.REPORT:
+                result["findings"] = "item\n" * 16000
+            else:
+                self.assertEqual(len(data["reports"]), 1)
+                self.calls.append(data["window"]["first"])
+                self.assertEqual({s["source"] for s in data["sources"]}, {1, 2})
+                if len(self.calls) == 1:
+                    with patch.object(self, "args", self.args[:3]):
+                        self.query("--resume", "1", "--pause", code=0)
+                else:
+                    self.assertEqual(data["draft"], self.final)
+            return result, cost
+
+        self.send.side_effect = respond
+        notice = self.query()
+        self.assertEqual((notice["requests"], notice["max_requests"]), (4, 6))
+        self.assertEqual(self.query("--approve-analysis", notice["analysis_ref"])["reason"], "analysis_paused")
+        self.assertEqual(self.query()["progress"]["received"], 3)
+        self.assertEqual(self.analyze()["usage"]["requests"], 6)
+        self.assertEqual(self.calls, [1, 2, 1, 2])
+        self.assertTrue(self.query(code=0)["reused"])
+        self.assertEqual(self.send.call_count, 6)
+
+    def test_cannot_fit_one_report_is_not_an_unanswered_attempt(self):
+        def too_large(*args):
+            result, cost = RequirementsFixture.respond(self, *args)
+            result["findings"] = "한계\n" * 25000
+            return result, cost
+
+        self.send.side_effect = too_large
+        self.assertEqual(self.query("--approve-analysis", self.query()["analysis_ref"])["reason"], "split_required")
+        self.assertEqual(self.query()["reason"], "split_required")
+        self.assertEqual(self.query("--retry")["reason"], "split_required")
+        self.args = self.args[:3]
+        visible = self.query("--resume", "1")
+        self.assertEqual(visible["required"], "split_required")
+        self.assertTrue(visible["progress"]["blocked"])
+        self.assertFalse(visible["progress"]["pending"])
+        self.assertIn("--scope", visible["message"])
+        self.assertEqual(self.send.call_count, 2)

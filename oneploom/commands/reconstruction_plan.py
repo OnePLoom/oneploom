@@ -141,6 +141,16 @@ def print_model(analysis):
     print(f"모델: {analysis['name']} ({analysis['model_id']}) · 추론 강도: {analysis['effort'] or '선택 항목 없음'}")
 
 
+def print_withheld(state):
+    if counts := state.get("withheld"):
+        names = {"binary": "바이너리", "sensitive_content": "민감 정보 의심", "unsupported_encoding": "인코딩",
+                 "split_required": "크기 제한"}
+        reasons = ", ".join(f"{names.get(key, key)} {value}개" for key, value in counts.items())
+        print(f"분석에서 보류한 코드 파일과 해당 이력 · {reasons}. 전체 범위는 미완료로 남습니다.")
+        print("  같은 범위로 oneploom reconstruct --inspect를 실행해 보류한 파일을 확인하세요. "
+              "원인을 해결하거나 불필요한 파일을 --exclude로 뺀 뒤 다시 요청할 수 있습니다.")
+
+
 def print_plan(result):
     if result.get("required") in ("model_id", "effort"):
         if result["required"] == "model_id":
@@ -170,6 +180,8 @@ def print_plan(result):
         print(f"선택한 코드의 Git 변경분: {count}개 커밋 · {changes['bytes']:,} bytes · 커밋 설명 제외")
         if changes.get("action"):
             print(changes["action"])
+    elif result.get("history_notice"):
+        print(result["history_notice"])
     elif result["history"] == "not_selected":
         print("코드 이력: 선택하지 않음")
     current = result.get("current_input")
@@ -177,4 +189,5 @@ def print_plan(result):
     if current and current["bytes"] != result["bytes"]:
         amount += f" · 선택 본문: {current['bytes']:,} bytes"
     print(amount + " · 예상 토큰 수 미확인")
+    print_withheld(result)
     print(result["conditions"])

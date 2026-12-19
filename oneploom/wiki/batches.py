@@ -1,5 +1,6 @@
 """큰 분석의 원문 분할. 경로나 이전 응답으로 선택 범위를 확대하지 않는다."""
 
+from itertools import chain
 import json
 
 from ..errors import Problem
@@ -51,6 +52,19 @@ def _segments(source, capacity):
         yield dict(source, text="".join(lines), first=first)
 
 
+def fits_lines(source):
+    """다른 자료까지 중단하지 않도록, 긴 자료는 실제 전송과 같은 줄 경계로 먼저 확인한다."""
+    # 짧은 원문은 JSON에서 모든 문자가 \uXXXX로 확장돼도 한 줄이 한도보다 작다.
+    if _size(dict(source, text="")) + 16 + 6 * len(source["text"]) <= SOURCE_BYTES:
+        return True
+    try:
+        return all(_size(part) <= SOURCE_BYTES for part in _segments(source, SOURCE_BYTES))
+    except Problem as error:
+        if error.reason != "split_required":
+            raise
+        return False
+
+
 def partition(sources):
     """같은 경로와 설정 사용처를 가깝게 놓고, 짧은 공통 문서는 남는 공간에서만 함께 본다."""
     sizes = {s["source"]: _size(s) for s in sources}
@@ -65,10 +79,13 @@ def partition(sources):
     shared = {s["source"] for s in common}
     remaining = set(by_number) - shared
     ordered = []
-    for number in by_number:
+    for number, source in by_number.items():
         if number in remaining:
-            group = [number, *sorted(remaining.intersection(links.get(number, ())))]
-            ordered.extend(by_number[n] for n in group)
+            # 처음 고른 자료와 직접 연결된 키만 본다. 두 키를 함께 쓰는 파일도 한 번만 보낸다.
+            remaining.remove(number)
+            ordered.append(source)
+            group = remaining.intersection(chain.from_iterable(links.get(number, ())))
+            ordered.extend(by_number[n] for n in sorted(group))
             remaining.difference_update(group)
     batches, group = [], []
     included_common = False

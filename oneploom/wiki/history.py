@@ -1,5 +1,6 @@
 """선택한 현행 코드 경로의 로컬 커밋과 변경 전후 객체를 읽는다."""
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 import io
 import re
@@ -113,7 +114,21 @@ def _check_objects(query, objects, collect=None):
         yield from _check_batch(query, batch, collect)
 
 
-def check_history(query, head, paths, limit, *, changes=None):
+def _head_versions(query, head, paths):
+    """현재 경로에 실제로 있는 Git 객체 번호만 묶어 확인한다. 인덱스 본문은 읽지 않는다."""
+    if not paths:
+        return {}
+    request = b"".join(f"{head}:{path}\n".encode() for path in paths)
+    lines = query.run(*_LOCAL, "cat-file", "--batch-check", input=request).stdout.splitlines()
+    versions = {}
+    for path, line in zip(paths, lines, strict=True):
+        oid, _, info = line.partition(b" ")
+        if _OID.fullmatch(oid) and info.startswith(b"blob "):
+            versions[path] = oid
+    return versions
+
+
+def check_history(query, head, paths, limit, *, changes=None, working=None):
     """점검은 설명까지 검사한다. 분석 준비는 변경 파일만 받고 커밋 본문은 열지 않는다."""
     if type(limit) is not int or not 1 <= limit <= MAX_HISTORY_LIMIT:
         raise Problem("invalid_history", "점검할 커밋 수를 양의 정수로 지정하세요.", 2)
@@ -127,9 +142,11 @@ def check_history(query, head, paths, limit, *, changes=None):
             raise ValueError("unknown history depth")
         # --stdin의 -- 이후에는 파일 경로만 허용한다. 빈 목록으로 전체 이력을 조회하지 않는다.
         request = b"--\n" + b"".join(path.encode("utf-8") + b"\n" for path in sorted(paths))
-        raw = query.run(*_LOCAL, "log", "--stdin", "--format=%H", "--raw", "-z", "--no-abbrev", "--root",
+        # 얕은 복제의 경계를 최초 추가로 전송하지 않는다. 로컬 점검은 경계 자체도 확인한다.
+        parents = ("--min-parents=1",) if changes is not None and shallow == b"true" else ()
+        raw = query.run(*_LOCAL, "log", "--stdin", "--topo-order", "--format=%H", "--raw", "-z", "--no-abbrev", "--root",
                         "--no-ext-diff", "--no-textconv", "--no-renames", "--no-notes", "--no-color",
-                        "--no-show-signature", "--no-merges", f"--max-count={limit + 1}", head, input=request).stdout
+                        "--no-show-signature", "--no-merges", *parents, f"--max-count={limit + 1}", head, input=request).stdout
         commits, rows, special, more = _changes(raw, paths, limit)
         blobs = {oid: b"blob" for row in rows for oid in (row.before, row.after) if oid}
         findings = [Finding.SPECIAL] if special else []
@@ -138,7 +155,8 @@ def check_history(query, head, paths, limit, *, changes=None):
             if objects:
                 findings.extend(_check_objects(query, objects))
         else:
-            changes.collect(rows, query, findings)
+            edited = sorted({row.path for row in rows if working and row.path in working})
+            changes.collect(rows, query, findings, _head_versions(query, head, edited), working)
         return HistoryCheck(tuple(oid.decode("ascii") for oid in commits), more, shallow == b"true",
                             len(blobs), tuple(findings))
     except (Problem, ValueError) as error:
@@ -149,6 +167,50 @@ def check_history(query, head, paths, limit, *, changes=None):
 def read_blobs(query, ids, collect):
     """선택한 변경의 객체를 묶어 검사하고 통과한 내용만 호출부로 전달한다."""
     return tuple(_check_objects(query, dict.fromkeys(ids, b"blob"), collect))
+
+
+_PATCH = re.compile(rb"^index ([a-f0-9]+)\.\.([a-f0-9]+)|^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.M)
+
+
+def _span(number, count):
+    """Git의 빈 구간은 직전 줄 번호를 준다. 반열림 구간으로 통일한다."""
+    length = int(count) if count else 1
+    start = int(number) - int(length > 0)
+    return start, start + length
+
+
+def read_hunks(query, approved, totals):
+    """줄의 반복 여부와 무관하게 Git이 표시한 변경을 쓴다. 본문과 파일명은 패치에서 가져오지 않는다."""
+    checked = Counter(row.commit for row in approved)
+    batches = defaultdict(list)
+    for row in approved:
+        if row.before and row.after and row.before != row.after:
+            # 일부만 허용한 커밋에는 다른 커밋의 경로가 섞이지 않게 한다.
+            key = None if checked[row.commit] == totals.get(row.commit) else row.commit
+            batches[key].append(row)
+    result = {}
+    for rows in batches.values():
+        commits = dict.fromkeys(row.commit for row in rows)
+        paths = dict.fromkeys(row.path for row in rows)
+        request = "\n".join([*commits, "--", *paths, ""]).encode()
+        raw = query.run(*_LOCAL, "log", "--stdin", "--no-walk=unsorted", "--format=", "--no-merges",
+                        "--no-ext-diff", "--no-textconv", "--no-renames", "--no-notes", "--no-color",
+                        "--no-show-signature", "--diff-filter=M", "--text", "--patch", "--full-index",
+                        "--minimal", "--unified=0", "--inter-hunk-context=0", input=request).stdout
+        expected = {(r.before, r.after) for r in rows}
+        pair = None
+        for match in _PATCH.finditer(raw):
+            old, new, a, m, b, n = match.groups()
+            if old:
+                pair = old, new
+                if pair not in expected:
+                    raise ValueError("unexpected file pair")
+                result[pair] = []
+            elif pair is not None:
+                result[pair].append((_span(a, m), _span(b, n)))
+        if any(not result.get(pair) for pair in expected):
+            raise ValueError("missing edit ranges")
+    return result
 
 
 def read_descriptions(query, commits):
