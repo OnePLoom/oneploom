@@ -1,5 +1,6 @@
 import contextlib
 from dataclasses import replace
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,7 @@ from oneploom.codex.model_context import ModelContext
 from oneploom.codex.runtime import Launch
 from oneploom.commands.arguments import parse_args
 from oneploom.errors import Problem
+from oneploom.wiki import analysis_store
 from tests.commands.test_reconstruction_plan import CATALOG
 from tests.commands.requirements_fixture import RequirementsFixture
 from tests.test_cli import Terminal
@@ -85,6 +87,25 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
                                               return_value=replace(CATALOG, context=context)))
         self.enterContext(patch("oneploom.commands.requirements.read_model_catalog", self.lookup))
         return self.lookup.return_value
+
+    def test_held_code_does_not_license_unsafe_documents_or_transfer_a_later_edit(self):
+        blocked = self.code.with_name("other.py")
+        blocked.write_bytes(b"password=PRIVATE\n")
+        notice = self.query()
+        self.assertEqual(notice["withheld"], {"sensitive_content": 1})
+        blocked.write_bytes(b"print(123456789)\n")
+        changed = self.query("--approve-analysis", notice["analysis_ref"])
+        self.assertEqual(changed["reason"], "analysis_changed")
+        blocked.write_bytes(b"password=PRIVATE\n")
+        self.document.write_bytes(b"# Api\nsecret=PRIVATE\n")
+        both = self.query()
+        self.assertEqual(both["stage"], "plan")
+        self.assertNotIn("analysis_ref", both)
+        self.assertNotIn("PRIVATE", str(both))
+        self.document.write_bytes(b"# Api\nRule\n")
+        self.code.write_bytes(b"password=PRIVATE\n")
+        self.assertNotIn("analysis_ref", self.query())
+        self.send.assert_not_called()
 
     def test_same_chat_and_resume_use_notice_only_for_fresh_requests(self):
         catalog = self.chat_catalog()
@@ -233,13 +254,30 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
             visible = self.query("--resume", str(row["id"]), code=0)
             self.assertEqual(visible["manuscript"], original["manuscript"])
             self.assertEqual([s["path"] for s in visible["sources"]], ["primary/rules.py", "rules.md"])
+            section, = visible["unchanged_wiki"]
+            self.assertEqual((section["source"], section["markdown"]), (2, "# Api\n100\n"))
+            self.assertFalse(section["references"][0]["read_only"])
+            self.assertNotIn("limit = 100", str(visible))
             partial = self.result([self.page()], questions=["다음 조건"])
             newer = self.correct(original, partial, mode="--resume")
+            self.assertNotIn("unchanged_wiki", newer)
             self.assertEqual(self.correct(original, self.final, code=3)["reason"], "review_changed")
-            self.assertEqual(self.query("--resume", "1", code=0)["manuscript"], partial)
-            self.correct(newer, self.result([self.page()]), mode="--resume")
+            reopened = self.query("--resume", "1", code=0)
+            self.assertEqual(reopened["manuscript"], partial)
+            self.assertEqual(reopened["unchanged_wiki"], [])
+            answered = self.correct(newer, self.result([self.page()]), mode="--resume")
+            self.assertEqual(answered["completion"]["status"], "needs_review")
+            self.assertEqual(answered["completion"]["uncited"],
+                             [{"source": 2, "path": "rules.md", "first": 1, "last": 2}])
+            self.assertEqual(self.query("--resume", code=0)["records"][0]["remaining"], [])
+            cited = self.result([self.page()])
+            cited["review_evidence"] = [{"source": 2, "line": 2}]
+            self.correct(answered, cited, mode="--resume")
             self.assertEqual(self.query("--resume", code=0)["records"], [])
-            self.assertEqual(self.query("--review", "1", code=0)["revision"], 2)
+            closed = self.query("--resume", "1", code=3)
+            self.assertEqual(closed["reason"], "resume_not_found")
+            self.assertIn("--review 1", closed["message"])
+            self.assertEqual(self.query("--review", "1", code=0)["revision"], 3)
         self.assertEqual(self.send.call_count, 3)
         self.assertEqual(self.document.read_bytes(), b"# Api\n100\n# Extra\nEXCLUDED_SECOND\n")
 
@@ -282,6 +320,26 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         with self.tx(write=True) as db:
             db.execute("UPDATE requirement_analyses SET feedback='{}' WHERE analysis_id=1")
         self.assertEqual(self.query("--review", "1")["reason"], "invalid_manuscript")
+
+    def test_previous_manuscript_format_does_not_hide_current_questions(self):
+        self.final["questions"] = ["기준을 확인할까요?"]
+        self.analyze()
+        with self.tx(write=True) as db:
+            entry = analysis_store.AnalysisRecord(*db.execute(analysis_store._RECORD).fetchone())
+            data = json.loads(db.execute("SELECT candidate FROM requirement_analyses").fetchone()[0])
+            for key in ("limitations", "review_evidence"):
+                del data["manuscript"][key]
+            previous = json.dumps(data)
+            entry = replace(entry, input_ref="a" * 64)
+            db.execute("UPDATE requirement_analyses SET candidate=?,result_sha256=?,input_ref=?",
+                       (previous, entry.digest(previous), entry.input_ref))
+        self.analyze()
+        self.args = self.args[:3]
+        current, = self.query("--resume", code=0)["records"]
+        self.assertEqual(current["id"], 2)
+        self.assertEqual(self.query("--review", "1")["reason"], "old_analysis")
+        self.assertEqual(self.query("--resume", "2", code=0)["manuscript"], self.final)
+        self.assertEqual(self.send.call_count, 6)
 
     def test_terminal_answer_opens_only_after_confirmation_and_passes_no_reply(self):
         self.final = self.result([], questions=["원문과 다른 기본 정책을 적용하나요?"])

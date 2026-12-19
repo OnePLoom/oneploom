@@ -58,6 +58,7 @@ class RequirementsFixture(ConnectionFixture):
     @staticmethod
     def result(pages, *, questions=(), remaining=(), outside=()):
         return {"pages": pages, "questions": list(questions), "review": "선택한 근거와 대조했습니다.",
+                "review_evidence": [], "limitations": [],
                 "remaining": list(remaining), "outside": list(outside)}
 
     def respond(self, installation, options, directory, choice, schema, prompt):
@@ -73,9 +74,11 @@ class RequirementsFixture(ConnectionFixture):
     def analyze(self):
         return self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
 
-    def correct(self, review, changed, *, mode="--review", code=0):
-        return self.query(mode, str(review["record"]["id"]), "--input", "-", code=code,
-                          body=json.dumps({"review_ref": review["review_ref"], "manuscript": changed}))
+    def correct(self, review, changed, *, mode="--review", code=0, withdraw=()):
+        data = {"review_ref": review["review_ref"], "manuscript": changed}
+        if withdraw:
+            data["withdraw_pages"] = list(withdraw)
+        return self.query(mode, str(review["record"]["id"]), "--input", "-", code=code, body=json.dumps(data))
 
     def approve_plan(self, plan, *, code=0):
         body = {"plan_ref": plan["plan_ref"], "decision": "continue" if plan.get("continue_batch") else "approved"}

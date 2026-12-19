@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
+from oneploom.projects.git import GitQuery
 from oneploom.wiki.sources import SourceStatus, collect_sources
 from tests.projects.fixtures import ConnectionFixture
 
@@ -79,6 +80,33 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
                 self.assertEqual(files[path].reason, "git_ignored")
                 self.assertIsNone(files[path].size)
 
+    def test_only_selected_tracked_names_are_checked_with_nested_ignore_exceptions(self):
+        other = self.root / "src_extra"
+        other.mkdir()
+        (other / "public.py").write_bytes(b"other")
+        folder = self.source / "공통 모듈"
+        folder.mkdir()
+        for name in ("public.py", "skip[1].py", "-private.py"):
+            (folder / name).write_bytes(b"part")
+        subprocess.run(["git", "-C", str(self.root), "add", "-f", "--", "src", "src_extra"],
+                       check=True, capture_output=True)
+        (folder / ".gitignore").write_bytes(b"*.py\n!public.py\n")
+        received = []
+        original = GitQuery.run
+
+        def inspect(query, *args, **kwargs):
+            if args[0] == "check-ignore" and query.directory == self.root:
+                received.extend(kwargs["input"].decode().split("\0")[:-1])
+            return original(query, *args, **kwargs)
+
+        with patch.object(GitQuery, "run", inspect):
+            files = self.by_path(self.scan(includes=("src/공통 모듈",)))
+        self.assertCountEqual(received, ["src/공통 모듈/" + name for name in ("public.py", "skip[1].py", "-private.py")])
+        self.assertEqual(files["src/공통 모듈/public.py"].status, SourceStatus.AVAILABLE)
+        self.assertEqual(files["src/공통 모듈/skip[1].py"].reason, "git_ignored")
+        self.assertEqual(files["src/공통 모듈/-private.py"].reason, "git_ignored")
+        self.assertNotIn("src_extra/public.py", files)
+
     def test_plain_wiki_honors_nested_rules_without_adding_a_repository(self):
         folder = self.wiki / "설계 문서"
         folder.mkdir()
@@ -117,6 +145,26 @@ class SourceTests(ConnectionFixture, unittest.TestCase):
     def test_deleted_tracked_file_is_missing_not_success_or_silent_omission(self):
         (self.source / "core.py").unlink()
         self.assertEqual(self.by_path(self.scan())["src/core.py"].status, SourceStatus.MISSING)
+
+    def test_index_excludes_gitlinks_link_placeholders_and_sparse_paths(self):
+        def git(*args, input=None):
+            return subprocess.run(["git", "-C", str(self.root), *args], input=input, check=True,
+                                  capture_output=True).stdout
+        blob = git("hash-object", "-w", "--stdin", input=b"../folder").strip()
+        git("update-index", "--index-info", input=b"120000 " + blob + b"\tsrc/alias\n160000 "
+            + b"1" * len(blob) + b"\tsrc/other\n")
+        # core.symlinks=false에서는 링크가 가리키는 경로가 일반 파일처럼 보인다.
+        (self.source / "alias").write_bytes(b"../folder")
+        git("update-index", "--skip-worktree", "src/core.py")
+        (self.source / "core.py").unlink()
+        files = self.by_path(self.scan())
+        self.assertEqual(files["src/test_core.py"].status, SourceStatus.AVAILABLE)
+        for name, reason in (("alias", "linked_path"), ("other", "nested_repository"),
+                             ("core.py", "git_skip_worktree")):
+            entry = files["src/" + name]
+            self.assertEqual((entry.reason, entry.status, entry.size), (reason, SourceStatus.EXCLUDED, None))
+        targeted = self.by_path(self.scan(includes=("src/alias",)))
+        self.assertEqual(targeted["src/alias"].reason, "linked_path")
 
     def test_unresolved_git_conflict_is_not_available_source(self):
         def git(*args, input=None):

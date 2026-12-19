@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import PurePosixPath
 
 from ..errors import Problem
+from ..harness import FOLLOWUP_HANDLER as HANDLER
 from ..releases.versions import version_key
 from ..harness import bundle, hook_edits, hooks
 from ..harness.integration import read_source
@@ -18,7 +19,6 @@ OPERATION = "project.update"
 DETACH = "project.detach"
 HOOKS = ".codex/hooks.json"
 CONFIG = ".codex/config.toml"
-HANDLER = "oneploom/followup.py"
 
 
 def unit(name):

@@ -9,6 +9,7 @@ from oneploom.commands.arguments import parse_args
 from oneploom.commands.prompts import confirm
 from oneploom.errors import Problem
 from oneploom.installation import editing
+from oneploom.installation.wiki_edits import approve_documents
 from tests.commands.requirements_fixture import RequirementsFixture
 from tests.test_cli import Terminal
 
@@ -28,7 +29,9 @@ class DraftArgumentsTests(unittest.TestCase):
 @unittest.skipUnless(os.name == "nt", "Windows 기존 WIKI 문서와 실제 검토 명령")
 class DraftCommandTests(RequirementsFixture, unittest.TestCase):
     def prepare(self):
-        self.final = self.result([self.page("# Api\n지연 시간은 사용자가 정한 값을 유지합니다.\n")])
+        page = self.page("# Api\n지연 시간은 사용자가 정한 값을 유지합니다.\n")
+        page["evidence"].append({"source": 2, "line": 2})
+        self.final = self.result([page])
         self.number = str(self.analyze()["record"]["id"])
         self.use_local_review()
         self.review_args = self.args
@@ -70,6 +73,11 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertNotIn(b"EXCLUDED_SECOND", prompt)
         number = str(result["record"]["id"])
         self.args = self.args[:3]
+        review = self.query("--review", number, code=0)
+        shared, = review["unchanged_wiki"]
+        self.assertTrue(shared["references"][0]["read_only"])
+        self.assertEqual(shared["markdown"], "# Shared\nSHARED_RULE\n")
+        self.assertNotIn("EXCLUDED_NEIGHBOR", str(review))
         self.args += ["--draft", number]
         plan = self.query(code=0)
         self.assertEqual([d["path"] for d in plan["documents"]], ["rules.md"])
@@ -163,6 +171,21 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         with self.tx() as db:
             return db.execute("SELECT attempt_id,result_json FROM file_edits").fetchall()
 
+    def test_approval_without_the_reviewed_document_version_cannot_write(self):
+        original = self.document.read_bytes()
+        plan = self.prepare()
+
+        def omit_version(store, task, files, evidence):
+            del task["request"]["document_batch"]
+            return approve_documents(store, task, files, evidence)
+
+        with patch("oneploom.commands.document_drafts.approve_documents", side_effect=omit_version):
+            error = self.query("--apply", "--input", "-", body=self.approval(plan))
+        self.assertEqual(error["reason"], "review_changed")
+        self.assertEqual(self.edits(), [])
+        self.assertEqual(self.document.read_bytes(), original)
+        self.query("--apply", "--input", "-", body=self.approval(plan), code=0)
+
     def test_before_writing_reuses_the_approved_edit_after_checking_the_original_inputs(self):
         original = self.document.read_bytes()
         plan = self.prepare()
@@ -204,6 +227,7 @@ class DraftCommandTests(RequirementsFixture, unittest.TestCase):
         with patch.object(editing, "_write_body", side_effect=AssertionError("unexpected second write")):
             done = self.query("--apply", "--input", "-", body=self.approval(ready), code=0)
         self.assertEqual((done["status"], done["cleanup"]), ("applied", "complete"))
+        self.assertEqual(done["completion"]["status"], "complete")
         self.assertEqual(self.document.read_bytes(), current)
         self.assertEqual([r[0] for r in self.edits()], [pending[0][0]])
         self.assertEqual(self.query(code=0)["status"], "unchanged")

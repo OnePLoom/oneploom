@@ -2,11 +2,12 @@
 
 from ..errors import Problem
 from ..platforms.windows.files import protected_root, read_observed_file
+from . import FOLLOWUP_HANDLER
 
 
 def run(root, mode):
     with protected_root(root):
-        path = root / "oneploom/followup.py"
+        path = root / FOLLOWUP_HANDLER
         _, body = read_observed_file(path)
         try:
             code = compile(body, str(path), "exec")

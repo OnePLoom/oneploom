@@ -52,7 +52,11 @@ def _preview(inventory, *, summary):
     if summary:
         result["counts"] = counts
     else:
-        result["inventory"] = asdict(inventory)
+        result["inventory"] = {
+            "includes": [_display_path(path) for path in inventory.includes],
+            "excludes": [_display_path(path) for path in inventory.excludes],
+            "wiki_excludes": [_display_path(path) for path in inventory.wiki_excludes],
+            "entries": [{**asdict(entry), "path": _display_path(entry.path)} for entry in inventory.entries]}
     return result
 
 
@@ -132,7 +136,7 @@ def _reference_summary(by_scope, *, summary):
     return result
 
 
-def _inspection(args, inventory, checks, unavailable, analysis):
+def _inspection(args, inventory, checks, unavailable, analysis, *, collecting=False):
     findings = Counter(item.finding for item in checks.files if item.finding)
     history = checks.history
     result = {"operation": "wiki.reconstruct", "stage": "inspect", "notice": _NOTICE,
@@ -158,22 +162,25 @@ def _inspection(args, inventory, checks, unavailable, analysis):
         result["guidance"].append("위치표에서 확인할 수 없는 문서가 있습니다. 연결과 제외 범위를 확인하세요.")
     if history and (history.more or history.shallow):
         result["guidance"].append("조회 한도나 얕은 복제로 확인하지 못한 이력이 있습니다. 필요한 범위를 확인하세요.")
+    has_code = any(item.entry.root == "code" and item.selected_bytes for item in checks.files)
+    if collecting and has_code and not unavailable and (withheld := checks.withheld):
+        result["withheld"] = withheld
     if analysis is not None:
-        result.update(stage="plan", analysis=analysis, tokens="unknown",
+        result.update(stage="plan", analysis=analysis, tokens="unknown", head=inventory.head,
                       bytes=sum(item.entry.size for item in checks.files if item.observation is not None),
                       conditions="현재 Codex 설정과 권한을 유지합니다. 분석은 별도 동의가 필요합니다. "
-                                 "요구사항 후보를 먼저 검토하고 후속 문서는 단계별로 확인합니다. "
+                                 "Codex가 요구사항부터 대조하고 선택 범위의 문서를 함께 검토합니다. "
                                  "문서 목표와 착수 한도는 AI 호출 수나 토큰 예산이 아닙니다.")
         if not args.summary:
             result.update(scope=[_display_path(value) for value in inventory.includes],
                           exclude=[_display_path(value) for value in inventory.excludes],
                           wiki_exclude=[_display_path(value) for value in inventory.wiki_excludes])
-        if not any(item.entry.root == "code" and item.selected_bytes for item in checks.files):
+        if not has_code:
             result["guidance"].append("확인한 코드 자료가 없습니다. --scope와 제외 조건을 확인하세요. 없는 근거를 생성하지 않습니다.")
-        if not result["guidance"]:
+        if not result["guidance"] or "withheld" in result:
             result["current_input"] = {"bytes": sum(item.selected_bytes for item in checks.files),
                                        "excerpts": sum(item.excerpts for item in checks.files)}
-    pending = bool(result["guidance"])
+    pending = bool(result["guidance"]) and "withheld" not in result
     result["status"] = "needs_input" if pending else "checked"
     result["message"] = ("보류한 자료가 있습니다. " if pending else "") + "로컬 점검만 수행했습니다. AI 분석과 저장은 시작하지 않았습니다."
     return result, 3 if pending else 0
@@ -211,7 +218,8 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
             raise Problem("draft_not_found", "현재 연결에서 이 검토 기록을 찾지 못했습니다. 원래 범위와 "
                           "--review로 분석 번호를 확인하세요.", 3)
         raise Problem("resume_not_found", "현재 연결에서 이 번호로 재개할 검토가 없습니다. "
-                      "--resume으로 미검토·보류와 남은 세부 질문을 확인하세요. 새 분석은 시작하지 않았습니다.", 3)
+                      f"이미 답한 원고는 oneploom reconstruct --review {args.review_id}로 다시 열 수 있습니다. "
+                      "다른 보류 항목은 --resume으로 확인하세요. 새 분석은 시작하지 않았습니다.", 3)
     task, = tasks
     scope = task.scope
     if args.pause:
@@ -356,7 +364,8 @@ def _change_summary(changes, *, compact=False):
     if changes.more:
         guidance.append(f"최근 {changes.limit}개 밖의 변경은 제외했습니다. 이전 이력도 필요하면 --history 제한을 늘리거나 빼세요.")
     if changes.shallow:
-        guidance.append("얕은 복제입니다. 더 오래된 변경이 필요하면 로컬 Git 이력을 확인하세요.")
+        guidance.append("얕은 복제여서 부모 판본을 확인할 수 없는 커밋은 변경 근거에서 제외했습니다. "
+                        "더 오래된 변경이 필요하면 Git 이력을 내려받은 뒤 다시 복원하세요.")
     guidance.extend(_GUIDANCE[reason] for reason in result["findings"])
     if guidance:
         result["action"] = " ".join(guidance)
@@ -398,20 +407,34 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
             if pending or args.review is not None and args.review_id is not None:
                 store = store or AnalysisStore.open(root, connection)
                 originals, interrupted = _previous_documents(store, inventory, args, pending)
+            working = {}
+
+            def collect(entry, part):
+                if materials is not None:
+                    materials.add(entry, part)
+                if args.change_limit and entry.root == "code" and entry.tracked and entry.uncommitted:
+                    working[entry.path] = part.text
+
             checks = inspect_inputs(root, wiki, inventory, documents=documents,
                                     history_limit=args.history if args.inspect else None,
-                                    prepare=selecting or collecting, collect=materials.add if materials else None,
+                                    prepare=selecting or collecting, collect=collect if selecting or collecting else None,
                                     originals=originals, include_unregistered=whole_wiki)
             if choices and document_choices(wiki, inventory, args.feature or ()) != choices:
                 raise Problem("source_changed", "점검 도중 문서 선택지가 바뀌었습니다. --choices로 다시 확인하세요.", 3)
-            result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0, analysis)
+            result, code = _inspection(args, inventory, checks, choices.unavailable if choices else 0, analysis,
+                                       collecting=collecting)
             changes = None
-            if not code and args.change_limit and (not selected or any(
-                    ref.role != Role.REQUIREMENTS for doc in selected for ref in doc.references)):
-                changes = collect_changes(root, inventory, checks, args.change_limit,
-                                          materials.size if materials else sum(f.selected_bytes for f in checks.files))
+            if not code and args.change_limit and selected and all(
+                    ref.role == Role.REQUIREMENTS for doc in selected for ref in doc.references):
+                result["history_notice"] = ("요구사항 문서만 선택해 현재 자료만 사용합니다. "
+                                            "과거 변경을 함께 보려면 상세 문서도 선택하세요.")
+            elif not code and args.change_limit:
+                size = materials.size if materials else sum(f.selected_bytes for f in checks.files)
+                changes = collect_changes(root, inventory, checks, args.change_limit, size, working)
                 if changes and not args.recheck:
                     result["changes"] = _change_summary(changes, compact=args.summary)
+                elif not changes and selecting:
+                    result["history_notice"] = "선택한 코드에 조회할 Git 이력이 없어 현재 자료만 사용합니다."
                 if args.plan and args.history:
                     commits = result.get("changes", {}).get("commits", [])
                     result["history"] = {"limit": args.history, "commits": len(commits) if isinstance(commits, list) else commits}
@@ -428,6 +451,8 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
         if args.review is not None or pending:
             response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)
             if response.get("stage") == "manuscript" and args.draft:
+                if changes and pending.record.documents_requested:
+                    response["changes"] = result["changes"]
                 return document_drafts.run(connection, args, store, inputs, pending, response, originals, interrupted)
             if args.commit_notes and code == 0:
                 added = commit_notes.run(args, connection, session, analysis, inputs, pending, response)
@@ -436,11 +461,9 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
                 response["message"] = message
         else:
             response, code = requirements.run(connection, args, result, inputs, session)
-        if changes and not args.recheck:
+        if changes and not args.recheck and (not pending or pending.record.documents_requested):
             response["changes"] = result.get("changes")
         return response, code
-    if not args.summary and not (args.inspect or selecting or collecting):
-        result.update(project_root=str(root), wiki_root=str(connection.wiki_root))
     return result, code
 
 
@@ -478,7 +501,7 @@ def print_result(result):
             label = ", ".join(record["features"] or record["scope"])
             print(f"  기록 {record['id']} · {label} · 답변 대기 {len(record['remaining'])}개 항목")
             if progress := record.get("progress"):
-                state = "응답 미확인" if progress["pending"] else "나머지 진행 가능"
+                state = "범위 조정 필요" if progress["blocked"] else "응답 미확인" if progress["pending"] else "나머지 진행 가능"
                 print(f"    묶음 {progress['received']}/{progress['total']} · {state} · "
                       f"oneploom reconstruct --resume {record['id']}")
             elif record.get("first_pending"):
@@ -569,7 +592,6 @@ def print_result(result):
                   f"누락 {counts[SourceStatus.MISSING]}건, 접근 실패 {counts[SourceStatus.UNREADABLE]}건")
     else:
         inventory = result["inventory"]
-        print(f"프로젝트: {result['project_root']}\nWIKI: {result['wiki_root']}")
         print("코드 범위: " + ", ".join(inventory["includes"]))
         for item in inventory["entries"]:
             reason = f" ({item['reason']})" if item["reason"] else ""

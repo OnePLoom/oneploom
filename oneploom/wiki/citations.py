@@ -17,4 +17,12 @@ def numbered_lines(source):
 
 
 def numbered_sources(sources):
-    return [dict(s, text="".join(prefix + line for prefix, line in numbered_lines(s))) for s in sources]
+    """한 자료의 발췌문은 출처를 한 번만 싣는다. 건너뛴 줄에 새 번호를 매기지 않는다."""
+    records, fragments = {}, {}
+    for source in sources:
+        number = source["source"]
+        if number not in records:
+            records[number] = source
+            fragments[number] = []
+        fragments[number].extend(prefix + line for prefix, line in numbered_lines(source))
+    return [dict(source, text="".join(fragments[number])) for number, source in records.items()]

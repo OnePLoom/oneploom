@@ -3,7 +3,7 @@
 from importlib.resources import files
 
 from ..projects.config import parse_json
-from . import hook_edits, hooks as recovery
+from . import FOLLOWUP_HANDLER, hook_edits, hooks as recovery
 
 
 SKILLS = ("connect", "docs", "write-tests", "verify", "retry", "runbook", "followup", "reconstruct")
@@ -27,7 +27,7 @@ def assets(*, explainers=False, git=False):
         result.update(git_assets())
     if explainers:
         result[EXPLAINER] = (source / "skills/explain.md").read_bytes()
-    result["oneploom/followup.py"] = (source / "followup.py").read_bytes()
+    result[FOLLOWUP_HANDLER] = (source / "followup.py").read_bytes()
     return result
 
 

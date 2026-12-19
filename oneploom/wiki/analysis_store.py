@@ -102,6 +102,13 @@ def document_revision(rows):
     return sha256(json.dumps(list(rows)).encode()).hexdigest()
 
 
+def _check_documents(db, number, expected):
+    rows = db.execute("SELECT unit,input_ref,attempts,result_sha256 FROM document_analyses "
+                      "WHERE analysis_id=? ORDER BY unit", (number,))
+    if document_revision(rows) != expected:
+        raise review_changed()
+
+
 @dataclass(frozen=True)
 class PendingReview:
     record: AnalysisRecord
@@ -117,13 +124,21 @@ def _unfinished_documents(db, number):
     if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='document_analyses'").fetchone():
         return set()
     # 목록을 열 때 문서 본문 전체를 다시 해석하지 않는다. 개별 조회에서는 입력과 후보를 다시 검사한다.
-    query = "SELECT analysis_id FROM document_analyses "
+    query = ("SELECT analysis_id FROM document_analyses d JOIN requirement_analyses r USING(analysis_id) ")
     if number is not None:
         query += "WHERE analysis_id=? "
-    query += ("GROUP BY analysis_id HAVING count(candidate) < count(*) "
-              "OR count(candidate) < max(document_count) + 1")
+    query += ("GROUP BY analysis_id HAVING count(d.candidate) < count(*) "
+              "OR count(d.candidate) < max(d.document_count) + 1 "
+              "OR max(CASE WHEN json_valid(d.candidate) THEN "
+              "json_array_length(d.candidate,'$.candidate.items') > 0 AND "
+              "json_extract(d.candidate,'$.candidate.revision') = r.review_revision END)")
     params = () if number is None else (number,)
     return {row[0] for row in db.execute(query, params)}
+
+
+def _review_open(data, facts):
+    return bool(data["questions"] or data["remaining"] or facts["uncited"] or facts.get("withheld")
+                or facts["missing_requirements"] or facts["history_gap"] or facts.get("decision_review"))
 
 
 def _unfinished_writes(db):
@@ -275,7 +290,9 @@ class AnalysisStore:
             result = parse_json(text)
             if not isinstance(result, dict):
                 raise ValueError
-            if "manuscript" not in result and "items" in result:
+            draft = result.get("manuscript")
+            if ("manuscript" not in result and "items" in result
+                    or isinstance(draft, dict) and draft.keys() == {"pages", "questions", "review", "outside", "remaining"}):
                 raise Problem("old_analysis", "이전 방식의 기록은 보존했습니다. 새 복원에서 사용하려면 "
                               "같은 범위의 분석을 새로 요청하세요. 자동으로 전송하지 않습니다.", 3)
             scope = ReviewScope.restore(result.pop("scope"))
@@ -292,7 +309,7 @@ class AnalysisStore:
 
     def reviews(self, workspace, number, *, pending_only):
         """한 조회 시점의 검토 범위를 찾는다. 번호 조회에는 다른 후보를 읽지 않는다."""
-        query = (f"SELECT {_RECORD_FIELDS},{_RESULT_FIELDS},pending_scope,scope_sha256 "
+        query = (f"SELECT {_RECORD_FIELDS},{_RESULT_FIELDS},review_open,pending_scope,scope_sha256 "
                  "FROM requirement_analyses WHERE workspace=?")
         params = [workspace]
         if number is not None:
@@ -330,13 +347,18 @@ class AnalysisStore:
                         raise _invalid() from error
                     tasks.append(PendingReview(entry, scope, [], digest, False, True, request["full"]))
                     continue
-                saved = self._decode(entry, row[record_size:-2])
+                try:
+                    saved = self._decode(entry, row[record_size:-3])
+                except Problem as error:
+                    if number is None and error.reason == "old_analysis" and (entry.id, entry.input_ref) not in unfinished:
+                        continue
+                    raise
                 scope = saved["scope"]
                 if scope is None or scope.workspace != workspace:
                     continue
                 feedback = saved["feedback"]
                 remaining = feedback.remaining
-                if feedback.manuscript["remaining"]:
+                if feedback.manuscript["remaining"] or row[-3] and not remaining:
                     pending.add(entry.id)
                 writing = (entry.id, entry.input_ref) in unfinished
                 if remaining or writing or entry.id in pending or not pending_only:
@@ -344,14 +366,15 @@ class AnalysisStore:
                                                writing, entry.id in pending))
         return tasks
 
-    def save_feedback(self, entry, before, after):
+    def save_feedback(self, entry, before, after, document_batch, facts):
         with analysis_ownership(entry.source_ref), self._write() as db:
             _check_unfinished(db, entry.id, entry.input_ref)
+            _check_documents(db, entry.id, document_batch)
             cursor = db.execute(
                 "UPDATE requirement_analyses SET review_revision=?,feedback=?,review_ref=?,review_open=? "
                 "WHERE analysis_id=? AND input_ref=? AND result_sha256=? AND review_revision=? AND review_ref IS ?",
                 (after.revision, json.dumps(after.values(), ensure_ascii=False), after.reference,
-                 bool(after.remaining or after.manuscript["remaining"]),
+                 _review_open(after.manuscript, facts),
                  entry.id, entry.input_ref, before.candidate_hash, before.revision,
                  before.reference if before.revision else None))
             if cursor.rowcount != 1:
@@ -432,11 +455,7 @@ class AnalysisStore:
             saved = self._decode(AnalysisRecord(*row[:size]), row[size:])
             if saved["feedback"].reference != request["review_ref"]:
                 raise review_changed()
-            if "document_batch" in request:
-                rows = db.execute("SELECT unit,input_ref,attempts,result_sha256 FROM document_analyses "
-                                  "WHERE analysis_id=? ORDER BY unit", (request["analysis_id"],))
-                if document_revision(rows) != request["document_batch"]:
-                    raise review_changed()
+            _check_documents(db, request["analysis_id"], request.get("document_batch"))
             yield db
 
     def reserve(self, ref, source_ref, choice, previous, *, scope=None, full=False,
@@ -471,9 +490,9 @@ class AnalysisStore:
                            "WHERE analysis_id=?", (scope["workspace"], raw, entry.digest(raw), entry.id))
             return entry
 
-    def complete(self, entry, result):
+    def complete(self, entry, result, facts):
         text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-        pending = bool(result["manuscript"]["questions"] or result["manuscript"]["remaining"])
+        pending = _review_open(result["manuscript"], facts)
         with self._write() as db:
             cursor = db.execute("UPDATE requirement_analyses SET candidate=?, result_sha256=?, received_at=CURRENT_TIMESTAMP, "
                                 "pending_scope=NULL, scope_sha256=NULL, review_open=? "
