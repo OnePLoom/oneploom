@@ -1,9 +1,11 @@
 """현재 자료를 대조하고 요구사항 단독 또는 선택 범위의 연속 분석을 조정한다."""
 
-from dataclasses import dataclass, replace
+from collections import defaultdict, deque
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from hashlib import sha256
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
@@ -50,17 +52,40 @@ class Inputs:
     choices: Choices | None
     materials: Materials
     changes: Changes | None = None
+    published: tuple[dict, ...] = field(default=(), repr=False)
 
     @property
     def detail_sources(self):
         return self.changes.sources(self.materials.sources) if self.changes else self.materials.sources
+
+    @cached_property
+    def review_sources(self):
+        """인용은 원문 번호로 대조하고 변경안과 링크에는 실제로 남는 구간을 사용한다."""
+        if not self.published:
+            return self.materials.sources
+        sections = defaultdict(deque)
+        for part in self.published:
+            sections[part["path"]].append(part)
+        current = []
+        for source in self.materials.sources:
+            path = source["path"]
+            if source["root"] == "wiki" and path in sections:
+                if not sections[path] or sections[path][0]["references"] != source["references"]:
+                    raise _changed()
+                source = {**sections[path].popleft(), "source": source["source"]}
+            current.append(source)
+        # 첫 승인 때 생긴 파일은 원래 분석 자료가 아니므로 인용 번호가 없다.
+        for parts in sections.values():
+            current.extend({**part, "source": 0} for part in parts)
+        return current
 
     def decision_targets(self, scope):
         return commit_notes.targets(self.materials.sources, scope,
                                     allow_new=not self.choices or not self.choices.unavailable)
 
     def coverage(self, data, scope, full):
-        facts = completion.coverage(data, self.materials.sources, scope, full, self.changes)
+        facts = completion.coverage(data, self.materials.sources, self.review_sources, scope, full, self.changes)
+        facts.update(publication.link_checks(data["pages"], self, scope, full))
         if withheld := self.checks.withheld:
             facts["withheld"] = withheld
         return facts
@@ -77,15 +102,16 @@ class Inputs:
             selected.extend((self.changes.summary(), self.changes.parts))
         return sha256(json.dumps(selected, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
-    def before_publication(self, store, plan, entry):
+    def before_publication(self, store, plan, entry, wiki):
         """승인한 저장만 달라졌는지 확인한다. 이전 원문은 대조와 로컬 조회에만 쓴다."""
         histories, _ = document_history(store, entry)
         if not histories:
             return None
-        materials = self.checks.original_materials(self.materials, self.choices, histories)
-        if materials is None:
+        sources = self.checks.publication_sources(wiki, self.materials, self.choices, histories)
+        if sources is None:
             return None
-        original = replace(self, materials=materials)
+        materials, published = sources
+        original = replace(self, materials=materials, published=published)
         if original.source_reference(store, plan) == entry.source_ref:
             return original
 
@@ -216,7 +242,7 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         scope = ReviewScope.capture(store, inputs.inventory, args)
         match = store.latest_publication(ReviewScope(**scope), None) if scope else None
         if match and match[0] not in records:
-            original = inputs.before_publication(store, plan, match[0])
+            original = inputs.before_publication(store, plan, match[0], connection.wiki_root)
             if original:
                 records.append(match[0])
                 inputs = original
@@ -387,7 +413,7 @@ def _sender(args, session, connection, inputs, policy, choice):
     return send
 
 
-def read_edition(saved, entry, inputs, store, args, choice, connection, *, reused=True):
+def read_edition(saved, entry, inputs, store, args, choice, connection, *, initial_checks=None):
     edition = saved["feedback"]
     steps = store.documents(entry)
     version = document_revision((s.unit, s.input_ref, s.attempts, s.result_digest) for s in steps.values())
@@ -407,7 +433,7 @@ def read_edition(saved, entry, inputs, store, args, choice, connection, *, reuse
               "analysis": choice, "record": entry.summary(), "analysis_ref": entry.input_ref,
               "review_ref": review_ref(edition), "revision": edition.revision, "manuscript": data,
               "document_batch": version,
-              "usage": saved["usage"], "reused": reused, "security_review": _SECURITY_REVIEW,
+              "usage": saved["usage"], "reused": initial_checks is None, "security_review": _SECURITY_REVIEW,
               "message": "Codex가 검토한 문서를 확인하세요. 이 조회로 WIKI를 변경하지 않았습니다.",
               "action": f"oneploom reconstruct --draft {entry.id}"}
     if args.review or args.resume:
@@ -416,7 +442,7 @@ def read_edition(saved, entry, inputs, store, args, choice, connection, *, reuse
         fields = {"source", "root", "path", "first", "references", "uncommitted", "order", "changed", "head_version"}
         result["sources"] = [{k: v for k, v in s.items() if k in fields} for s in visible]
         if args.json and not editing:
-            result = publication.review_context(result, inputs.materials.sources, saved["scope"],
+            result = publication.review_context(result, inputs.review_sources, saved["scope"],
                                                 entry.documents_requested, "--resume" if args.resume else "--review")
     if steps:
         allowed = inputs.decision_targets(saved["scope"])
@@ -427,9 +453,7 @@ def read_edition(saved, entry, inputs, store, args, choice, connection, *, reuse
         result["decision_review"] = any(commit_notes.pending(c, edition, visible) for c in result["decision_evidence"])
         result["excluded_notes"] = [item for c in result["decision_evidence"] for item in c["excluded"]]
         result["note_pending"] = any(not s.result for s in steps.values())
-    facts = inputs.coverage(data, saved["scope"], entry.documents_requested)
-    if result.get("decision_review"):
-        facts["decision_review"] = True
+    facts = initial_checks or inputs.coverage(data, saved["scope"], entry.documents_requested)
     result["completion"] = completion.outcome(result, facts)
     if editing:
         if edition.revision == saved["feedback"].revision:
@@ -441,7 +465,7 @@ def read_edition(saved, entry, inputs, store, args, choice, connection, *, reuse
         result["removed_lines"] = publication.removed_lines(documents)
         result["previous_removed_lines"] = publication.previous_removed_lines(
             saved["feedback"].manuscript["pages"], data["pages"])
-        store.save_feedback(entry, saved["feedback"], edition, version, facts)
+        store.save_feedback(entry, saved["feedback"], edition, version, result["completion"])
         result.update(review_saved=True, message="검토 원고를 갱신했습니다. WIKI에는 아직 쓰지 않았습니다. "
                       "빠지는 각 조건과 예외가 어디 남는지 확인하세요. 변경하지 않은 주석과 표까지 포함해 "
                       "최종 원고에서 답과 반대로 읽히는 곳을 찾아 바로잡으세요.")
@@ -480,7 +504,7 @@ def _published_review(connection, args, plan, inputs, session, policy, scope):
     if not match:
         return None
     entry, saved_scope = match
-    original = inputs.before_publication(store, plan, entry)
+    original = inputs.before_publication(store, plan, entry, connection.wiki_root)
     if original is None:
         return None
     groups, limits = _batch_plan(original, {**scope, "max_documents": saved_scope.max_documents}, args.full)
@@ -510,7 +534,7 @@ def run(connection, args, plan, inputs, session, *, recheck=None):
     if args.recheck:
         if (recheck and recheck.record.received and recheck.record not in records
                 and replace(recheck.scope, max_documents=args.max_documents) == ReviewScope(**scope)
-                and inputs.before_publication(store, plan, recheck.record)):
+                and inputs.before_publication(store, plan, recheck.record, connection.wiki_root)):
             # 저장으로 자료 번호가 바뀔 수 있다. 이전 원고의 미인용 번호는 재사용하지 않는다.
             parent = recheck.record
         else:
@@ -596,7 +620,7 @@ def run(connection, args, plan, inputs, session, *, recheck=None):
                 facts = inputs.coverage(finished.value, ReviewScope(**scope), args.full)
                 entry = store.complete(entry, {"manuscript": finished.value, "usage": manuscript.usage(calls),
                                                "scope": scope}, facts)
-                return read_edition(store.load(entry), entry, inputs, store, args, choice, connection, reused=False)
+                return read_edition(store.load(entry), entry, inputs, store, args, choice, connection, initial_checks=facts)
             if cached is None:
                 pause = store.finish_part(part, result)
                 if pause or args.retry:

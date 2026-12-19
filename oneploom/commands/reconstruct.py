@@ -21,7 +21,7 @@ from ..wiki.analysis_store import AnalysisStore
 from ..wiki.changes import collect_changes
 from ..wiki.inspection import inspect_inputs
 from ..wiki.mapping import Role
-from ..wiki.requirements import Materials
+from ..wiki.requirements import Materials, current_source
 from ..wiki.registration import MAP_PATH
 from ..wiki.resumption import ReviewScope, workspace_key
 from ..wiki.screening import Finding, suspect_text
@@ -415,7 +415,12 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
                 originals, interrupted = _previous_documents(store, inventory, args, pending)
             working = {}
 
-            def collect(entry, part):
+            published = []
+
+            def collect(entry, part, *, published_part=False):
+                if published_part:
+                    published.append(current_source(entry, part, 0))
+                    return
                 if materials is not None:
                     materials.add(entry, part)
                 if args.change_limit and entry.root == "code" and entry.tracked and entry.uncommitted:
@@ -452,7 +457,7 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
     if selecting or collecting or args.feature or args.document or args.max_documents:
         result["targets"] = _targets(args, choices, selected)
     if collecting and code == 0:
-        inputs = requirements.Inputs(inventory, checks, choices, materials, changes)
+        inputs = requirements.Inputs(inventory, checks, choices, materials, changes, tuple(published))
         store = store or AnalysisStore.open(root, connection)
         if args.review is not None or pending:
             response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)

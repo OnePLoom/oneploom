@@ -11,7 +11,7 @@ from ..projects.git import GitQuery
 from . import batches, requirements
 from .history import HistoryCheck, check_history
 from .screening import Finding, MAX_INPUT_BYTES, check_content, suspect_text
-from .sections import SectionCheck, check_sections, selected_excerpts
+from .sections import Excerpt, SectionCheck, check_sections, selected_excerpts
 from .sources import SourceEntry, SourceStatus, collect_sources
 
 
@@ -44,8 +44,8 @@ class Inspection:
             counts[item.finding] += 1
         return dict(counts)
 
-    def original_materials(self, materials, choices, history):
-        """이 명령이 바꾼 WIKI 구간만 원래 분석 시점으로 대조한다. 전송에는 쓰지 않는다."""
+    def publication_sources(self, wiki, materials, choices, history):
+        """같은 요청을 반복하면 최초 인용 자료와 승인 뒤 남은 본문을 나눠 복원한다."""
         files = {PureWindowsPath(f.entry.path): f for f in self.files if f.entry.root == "wiki"}
         docs = {PureWindowsPath(d.path): d for d in choices.documents} if choices else {}
         for path, previous in history.items():
@@ -55,23 +55,39 @@ class Inspection:
 
         result = requirements.Materials(maps=materials.maps)
         pending = dict(history)
+        published = []
+        created = set()
         for source in materials.sources:
             path = PureWindowsPath(source["path"]) if source["root"] == "wiki" else None
             if path not in history:
                 result.sources.append({**source, "source": len(result.sources) + 1})
                 result.size += len(source["text"].encode())
                 continue
-            if path not in pending:
+            if path in created:
                 continue
-            body = pending.pop(path).original(files[path].observation)
+            if path not in pending:
+                published.append(source)
+                continue
+            current = files[path]
+            document = docs.get(path)
+            body = pending.pop(path).original(current.observation)
+            if current.sections and _created_page(history[path], body, document):
+                # 위치표에는 기능별 절만 있어도 이 기록에서 새로 쓴 파일은 소개문까지 승인했다.
+                observation, saved = _read_input(wiki, current.entry)
+                if observation != current.observation:
+                    raise _changed()
+                part = Excerpt(1, document.references, saved.decode("utf-8-sig"))
+                published.append(requirements.current_source(current.entry, part, 0))
+                created.add(path)
+                continue
+            published.append(source)
             if body is not None:
-                document = docs.get(path)
                 finding, sections = _screen(document, body)
                 if finding:
                     return None
                 for part in selected_excerpts(body, document, sections):
-                    result.add(files[path].entry, part)
-        return None if pending else result
+                    result.add(current.entry, part)
+        return None if pending else (result, tuple(published))
 
 
 def _changed():
@@ -91,6 +107,23 @@ def _same_registration(history, document):
         (r.scope, r.role, r.section, r.context) for r in document.references}
 
 
+def _created_page(history, original, document):
+    """최초 저장 전 파일이 없고, 그때 등록한 범위를 전부 다시 열었을 때만 파일 전체를 본다."""
+    return original is None and history.registrations and document is not None and not document.excluded_sections
+
+
+def _read_input(root, entry):
+    path = root / entry.path
+    try:
+        with protected_file(path, read_shared=True) as stream:
+            # 목록을 만든 뒤 큰 파일로 바뀐 경우에도 전체를 메모리에 읽지 않는다.
+            if os.fstat(stream.fileno()).st_size != entry.size:
+                raise _changed()
+            return observe_stream(stream, path, read_content=True)
+    except OSError as error:
+        raise Problem("file_read_failed", "본문을 읽을 수 없습니다. 사용 중인 파일과 읽기 권한을 확인하세요.", 3) from error
+
+
 def _check_file(root, entry, document, prepare, collect, history=None):
     if entry.reason == "git_conflict":
         return FileCheck(entry, None, Finding.CONFLICT)
@@ -100,15 +133,10 @@ def _check_file(root, entry, document, prepare, collect, history=None):
         return FileCheck(entry, None, Finding.SENSITIVE)
     if entry.size > MAX_INPUT_BYTES:
         return FileCheck(entry, None, Finding.LARGE)
-    path = root / entry.path
     try:
-        with protected_file(path, read_shared=True) as stream:
-            # 목록을 만든 뒤 큰 파일로 바뀐 경우에도 전체를 메모리에 읽지 않는다.
-            if os.fstat(stream.fileno()).st_size != entry.size:
-                raise _changed()
-            observation, body = observe_stream(stream, path, read_content=True)
-    except (Problem, OSError) as error:
-        if isinstance(error, Problem) and error.reason in ("file_changed", "source_changed"):
+        observation, body = _read_input(root, entry)
+    except Problem as error:
+        if error.reason in ("file_changed", "source_changed"):
             raise _changed() from error
         return FileCheck(entry, None, Finding.UNAVAILABLE)
     finding, sections = _screen(document, body, code_path=entry.path if entry.root == "code" else "")
@@ -120,7 +148,17 @@ def _check_file(root, entry, document, prepare, collect, history=None):
             raise Problem("resume_source_changed", "저장했던 문서의 위치표 연결이 바뀌었습니다. "
                           "--choices로 현재 문서를 확인한 뒤 그 범위에서 다시 복원하세요. "
                           "기존 문서와 연결은 그대로입니다.", 3)
-        body = history.original(observation, body)
+        original = history.original(observation, body)
+        # 같은 기록을 다시 열면 인용은 분석 당시 원문, 실제로 남는 링크는 현재 선택 구간을 따른다.
+        if collect is not None:
+            if _created_page(history, original, document):
+                parts = (Excerpt(1, document.references, body.decode("utf-8-sig")),)
+            else:
+                parts = selected_excerpts(body, document, sections)
+            for part in parts:
+                if part.text.strip():
+                    collect(entry, part, published_part=True)
+        body = original
         if body is None:
             return FileCheck(entry, observation, None, sections)
         finding, sections = _screen(document, body)

@@ -14,7 +14,7 @@ from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database
 from ..projects.store import read_settings, resolve_saved_connection
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
-from . import part_store
+from . import completion, part_store
 from .manuscript import Edition, MANUSCRIPT, validate
 from .resumption import ReviewScope, review_changed
 
@@ -134,11 +134,6 @@ def _unfinished_documents(db, number):
               "json_extract(d.candidate,'$.candidate.revision') = r.review_revision END)")
     params = () if number is None else (number,)
     return {row[0] for row in db.execute(query, params)}
-
-
-def _review_open(data, facts):
-    return bool(data["questions"] or data["remaining"] or facts["uncited"] or facts.get("withheld")
-                or facts["missing_requirements"] or facts["history_gap"] or facts.get("decision_review"))
 
 
 def _unfinished_writes(db):
@@ -395,7 +390,7 @@ class AnalysisStore:
                 "UPDATE requirement_analyses SET review_revision=?,feedback=?,review_ref=?,review_open=? "
                 "WHERE analysis_id=? AND input_ref=? AND result_sha256=? AND review_revision=? AND review_ref IS ?",
                 (after.revision, json.dumps(after.values(), ensure_ascii=False), after.reference,
-                 _review_open(after.manuscript, facts),
+                 completion.pending_status(after.manuscript, facts) is not None,
                  entry.id, entry.input_ref, before.candidate_hash, before.revision,
                  before.reference if before.revision else None))
             if cursor.rowcount != 1:
@@ -514,7 +509,7 @@ class AnalysisStore:
 
     def complete(self, entry, result, facts):
         text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-        pending = _review_open(result["manuscript"], facts)
+        pending = completion.pending_status(result["manuscript"], facts) is not None
         with self._write() as db:
             cursor = db.execute("UPDATE requirement_analyses SET candidate=?, result_sha256=?, received_at=CURRENT_TIMESTAMP, "
                                 "pending_scope=NULL, scope_sha256=NULL, review_open=? "

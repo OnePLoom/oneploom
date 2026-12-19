@@ -44,11 +44,15 @@ def editable_reference(ref, scope, full):
 
 def review_context(result, sources, scope, full, mode):
     """변경 예정인 본문과 함께 읽어야 할 기존 절을 같은 검토 기록에서 보여 준다."""
-    proposed = {page["source"]: page["markdown"] for page in result["manuscript"]["pages"]}
+    pages = result["manuscript"]["pages"]
+    proposed = {page["source"]: page["markdown"] for page in pages if page["source"]}
+    created = {(page["scope"], page["role"]) for page in pages if not page["source"]}
     unchanged = []
     changes = []
     for source in sources:
         if source["root"] != "wiki" or not source["references"]:
+            continue
+        if not source["source"] and any((ref["scope"], ref["role"]) in created for ref in source["references"]):
             continue
         if source["source"] in proposed:
             edit = source["first"] - 1, source["text"], proposed[source["source"]]
@@ -133,6 +137,34 @@ def _destination(page, sources, scope, full):
     return link["path"], link
 
 
+def link_checks(pages, inputs, scope, full):
+    """저장된 구간에 이번 변경만 겹쳐 본다. 파일을 열거나 쓰지 않는다."""
+    sources = inputs.materials.sources
+    current = inputs.review_sources
+    edits = {}
+    unresolved = []
+    for index, page in enumerate(pages, 1):
+        try:
+            path, new = _destination(page, sources, scope, full)
+        except Problem as error:
+            if error.reason not in ("manuscript_target", "registration_unclear"):
+                raise
+            # 저장할 수 없는 원고도 원래의 검토 기록에서 수정할 수 있어야 한다.
+            unresolved.append(index)
+            continue
+        source = None if new else current[page["source"] - 1]
+        offset, before = (source["first"] - 1, source["text"]) if source else (0, "")
+        edits.setdefault(path, []).append((offset, before, page["markdown"]))
+    facts = {}
+    # 새로 만든 파일은 항상 파일 전체가 한 제안이다. 철회했을 때만 저장한 구간이 남는다.
+    visible = (s for s in current if s["source"] or s["path"] not in edits)
+    if pending := unverified_links(visible, edits, inputs.inventory.entries):
+        facts["unverified_links"] = pending
+    if unresolved:
+        facts["unresolved_pages"] = unresolved
+    return facts
+
+
 def _visible_lines(text):
     """미리보기에는 줄 끝 기호를 표시하지 않는다. 이 차이만으로는 파일도 바꾸지 않는다."""
     return [line.removesuffix("\n") for line in io.StringIO(text, newline=None)]
@@ -162,7 +194,7 @@ def _section_diff(path, edits):
     return diff
 
 
-def _replace_sections(current, document, pages, sources):
+def _replace_sections(current, document, pages, sources, record):
     """구간 시작 줄은 허용 목록에서만 가져온다. 선택하지 않은 원문과 BOM을 보존한다."""
     checked = check_sections(document, current)
     original = [s for s in sources if s["root"] == "wiki"
@@ -179,29 +211,43 @@ def _replace_sections(current, document, pages, sources):
     text = current.decode("utf-8-sig")
     lines = list(io.StringIO(text, newline=""))
     changes = {}
+    deltas = {}
     detail_changed = False
     for page in pages:
         part = allowed.get(page["source"])
         if not part or part.first in changes:
             raise _blocked()
         start = part.first
-        end = start - 1 + len(list(io.StringIO(part.text, newline="")))
         body = page["markdown"]
-        if _visible_lines(part.text) == _visible_lines(body):
+        before, after = _visible_lines(part.text), _visible_lines(body)
+        end = start - 1 + len(before)
+        if before == after:
             body = part.text
         elif page["role"] != Role.REQUIREMENTS:
             detail_changed = True
         if end < len(lines) and not body.endswith(("\r", "\n")):
             raise _blocked()
         changes[start] = (end, body)
+        deltas[start] = len(after) - len(before)
     edits = []
     for start, (end, body) in sorted(changes.items(), reverse=True):
         edits.append((start - 1, "".join(lines[start - 1:end]), body))
         lines[start - 1:end] = [body]
     updated = "".join(lines).encode("utf-8-sig" if current.startswith(b"\xef\xbb\xbf") else "utf-8")
-    after = check_sections(document, updated)
-    if after and (after.finding or [s.references for s in after.spans] != [s.references for s in checked.spans]):
-        raise _blocked()
+    if checked:
+        # 허용한 줄 수 변화만 반영한다. 같은 제목이 이웃 문단까지 포함하게 되면 거부한다.
+        expected = []
+        shift = 0
+        for span in checked.spans:
+            first = span.first + shift
+            shift += deltas.get(span.first, 0)
+            expected.append(replace(span, first=first, last=span.last + shift))
+        selected = check_sections(document, updated)
+        if selected.finding or selected.spans != tuple(expected):
+            raise Problem("manuscript_target", f"{document.path}에서 수정 후 선택되는 구간이 달라집니다. "
+                          f"Codex에서 $oneploom-reconstruct --review {record} 뒤에 "
+                          "원래 제목의 단계와 코드 블록 등 문단 경계를 확인해 달라고 요청하세요. "
+                          "파일은 그대로입니다.", 3)
     return updated, list(reversed(edits)), detail_changed
 
 
@@ -219,7 +265,6 @@ def prepare(preview, result, map_source):
         check_document_target(preview.root, preview.wiki, path, page["role"])
         grouped.setdefault(path, []).append((page, link))
     detail_count = 0
-    proposed = {}
     plan = {"operation": "wiki.reconstruct", "stage": "document_draft", "status": "needs_input",
             "record": task.record.id, "message": (
                 "먼저 삭제된 줄에서 없어지는 규칙과 이유를 확인하세요. 근거 없이 빠진 내용은 복구하고 "
@@ -279,10 +324,10 @@ def prepare(preview, result, map_source):
             if key not in documents or any(new for _, new in entries):
                 raise _blocked()
             before, current, _ = preview.read(path)
-            body, edits, detail_changed = _replace_sections(current, documents[key], [p for p, _ in entries], sources)
+            body, edits, detail_changed = _replace_sections(current, documents[key], [p for p, _ in entries],
+                                                           sources, task.record.id)
         if check_content(body):
             raise _blocked()
-        proposed[path] = edits
         if body == current:
             continue
         # 원고에는 앞서 저장한 답도 남아 있다. 이번에 바꾸는 상세 문서만 파일별로 센다.
@@ -327,10 +372,7 @@ def prepare(preview, result, map_source):
         if result.get(key):
             plan[key] = result[key]
     phase = "draft" if preview.files else "unchanged"
-    facts = dict(result["completion"])
-    if pending := unverified_links(sources, proposed, inputs.inventory.entries):
-        facts["unverified_links"] = pending
-    plan["completion"] = completion.outcome(result, facts, phase=phase)
+    plan["completion"] = completion.outcome(result, result["completion"], phase=phase)
     return plan
 
 
@@ -354,6 +396,8 @@ def _show_completion(result):
     for item in state.get("unverified_links", ()):
         target = "문서" if item["reason"] == "path" else "제목"
         print(f"  {item['path']} {item['line']}행의 링크가 가리키는 {target}을 확인하지 못했습니다.")
+    for index in state.get("unresolved_pages", ()):
+        print(f"  원고의 {index}번째 문서를 저장할 위치를 확인하지 못했습니다.")
     if state["missing_requirements"]:
         print("  요구사항 연결 확인 · " + ", ".join(state["missing_requirements"]))
         print("  oneploom reconstruct --choices로 기존 요구사항과 기능을 확인하세요. "
@@ -396,7 +440,8 @@ def display(result):
     if data["questions"]:
         print(f"남은 질문은 Codex에서 $oneploom-reconstruct --resume {number} 뒤에 답을 적으세요.")
     state = result["completion"]
-    if data[pending] or state["uncited"] or state["missing_requirements"] or state.get("unverified_links"):
+    if (data[pending] or state["uncited"] or state["missing_requirements"]
+            or state.get("unverified_links") or state.get("unresolved_pages")):
         print(f"Codex에서 $oneploom-reconstruct --review {number} 뒤에 누락된 내용과 연결을 확인해 달라고 요청하세요.")
 
 
