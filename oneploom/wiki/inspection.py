@@ -44,6 +44,35 @@ class Inspection:
             counts[item.finding] += 1
         return dict(counts)
 
+    def original_materials(self, materials, choices, history):
+        """이 명령이 바꾼 WIKI 구간만 원래 분석 시점으로 대조한다. 전송에는 쓰지 않는다."""
+        files = {PureWindowsPath(f.entry.path): f for f in self.files if f.entry.root == "wiki"}
+        docs = {PureWindowsPath(d.path): d for d in choices.documents} if choices else {}
+        for path, previous in history.items():
+            if (path not in files or files[path].observation != previous.latest
+                    or not _same_registration(previous, docs.get(path))):
+                return None
+
+        result = requirements.Materials(maps=materials.maps)
+        pending = dict(history)
+        for source in materials.sources:
+            path = PureWindowsPath(source["path"]) if source["root"] == "wiki" else None
+            if path not in history:
+                result.sources.append({**source, "source": len(result.sources) + 1})
+                result.size += len(source["text"].encode())
+                continue
+            if path not in pending:
+                continue
+            body = pending.pop(path).original(files[path].observation)
+            if body is not None:
+                document = docs.get(path)
+                finding, sections = _screen(document, body)
+                if finding:
+                    return None
+                for part in selected_excerpts(body, document, sections):
+                    result.add(files[path].entry, part)
+        return None if pending else result
+
 
 def _changed():
     return Problem("source_changed", "점검 도중 자료가 바뀌었습니다. 현재 파일과 Git 상태를 확인한 뒤 같은 범위를 다시 점검하세요.", 3)
@@ -53,6 +82,13 @@ def _screen(document, body):
     finding = check_content(body)
     sections = check_sections(document, body) if not finding and document else None
     return sections.finding if sections else finding, sections
+
+
+def _same_registration(history, document):
+    if not history.registrations:
+        return True
+    return document is not None and history.registrations == {
+        (r.scope, r.role, r.section, r.context) for r in document.references}
 
 
 def _check_file(root, entry, document, prepare, collect, history=None):
@@ -80,6 +116,10 @@ def _check_file(root, entry, document, prepare, collect, history=None):
         return FileCheck(entry, None if finding else observation, finding, sections)
     # 현재 파일의 관측은 그대로 유지한다. 이전 검토의 줄 번호와 인용 대조에만 원문을 쓴다.
     if history is not None:
+        if not _same_registration(history, document):
+            raise Problem("resume_source_changed", "저장했던 문서의 위치표 연결이 바뀌었습니다. "
+                          "--choices로 현재 문서를 확인한 뒤 그 범위에서 다시 복원하세요. "
+                          "기존 문서와 연결은 그대로입니다.", 3)
         body = history.original(observation, body)
         if body is None:
             return FileCheck(entry, observation, None, sections)

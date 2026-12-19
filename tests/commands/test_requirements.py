@@ -35,6 +35,7 @@ class RequirementsArgumentsTests(unittest.TestCase):
     def test_recheck_needs_one_received_record_number_in_requirements_mode(self):
         for options in (["--review", "--recheck", "1"], ["--plan", "--recheck", "1"],
                         ["--requirements", "--recheck", "0"], ["--requirements", "--recheck", "-1"],
+                        ["--requirements", "--recheck", str(2**63)],
                         ["--requirements", "--recheck", "1", "--recheck", "2"]):
             with self.subTest(options=options), self.assertRaises(Problem):
                 parse_args(["reconstruct", "--scope", ".", *options])
@@ -295,6 +296,39 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.correct(crossed, self.result([]), code=3)["reason"], "review_changed")
         self.code.write_bytes(b"limit = 200\n")
         self.assertEqual(self.query("--resume", "1")["reason"], "resume_source_changed")
+        self.assertEqual(self.send.call_count, 6)
+
+    def test_review_and_explicit_recheck_after_publication_only_send_the_current_section(self):
+        self.document.write_bytes(b"# Api\nPREVIOUS_TEXT\n# Extra\nEXCLUDED_SECOND\n")
+        self.final = self.result([self.page("# Api\nPUBLISHED_TEXT\n")], questions=["PRIVATE_QUESTION"])
+        first = self.analyze()
+        request = self.args
+        self.args = request[:3]
+        self.approve_plan(self.query("--draft", "1", code=0))
+        published = self.document.read_bytes()
+        self.args = request[:3] + request[4:request.index("--model-id")]
+        self.assertEqual(self.query("--review", code=0)["manuscript"], first["manuscript"])
+        self.args = request
+        self.final = self.result([self.page("# Api\nNEW_REVIEW\n")])
+        check = ("--recheck", "1")
+        notice = self.query(*check)
+        self.assertIn("저장한 문구", notice["conditions"])
+        self.assertEqual(self.query(*check, "--approve-analysis", first["analysis_ref"])["reason"], "analysis_changed")
+        second = self.query(*check, "--approve-analysis", notice["analysis_ref"], code=0)
+        self.assertEqual(second["record"]["recheck_of"], 1)
+        self.assertTrue(self.query(*check, code=0)["reused"])
+        self.assertEqual(self.query(code=0)["record"]["id"], 1)
+        self.assertEqual(self.send.call_count, 6)
+        for call in self.send.call_args_list[3:]:
+            self.assertIn(b"PUBLISHED_TEXT", call.args[-1])
+            for private in (b"PREVIOUS_TEXT", b"EXCLUDED_SECOND", b"PRIVATE_QUESTION"):
+                self.assertNotIn(private, call.args[-1])
+        self.assertEqual(self.document.read_bytes(), published)
+        self.args = request[:3] + request[4:request.index("--model-id")]
+        self.assertEqual({r["id"] for r in self.query("--review")["records"]}, {1, 2})
+        self.args = request
+        self.document.write_bytes(published.replace(b"PUBLISHED_TEXT", b"PERSONAL_EDITS"))
+        self.assertEqual(self.query(*check)["reason"], "review_not_found")
         self.assertEqual(self.send.call_count, 6)
 
     def test_recheck_keeps_original_decision_private_and_separate(self):

@@ -103,6 +103,52 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.approve_plan(more)
         self.assertEqual((first.stat().st_mtime_ns, second.stat().st_mtime_ns), snapshot)
         self.assertEqual(self.query("--draft", self.number, code=0)["status"], "unchanged")
+        # 파일이 모두 남아 있어도 팀이 역할 하나를 해제했다면 이전 연결을 재사용하지 않는다.
+        mapping = json.loads(self.mapping.read_bytes())
+        mapping["entries"] = [e for e in mapping["entries"] if e["role"] != "contract"]
+        self.write_json(self.mapping, mapping)
+        self.assertEqual(self.query("--draft", self.number)["reason"], "resume_source_changed")
+        self.assertEqual(json.loads(self.mapping.read_bytes()), mapping)
+
+    def test_document_limit_counts_only_changes_and_reuses_the_approved_result(self):
+        design, contract, rule = self.final["pages"]
+        rule["evidence"].append({"source": 2, "line": 1})
+        self.final = self.result([rule, contract], remaining=["구조"])
+        original = self.args
+        self.args = original + ["--max-documents", "1"]
+        first = self.prepare()
+        self.args = original[:3]
+        completed = self.result([rule, contract, design])
+        self.assertEqual(self.correct(self.record, completed, code=3)["reason"], "document_limit")
+        self.assertEqual(self.approve_plan(first)["completion"]["status"], "incomplete")
+        saved = self.contract.stat().st_mtime_ns
+        self.args = original
+        remaining = self.query(code=0)
+        self.assertTrue(remaining["reused"])
+        self.assertEqual(remaining["manuscript"]["remaining"], ["구조"])
+        self.args = original[:3]
+        updated = self.correct(remaining, completed, mode="--resume")
+        second = self.query("--draft", "1", code=0)
+        self.assertEqual([d["path"] for d in second["documents"]], ["design/primary.md"])
+        self.assertNotIn("followup_notice", second)
+        self.assertEqual(self.approve_plan(second)["completion"]["status"], "complete")
+        self.assertEqual(self.contract.stat().st_mtime_ns, saved)
+        self.args = original
+        self.assertEqual(self.query(code=0)["manuscript"], completed)
+        self.args = original[:3]
+        expanded = self.result(completed["pages"] + [
+            self.page("# 안내\n\n작업 순서를 확인한다.\n", role="development", source=0),
+            self.page("# 확인\n\n경계를 검사한다.\n", role="evidence", source=0)])
+        self.correct(updated, expanded)
+        followup = self.query("--draft", "1", code=0)
+        self.assertIn("2개", followup["followup_notice"])
+        self.assertEqual(self.approve_plan(second, code=3)["reason"], "draft_changed")
+        self.assertEqual(self.approve_plan(followup)["completion"]["status"], "complete")
+        self.args = original
+        self.design.write_bytes(b"# Local edit\n")
+        self.assertEqual(self.query()["required"], "analysis_consent")
+        self.assertEqual(self.design.read_bytes(), b"# Local edit\n")
+        self.assertEqual(self.send.call_count, 3)
 
     def test_orphan_child_cannot_be_registered_or_overwrite_an_existing_file(self):
         self.mapping.unlink()

@@ -118,6 +118,10 @@ class BatchSource:
     def awaiting_registration(self):
         return not self.edit.intent["before"]
 
+    @property
+    def registrations(self):
+        return self.previous.registrations if self.previous else frozenset()
+
     def before(self, current, body):
         intent = self.edit.intent
         if self.saved and self.saved != current:
