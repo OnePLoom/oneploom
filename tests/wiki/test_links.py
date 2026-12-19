@@ -49,3 +49,24 @@ class LinkTests(unittest.TestCase):
 """
         self.assertEqual(unverified_links([], {"a.md": [(0, "", text)]}, ()),
                          [{"path": "a.md", "line": 10, "reason": "heading"}])
+
+    def test_definitions_follow_their_label_even_when_the_address_is_on_the_next_line(self):
+        for line_break in ("\n", "\r\n", "\r"):
+            with self.subTest(line_break=line_break):
+                text = line_break.join((
+                    "[OK][] [Go][details]", "[More Info]", "[Hidden][other]", "",
+                    "[ok]:", "  ./a.md", '[details]:', '  <b space.md#gone> "Title"',
+                    "[More", "   Info]:", "\tnowhere.md", "[other]:", "  https://example.invalid/help.md",
+                    "[unused]:", "  not-linked.md", "[ok]: duplicate.md",
+                ))
+                changes = {"a.md": [(0, "", text)], "b space.md": [(0, "", "# Seen\n")]}
+                self.assertEqual(unverified_links((), changes, ()), [
+                    {"path": "a.md", "line": 1, "reason": "heading"},
+                    {"path": "a.md", "line": 2, "reason": "path"}])
+
+    def test_quoted_references_and_examples_have_their_own_boundaries(self):
+        body = ("- > [See][ref]\n  >\n  > [ref]:\n  >   missing.md\n\n"
+                "> > ~~~\n> > [Example](example.md)\n\n[Next](other.md)\n")
+        self.assertEqual(unverified_links([], {"a.md": [(0, "", body)]}, ()), [
+            {"path": "a.md", "line": 1, "reason": "path"},
+            {"path": "a.md", "line": 9, "reason": "path"}])

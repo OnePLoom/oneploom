@@ -67,7 +67,7 @@ description: WIKI 복원과 --resume 재개, 보류한 질문에 대한 자연�
         # 관련 절과 남은 질문, 검토 의견을 모두 수정한다. 실제 변경이 없으면 전송하지 않는다.
         $saved = $r | Select-Object review_ref,manuscript | ConvertTo-Json -Depth 100 -Compress |
             oneploom reconstruct --resume N --json --input - | ConvertFrom-Json
-        $saved | Select-Object review_saved,review_ref,removed_lines,previous_removed_lines,message,reason | ConvertTo-Json -Depth 100
+        $saved | Select-Object review_saved,review_ref,removed_lines,previous_removed_lines,completion,message,reason | ConvertTo-Json -Depth 100
         # 원고에 새로 포함한 절은 변경하지 않은 줄까지 대조한다.
         $saved.manuscript.pages | Where-Object { $_.source -in $r.unchanged_wiki.source } |
             Select-Object source,markdown | ConvertTo-Json -Depth 100
@@ -80,7 +80,8 @@ description: WIKI 복원과 --resume 재개, 보류한 질문에 대한 자연�
 - `completion`에서 저장 단계와 선택 범위의 상태를 구분한다. 누락한 이력과 `changes.action`, 미인용 구간과 요구사항 연결은 먼저 대조한다. 근거 번호만 채우지 않는다. 남은 이유와 다음 행동을 함께 알려 준다. `applied`는 승인한 파일의 저장 결과다. 선택한 범위의 반영은 `completion.status=complete`일 때만 완료로 알린다.
 - `resume_source_changed`이면 사용자의 최신 편집을 보존한다. 같은 범위에서 현재 원문으로 새 복원을 제안한다. 기존 답은 지금 대화에서만 대조하고 새 분석에 보내지 않는다.
 
-- 새 기능의 짧은 상세 내용은 같은 문서의 '구현과 검증' 절로 둔다. 해당 절의 역할을 `detail_roles`에 적고 그 외에는 빈 배열을 사용한다. 본문 링크를 실제 문서와 대조한다. `unverified_links`가 있으면 그 줄에서 문서와 제목을 확인하고 `--review`로 바로잡는다. 선택 밖은 열지 말고 근거가 부족한 부분만 보류한다.
+- 새 기능의 짧은 상세 내용은 같은 문서의 '구현과 검증' 절로 둔다. 해당 절의 역할을 `detail_roles`에 적고 그 외에는 빈 배열을 사용한다.
+- 질문에 답한 뒤에도 `completion.unverified_links`의 줄과 `unresolved_pages`의 원고 순번을 확인한다. 링크를 따라 읽을 내용과 본문 설명이 맞는지 대조한다. 절 경계가 달라지면 원래 제목 단계와 코드 블록부터 확인한다. 허용한 원문으로 해결할 수 있으면 같은 대화에서 `--review N`으로 바로잡고 변경안을 확인한다. 선택 밖 자료를 열거나 새 분석을 요청하지 않는다.
 
 - `decision_evidence`의 `items`는 사용자가 고른 변경 이유 후보다. `scope`, `path`, `section`과 실제 변경을 대조한다. 뒷받침되면 해당 `source`의 결정 문서에 이유와 당시 변경을 반영한다. 새 문서는 `source=0`이다. 각 이유와 커밋에 대해 `items[].evidence`에서 지목한 변경의 경로와 줄을 `sources`에서 찾아 `changed` 안의 실제 근거를 인용한다. `excluded`는 제외 판단이다. 근거가 모자라면 이유를 설명하고 관련 판단만 보류한다.
 

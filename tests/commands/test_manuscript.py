@@ -39,19 +39,23 @@ class ExchangeTests(unittest.TestCase):
     def test_shared_requirements_cover_the_route_but_not_unresolved_conditions(self):
         sources = [{"source": 1, "root": "wiki", "references": [{"role": "contract", "scope": "primary"}]},
                    {"source": 2, "root": "wiki", "references": [{"role": "requirements", "scope": "common"}]}]
-        data = dict(edition("# Scope"), pages=[], review_evidence=[{"source": n, "line": 1} for n in (1, 2)])
+        # 최초 분석 때는 계약만 있었고, 공통 요구사항은 첫 저장에서 추가했다.
+        originals = sources[:1]
+        data = dict(edition("# Scope"), pages=[], review_evidence=[{"source": 1, "line": 1}])
         for features, absent in (((), ["common"]), (("primary",), ["primary"])):
             scope = ReviewScope("a" * 64, (".",), (), (), features, (), None)
-            facts = completion.coverage(data, sources, scope, True, None)
+            facts = completion.coverage(data, originals, sources, scope, True, None)
             self.assertEqual(facts["missing_requirements"], [])
+            self.assertEqual(facts["uncited"], [])
             result = completion.outcome({"manuscript": data}, facts, phase="unchanged")
             self.assertEqual(result["status"], "needs_review")
-            self.assertEqual(completion.coverage(data, sources[:1], scope, True, None)["missing_requirements"], absent)
+            initial = completion.coverage(data, originals, originals, scope, True, None)
+            self.assertEqual(initial["missing_requirements"], absent)
 
     def test_storage_cannot_overrule_incomplete_work_or_missing_requirements(self):
         scope = ReviewScope("a" * 64, (".",), (), (), (), (), None)
         data = dict(edition("# Scope"), questions=[], pages=[dict(page("# Scope"), source=0, scope="common")])
-        facts = completion.coverage(data, [], scope, True, None)
+        facts = completion.coverage(data, [], [], scope, True, None)
         def status(**kw):
             return completion.outcome({"manuscript": data, **kw}, facts, phase="applied")["status"]
 
@@ -67,7 +71,7 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(status(), "incomplete")
         data = dict(data, pages=[], limitations=[], questions=[], remaining=[],
                     review_evidence=[{"source": 1, "line": 2}])
-        facts = completion.coverage(data, [], scope, True, None)
+        facts = completion.coverage(data, [], [], scope, True, None)
         self.assertEqual(facts["missing_requirements"], ["common"])
         self.assertEqual(status(), "needs_review")
 

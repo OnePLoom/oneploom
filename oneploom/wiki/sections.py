@@ -41,6 +41,7 @@ _UNDERLINE = re.compile(r" {0,3}(=+|-+)[ \t]*")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 # 본문 바로 아래 단독 '-'는 Setext 밑줄이다.
 _LIST = re.compile(r" {0,3}(?:[-+*]|\d{1,9}[.)])[ \t](?=[ \t]*\S)")
+_QUOTE = re.compile(r"^(?: {0,3}>[ \t]?)+")
 _BLOCK = re.compile(r" {0,3}(?:>|(?:[-*_][ \t]*){3,}$)")
 _RAW = re.compile(r" {0,3}<(pre|script|style|textarea)(?:\s|>|$)", re.I)
 _FRONT_END = re.compile(r"^(?:---|\.\.\.)[ \t]*\r?$", re.M)
@@ -49,6 +50,7 @@ _FRONT_END = re.compile(r"^(?:---|\.\.\.)[ \t]*\r?$", re.M)
 def markdown_lines(text, *, include_lists=False):
     """문서 앞의 메타데이터와 예제는 빈 줄로 취급해 원문 줄 번호를 보존한다."""
     close = None
+    quote_depth = 0
     list_indent = 0
     paragraph = False
     for number, raw in enumerate(io.StringIO(text, newline=None), 1):
@@ -61,6 +63,15 @@ def markdown_lines(text, *, include_lists=False):
                 list_indent = item.end()
             if list_indent:
                 line = line.expandtabs(4)[list_indent:]
+            # 인용문 안의 링크와 예시는 인용 표시를 뺀 본문으로 읽는다. 인용이 끝나면 예시도 끝난다.
+            quote = _QUOTE.match(line)
+            depth = quote[0].count(">") if quote else 0
+            if depth < quote_depth:
+                close = None
+            if not close:
+                quote_depth = depth
+            if quote and quote_depth:
+                line = line[quote.end():]
             if not close and not paragraph and line.expandtabs(4).startswith("    "):
                 yield ""
                 continue
