@@ -310,7 +310,7 @@ def parse_args(argv):
             if args.retry and (not (args.analyze or args.commit_notes) or args.continue_analysis):
                 raise Problem("invalid_retry", "원래 분석 명령에 --retry를 붙여 재전송 비용을 다시 확인하세요.", 2)
             if args.recheck is not None:
-                if not args.requirements or len(args.recheck) != 1 or args.recheck[0] < 1:
+                if not args.requirements or len(args.recheck) != 1 or not 1 <= args.recheck[0] <= 2**63 - 1:
                     raise Problem("invalid_recheck", "추가 검토는 --requirements --recheck 뒤에 "
                                   "기존 후보의 기록 번호 한 개를 지정하세요.", 2)
                 args.recheck = args.recheck[0]

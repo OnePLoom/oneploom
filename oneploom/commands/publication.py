@@ -178,6 +178,7 @@ def _replace_sections(current, document, pages, sources):
     text = current.decode("utf-8-sig")
     lines = list(io.StringIO(text, newline=""))
     changes = {}
+    detail_changed = False
     for page in pages:
         part = allowed.get(page["source"])
         if not part or part.first in changes:
@@ -187,6 +188,8 @@ def _replace_sections(current, document, pages, sources):
         body = page["markdown"]
         if _visible_lines(part.text) == _visible_lines(body):
             body = part.text
+        elif page["role"] != Role.REQUIREMENTS:
+            detail_changed = True
         if end < len(lines) and not body.endswith(("\r", "\n")):
             raise _blocked()
         changes[start] = (end, body)
@@ -198,7 +201,7 @@ def _replace_sections(current, document, pages, sources):
     after = check_sections(document, updated)
     if after and (after.finding or [s.references for s in after.spans] != [s.references for s in checked.spans]):
         raise _blocked()
-    return updated, reversed(edits)
+    return updated, reversed(edits), detail_changed
 
 
 def prepare(preview, result, map_source):
@@ -214,9 +217,7 @@ def prepare(preview, result, map_source):
             raise _blocked()
         check_document_target(preview.root, preview.wiki, path, page["role"])
         grouped.setdefault(path, []).append((page, link))
-    detail_count = sum(any(p["role"] != Role.REQUIREMENTS for p, _ in group) for group in grouped.values())
-    if task.scope.max_documents and detail_count > task.scope.max_documents:
-        raise _blocked()
+    detail_count = 0
     plan = {"operation": "wiki.reconstruct", "stage": "document_draft", "status": "needs_input",
             "record": task.record.id, "message": (
                 "먼저 삭제된 줄에서 없어지는 규칙과 이유를 확인하세요. 근거 없이 빠진 내용은 복구하고 "
@@ -254,6 +255,7 @@ def prepare(preview, result, map_source):
             if current is not None and _visible_lines(original) == _visible_lines(page["markdown"]):
                 body = current
             edits = [(0, original, page["markdown"])]
+            detail_changed = page["role"] != Role.REQUIREMENTS
             if link.get("section"):
                 extra = [{"scope": link["scope"], "root": "wiki", "path": path, "role": role,
                           "section": FEATURE_DETAILS} for role in page["detail_roles"]]
@@ -275,13 +277,25 @@ def prepare(preview, result, map_source):
             if key not in documents or any(new for _, new in entries):
                 raise _blocked()
             before, current, _ = preview.read(path)
-            body, edits = _replace_sections(current, documents[key], [p for p, _ in entries], sources)
+            body, edits, detail_changed = _replace_sections(current, documents[key], [p for p, _ in entries], sources)
         if check_content(body):
             raise _blocked()
         if body == current:
             continue
+        # 원고에는 앞서 저장한 답도 남아 있다. 이번에 바꾸는 상세 문서만 파일별로 센다.
+        if detail_changed:
+            detail_count += 1
         preview.files[f"page-{n}"] = drafts.DraftFile.prepare(Role(page["role"]), path, before, body)
         plan["documents"].append({"path": path, "diff": _section_diff(path, edits)})
+    limit = task.scope.max_documents
+    if limit and detail_count > limit:
+        if not any(not isinstance(h, BatchSource) or h.previous for h in preview.histories.values()):
+            raise Problem("document_limit", f"이번에 바꿀 수 있는 상세 문서는 {limit}개입니다. "
+                          f"Codex에서 $oneploom-reconstruct --review {task.record.id}로 "
+                          "이번 변경만 고르고 나머지는 남은 작업에 기록하세요. "
+                          "기존 원고와 문서는 그대로입니다.", 3)
+        plan["followup_notice"] = (f"첫 요청은 상세 문서 {limit}개까지였습니다. 이번 변경안은 {detail_count}개입니다. "
+                                   "요청한 수와 다르면 저장을 취소하고 원고를 조정하세요.")
     request = preview.change["request"]
     request["document_batch"] = result["document_batch"]
     if preview.links:
@@ -356,6 +370,8 @@ def display(result):
     print(result["security_review"])
     if "documents" in data:
         number = result["record"]
+        if result.get("followup_notice"):
+            print(result["followup_notice"])
         for page in data["documents"]:
             print("\n".join(page["diff"]))
         for link in data.get("registration", {}).get("entries", []):

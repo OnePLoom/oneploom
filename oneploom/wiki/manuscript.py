@@ -355,7 +355,13 @@ def requests(groups, limits):
     required = groups[0] if len(groups) == 1 else list({
         (s["source"], s["first"]): s for group in groups for s in group if s["root"] == "wiki"}.values())
     longest = max((_instructions(role, limits) for role in (WRITE, REVIEW)), key=lambda text: len(text.encode()))
-    Request(longest, MANUSCRIPT, required, {**limits, "reports": []}, 1).prompt()
+    first = Request(longest, MANUSCRIPT, required, {**limits, "reports": []}, 1)
+    if len(first.body) > batches.PROMPT_BYTES and len(groups) > 1:
+        raise Problem("split_required", "선택한 WIKI와 작성 지침만으로 입력 한도를 넘었습니다. "
+                      "--choices로 연결을 확인한 뒤 --document로 문서를 나누거나 --feature로 등록된 기능을 "
+                      "선택하세요. 한 문서도 너무 크면 해당 문서의 절 구성을 확인하세요. "
+                      "코드나 이력만 줄여서는 해결되지 않습니다. 분석은 시작하지 않았습니다.", 3)
+    first.prompt()
     reports = []
     for index, group in enumerate(groups):
         reports.append((yield Request(instructions, REPORT, group, limits, len(groups) - index + 1)))

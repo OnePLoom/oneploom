@@ -13,6 +13,7 @@ from ..codex.model_context import ModelContext
 from ..codex.models import read_model_catalog, select_model
 from ..codex.options import RuntimeOptions
 from ..errors import Problem
+from ..installation.wiki_edits import document_history
 from ..platforms.windows.files import protected_root
 from ..platforms.windows.ownership import analysis_ownership
 from ..projects.loading import load_connection
@@ -48,7 +49,6 @@ class Inputs:
     checks: Inspection
     choices: Choices | None
     materials: Materials
-    applied_documents: int = 0
     changes: Changes | None = None
 
     @property
@@ -76,6 +76,18 @@ class Inputs:
         if self.changes:
             selected.extend((self.changes.summary(), self.changes.parts))
         return sha256(json.dumps(selected, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def before_publication(self, store, plan, entry):
+        """승인한 저장만 달라졌는지 확인한다. 이전 원문은 대조와 로컬 조회에만 쓴다."""
+        histories, _ = document_history(store, entry)
+        if not histories:
+            return None
+        materials = self.checks.original_materials(self.materials, self.choices, histories)
+        if materials is None:
+            return None
+        original = replace(self, materials=materials)
+        if original.source_reference(store, plan) == entry.source_ref:
+            return original
 
     def check_current(self, root, connection, features):
         if load_connection(root) != connection:
@@ -199,7 +211,16 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         raise Problem("resume_source_changed", "원문이나 선택한 범위가 바뀌어 이전 승인을 적용하지 않았습니다. "
                       "기존 문서와 의견을 보존했습니다. 원래 범위로 새 복원을 요청하고 현재 원문과 "
                       "이전에 정한 조건을 대조한 뒤 변경안을 확인하세요.", 3)
-    matches = _select_records(store.records(source_ref), args.review_id)
+    records = store.records(source_ref)
+    if not pending and args.review_id is None:
+        scope = ReviewScope.capture(store, inputs.inventory, args)
+        match = store.latest_publication(ReviewScope(**scope), None) if scope else None
+        if match and match[0] not in records:
+            original = inputs.before_publication(store, plan, match[0])
+            if original:
+                records.append(match[0])
+                inputs = original
+    matches = _select_records(records, args.review_id)
     if len(matches) > 1 or not matches[0].received:
         inputs.check_current(store.root, connection, args.feature)
         multiple = len(matches) > 1
@@ -304,8 +325,10 @@ def _permission(consent, args, plan, inputs, session, connection, directory, pol
         if args.recheck:
             request.update(recheck_of=args.recheck,
                            message=f"기록 {args.recheck}의 누락과 오판을 살피는 추가 검토입니다. "
-                                   "같은 범위의 원문을 다시 검토합니다. 이전 답변과 검토 의견은 전송하지 않습니다. "
+                                   "현재 코드와 WIKI를 다시 검토합니다. "
                                    "기존 후보와 별도로 저장하고 자동 채택하지 않습니다.")
+            request["conditions"] += (" 승인해 WIKI에 저장한 문구는 현재 원문에 포함됩니다. "
+                                      "저장 전 사본과 비공개 검토 의견은 보내지 않습니다.")
         if args.full:
             request.update(mode="documents",
                            message="요구사항을 먼저 대조하고, 선택 범위에서 필요한 상세 문서 후보까지 분석합니다.")
@@ -332,10 +355,6 @@ def _permission(consent, args, plan, inputs, session, connection, directory, pol
         if progress:
             request["progress"] = progress.summary()
             request["message"] += f" 이전에 확인한 {progress.received}/{progress.total}개 묶음을 재사용합니다."
-        if inputs.applied_documents:
-            request["continuation"] = {"record": previous.id, "applied_documents": inputs.applied_documents}
-            request["message"] = (f"기록 {previous.id}에서 저장한 문서 {inputs.applied_documents}개를 확인했습니다. "
-                                  "이전 결과를 재사용하고 남은 문서만 분석합니다.")
         if args.retry:
             request.update(previous_attempts=consent.retry.attempts,
                            message="이전 응답이 확인되지 않았습니다. 기존 요청으로 토큰이 사용됐을 수 있습니다. "
@@ -392,6 +411,8 @@ def read_edition(saved, entry, inputs, store, args, choice, connection, *, reuse
               "message": "Codex가 검토한 문서를 확인하세요. 이 조회로 WIKI를 변경하지 않았습니다.",
               "action": f"oneploom reconstruct --draft {entry.id}"}
     if args.review or args.resume:
+        if saved["scope"].max_documents:
+            result["max_documents"] = saved["scope"].max_documents
         fields = {"source", "root", "path", "first", "references", "uncommitted", "order", "changed", "head_version"}
         result["sources"] = [{k: v for k, v in s.items() if k in fields} for s in visible]
         if args.json and not editing:
@@ -430,43 +451,84 @@ def read_edition(saved, entry, inputs, store, args, choice, connection, *, reuse
     return result, 0
 
 
-def run(connection, args, plan, inputs, session):
-    store = session.store
-    source_ref = inputs.source_reference(store, plan)
-    records = store.records(source_ref)
-    parent = _select_records(records, args.recheck)[0] if args.recheck is not None else None
-    prior = store.load(parent)["feedback"] if parent else None
-    inputs.materials.require_code()
-    scope = ReviewScope.capture(store, inputs.inventory, args)
-    if scope is None or any(suspect_text(ref["scope"]) or suspect_text(ref["section"])
-                            for source in inputs.materials.sources for ref in source["references"]):
-        raise Problem("sensitive_reference", "경로와 문서 연결의 민감한 정보를 확인한 뒤 다시 선택하세요.", 3)
+def _batch_plan(inputs, scope, full, prior=None):
     existing_only = bool(scope["documents"] or inputs.choices and inputs.choices.unavailable)
-    locations = {} if existing_only else manuscript.destinations(inputs.materials.sources, scope, args.full)
+    locations = {} if existing_only else manuscript.destinations(inputs.materials.sources, scope, full)
     roles = {r["role"] for source in inputs.materials.sources for r in source["references"]}
-    limits = {"requirements_only": not args.full, "max_documents": args.max_documents,
+    limits = {"requirements_only": not full, "max_documents": scope["max_documents"],
               "head": inputs.inventory.head,
               "features": list(scope["features"]), "existing_only": existing_only,
               "common_files": locations.pop("common", {}), "feature_files": locations,
-              "allow_features": args.full and not existing_only and not scope["features"] and "requirements" not in roles}
-    groups = batches.partition(inputs.detail_sources if args.full else inputs.materials.sources)
+              "allow_features": full and not existing_only and not scope["features"] and "requirements" not in roles}
+    groups = batches.partition(inputs.detail_sources if full else inputs.materials.sources)
     if withheld := inputs.checks.withheld:
         limits["withheld"] = withheld
         limits["input_notice"] = ("현재 코드에서 보류한 파일과 그 이력은 제공하지 않습니다. "
                                   "제공한 자료로 확인할 수 없는 동작은 추정하지 말고 영향과 한계를 밝히세요.")
     if prior:
         limits["recheck"] = [row["source"] for row in manuscript.uncited(inputs.materials.sources, prior.manuscript)]
-    if args.full and inputs.changes:
+    if full and inputs.changes:
         history = inputs.changes.summary()
         limits["history"] = {key: history[key] for key in ("limit", "skipped", "more", "shallow", "findings")}
-    signature = manuscript.signature(groups, limits)
+    return groups, limits
+
+
+def _published_review(connection, args, plan, inputs, session, policy, scope):
+    """같은 분석을 다시 요청했을 때 모델과 실행 조건까지 일치하는 발행 원고를 연다."""
+    store = session.store
+    match = store.latest_publication(ReviewScope(**scope), args.full)
+    if not match:
+        return None
+    entry, saved_scope = match
+    original = inputs.before_publication(store, plan, entry)
+    if original is None:
+        return None
+    groups, limits = _batch_plan(original, {**scope, "max_documents": saved_scope.max_documents}, args.full)
+    choice = plan["analysis"]
+    ref = _input_reference(entry.source_ref, choice, policy, manuscript.MANUSCRIPT,
+                           manuscript.signature(groups, limits), session.context, None)
+    if ref != entry.input_ref:
+        return None
+    saved = store.load(entry)
+    inputs.check_current(store.root, connection, args.feature)
+    result, code = read_edition(saved, entry, original, store, args, choice, connection)
+    result["message"] = (f"기록 {entry.id}의 저장 결과와 원문을 확인했습니다. 새 분석 없이 이전 원고를 열었습니다. "
+                         "남은 작업과 저장할 변경을 확인하세요.")
+    return result, code
+
+
+def run(connection, args, plan, inputs, session, *, recheck=None):
+    store = session.store
+    inputs.materials.require_code()
+    scope = ReviewScope.capture(store, inputs.inventory, args)
+    if scope is None or any(suspect_text(ref["scope"]) or suspect_text(ref["section"])
+                            for source in inputs.materials.sources for ref in source["references"]):
+        raise Problem("sensitive_reference", "경로와 문서 연결의 민감한 정보를 확인한 뒤 다시 선택하세요.", 3)
+    source_ref = inputs.source_reference(store, plan)
+    records = store.records(source_ref)
+    parent = prior = None
+    if args.recheck:
+        if (recheck and recheck.record.received and recheck.record not in records
+                and replace(recheck.scope, max_documents=args.max_documents) == ReviewScope(**scope)
+                and inputs.before_publication(store, plan, recheck.record)):
+            # 저장으로 자료 번호가 바뀔 수 있다. 이전 원고의 미인용 번호는 재사용하지 않는다.
+            parent = recheck.record
+        else:
+            parent = _select_records(records, args.recheck)[0]
+            prior = store.load(parent)["feedback"]
     choice = plan["analysis"]
     with TemporaryDirectory(prefix="oneploom-analysis-") as folder:
         directory = Path(folder).resolve(strict=True)
         policy = analysis.inspect_policy(session.installation, session.options, store.root,
                                          connection.wiki_root, directory, choice["model"])
+        groups, limits = _batch_plan(inputs, scope, args.full, prior)
+        signature = manuscript.signature(groups, limits)
         ref = _input_reference(source_ref, choice, policy, manuscript.MANUSCRIPT, signature, session.context, parent)
         previous = next((r for r in records if r.input_ref == ref), None)
+        if not (previous or parent or args.retry or args.approve_analysis or args.continue_analysis):
+            published = _published_review(connection, args, plan, inputs, session, policy, scope)
+            if published:
+                return published
         progress = store.progress(previous.id) if previous else None
         if progress and progress.blocked:
             raise manuscript.split_required()

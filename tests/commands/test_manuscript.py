@@ -79,6 +79,14 @@ class ExchangeTests(unittest.TestCase):
             next(manuscript.requests(groups, limits))
         self.assertEqual(error.exception.reason, "split_required")
 
+    def test_wiki_alone_exceeds_the_limit_before_sending_any_source(self):
+        groups = [[{"root": "wiki", "source": n, "text": "x" * (85 * 1024), "first": 1}] for n in (1, 2)]
+        with self.assertRaises(Problem) as error:
+            next(manuscript.requests(groups, {}))
+        self.assertEqual(error.exception.reason, "split_required")
+        self.assertIn("--document", str(error.exception))
+        self.assertEqual(next(manuscript.requests(groups[:1], {})).sources, groups[0])
+
     def test_review_sees_all_analysts_and_actual_draft(self):
         groups = [[{"source": n, "first": 1, "root": "code", "text": f"source{n}"}] for n in (1, 2)]
         pipeline = manuscript.requests(groups, {})

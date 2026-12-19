@@ -254,6 +254,27 @@ class AnalysisStore:
             rows = db.execute(_RECORD + "WHERE source_ref=? ORDER BY analysis_id DESC", (source_ref,))
             return [AnalysisRecord(*row) for row in rows]
 
+    def latest_publication(self, scope, full):
+        """같은 선택으로 실제 저장을 시작한 최근 기록을 찾는다. 착수량은 대상 범위를 바꾸지 않는다."""
+        query = (f"SELECT {_RECORD_FIELDS}, json_extract(candidate,'$.scope') FROM requirement_analyses "
+                 "WHERE workspace=? AND (? IS NULL OR (documents_requested=? AND recheck_of IS NULL)) "
+                 "AND json_valid(candidate) "
+                 "AND analysis_id IN (SELECT json_extract(request_json,'$.analysis_id') FROM tasks "
+                 "WHERE json_extract(request_json,'$.operation')='wiki.reconstruct' "
+                 "AND json_extract(request_json,'$.document_batch') IS NOT NULL) ORDER BY analysis_id DESC")
+        with self._read() as db:
+            for row in db.execute(query, (scope.workspace, full, full)):
+                if row[-1] is None:
+                    continue
+                try:
+                    saved = ReviewScope.restore(parse_json(row[-1]))
+                except (TypeError, ValueError, KeyError, RecursionError) as error:
+                    raise _invalid() from error
+                # 번호 없이 조회할 때는 Git 이력이 없으면 이력 선택도 생략된다.
+                limit = saved.change_limit if full is None and scope.change_limit is None else scope.change_limit
+                if replace(scope, max_documents=saved.max_documents, change_limit=limit) == saved:
+                    return AnalysisRecord(*row[:-1]), saved
+
     def history_options(self, scope):
         """같은 연결과 범위에서 저장된 번호와 선택만 읽는다. 본문과 사용자 답변은 열지 않는다."""
         query = ("SELECT analysis_id,json_extract(candidate,'$.scope') FROM requirement_analyses "
@@ -462,8 +483,9 @@ class AnalysisStore:
                 parent=None, chat=None, settings=None):
         with self._write() as db:
             if parent is not None:
-                row = db.execute(_RECORD + "WHERE analysis_id=? AND source_ref=?",
-                                 (parent.id, source_ref)).fetchone()
+                # 승인해 저장한 문서는 현재 전송할 자료와 기준 기록의 지문이 다를 수 있다.
+                row = db.execute(_RECORD + "WHERE analysis_id=? AND source_ref=? AND workspace=?",
+                                 (parent.id, parent.source_ref, scope["workspace"])).fetchone()
                 if not row or not parent.received or AnalysisRecord(*row) != parent:
                     raise _changed()
             if chat is not None:

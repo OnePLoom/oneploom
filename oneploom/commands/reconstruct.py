@@ -256,18 +256,22 @@ def _from_record(root, connection, args, *, session=None, analysis=None):
 
 
 def run(root, args):
+    try:
+        return _run(root, args)
+    except Problem as error:
+        if error.reason != "wiki_backup_access_denied" or not profile_mismatch():
+            raise
+        return reconstruction_plan.user_context_required(args, error)
+
+
+def _run(root, args):
     if args.commit_notes and not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise Problem("terminal_required", "커밋 설명은 직접 연 로컬 터미널에서만 선택하세요. 출력 리디렉션은 지원하지 않습니다.", 3)
     if not args.commit_notes and (args.resume or args.draft or args.review):
         connection = load_connection(root)
-        try:
-            if args.review and args.scope:
-                return _collect(root, connection, args, store=None)
-            return _from_record(root, connection, args)
-        except Problem as error:
-            if error.reason != "wiki_backup_access_denied" or not profile_mismatch():
-                raise
-            return reconstruction_plan.user_context_required(args, error)
+        if args.review and args.scope:
+            return _collect(root, connection, args, store=None)
+        return _from_record(root, connection, args)
     selecting = args.plan or args.analyze or args.commit_notes
     if not (args.models or args.preview or args.choices or args.inspect or args.set_chat_model or selecting):
         return {"operation": "wiki.reconstruct", "stage": "guide", "status": "ready",
@@ -398,12 +402,14 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
             if args.review and args.review_id is None and inventory.head:
                 store = store or AnalysisStore.open(root, connection)
                 args.change_limit = _review_history_limit(store, inventory, args)
+            recheck = None
             if args.recheck:
                 # 상세 복원의 요구사항을 재검토할 때 원래 기록의 범위만 로컬에서 대조한다.
                 key = workspace_key(store, inventory.project_identity, inventory.wiki_identity)
                 tasks = store.reviews(key, args.recheck, pending_only=False)
                 if tasks:
-                    args.change_limit = tasks[0].scope.change_limit
+                    recheck, = tasks
+                    args.change_limit = recheck.scope.change_limit
             if pending or args.review is not None and args.review_id is not None:
                 store = store or AnalysisStore.open(root, connection)
                 originals, interrupted = _previous_documents(store, inventory, args, pending)
@@ -446,7 +452,7 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
     if selecting or collecting or args.feature or args.document or args.max_documents:
         result["targets"] = _targets(args, choices, selected)
     if collecting and code == 0:
-        inputs = requirements.Inputs(inventory, checks, choices, materials, len(originals), changes)
+        inputs = requirements.Inputs(inventory, checks, choices, materials, changes)
         store = store or AnalysisStore.open(root, connection)
         if args.review is not None or pending:
             response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)
@@ -460,7 +466,7 @@ def _collect(root, connection, args, *, store, analysis=None, session=None, pend
                 response, code = requirements.reopen(connection, args, result, inputs, store, pending=pending)
                 response["message"] = message
         else:
-            response, code = requirements.run(connection, args, result, inputs, session)
+            response, code = requirements.run(connection, args, result, inputs, session, recheck=recheck)
         if changes and not args.recheck and (not pending or pending.record.documents_requested):
             response["changes"] = result.get("changes")
         return response, code
