@@ -49,7 +49,7 @@ class SourceInventory:
 _PRIVATE_NAMES = frozenset({".git", ".oneploom", ".aws", ".ssh", ".gnupg", "secrets", ".secrets"})
 _SECRET_NAMES = frozenset({"credentials", "credentials.json", "auth.json", "id_rsa", "id_ed25519",
                            ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials", "id_ecdsa", "id_dsa"})
-_SECRET_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"})
+_SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
 
 
 # 프로필 이름의 순서와 무관하게 비밀 설정 원본은 본문을 열기 전에 제외한다.
@@ -61,13 +61,25 @@ _CONFIG_SUFFIXES = frozenset({".yml", ".yaml", ".properties", ".toml", ".json", 
 def _path(value, root, cwd, *, existing, wiki=None):
     try:
         windows_path(value)
-        path = Path(value)
-        path = (cwd / path).resolve(strict=existing)
+        # 먼저 입력한 이름을 검사한다. resolve로 시작하면 제외한 정션을 대상 폴더로 바꿔 버린다.
+        path = Path(os.path.abspath(cwd / value))
         if not path.is_relative_to(root) and not (wiki and path.is_relative_to(wiki)):
             raise ValueError("outside project")
+        if path not in (root, wiki):
+            try:
+                with protected_directory(path.parent):
+                    if path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        raise ValueError("linked path")
+                    if path.resolve(strict=True) != path:
+                        raise ValueError("ambiguous path")
+            except (FileNotFoundError, Problem) as error:
+                # lstat은 파일 부재를, 부모를 보호하는 Windows 계층은 폴더 부재를 알린다.
+                if existing or (isinstance(error, Problem) and error.reason != "file_not_found"):
+                    raise
         return path
-    except (ValueError, OSError, RuntimeError) as error:
-        raise Problem("invalid_source_scope", "코드는 현재 프로젝트 안에서 선택하세요. 제외 경로는 프로젝트나 연결된 WIKI에 있어야 합니다.", 3) from error
+    except (ValueError, OSError, RuntimeError, Problem) as error:
+        raise Problem("invalid_source_scope", "현재 프로젝트 안의 실제 파일이나 폴더를 선택하세요. "
+                      "링크와 정션은 사용할 수 없습니다. 제외 경로는 프로젝트나 연결된 WIKI 안에 지정하세요.", 3) from error
 
 
 def _minimal(paths):
@@ -87,15 +99,17 @@ def _names(raw):
         raise Problem("source_list_invalid", "파일 목록을 정확하게 해석하지 못했습니다. 일부 파일만 분석 대상으로 사용하지 않습니다.", 3) from error
 
 
+def _sensitive_name(name):
+    return (name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES) or name.startswith(".env.")
+            or name in {"secret", "secrets"}
+            or bool(_SECRET_CONFIG.search(name) and _CONFIG_SUFFIXES.intersection(Path(name).suffixes)))
+
+
 def private_source_reason(relative):
     parts = tuple(part.casefold() for part in relative.parts)
-    if any(part in _PRIVATE_NAMES for part in parts):
+    if any(part in _PRIVATE_NAMES for part in parts) or any(_sensitive_name(p) for p in parts[:-1]):
         return "private_directory"
-    name = parts[-1]
-    suffix = relative.suffix.casefold()
-    if (name in _SECRET_NAMES or suffix in _SECRET_SUFFIXES or name == ".env" or name.startswith(".env.")
-            or name.endswith(".env") or name in {"secret", "secrets"}
-            or (_SECRET_CONFIG.search(name) and any(s.casefold() in _CONFIG_SUFFIXES for s in relative.suffixes))):
+    if parts and _sensitive_name(parts[-1]):
         return "sensitive_filename"
     return None
 
