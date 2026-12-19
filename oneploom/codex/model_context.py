@@ -65,8 +65,14 @@ def read_context(host, root, identity, options, *, chat):
     if not isinstance(config, dict):
         raise Problem("codex_config_invalid", "Codex의 실행 설정을 확인할 수 없습니다. 프로필을 확인하세요.", 3)
     provider = config.get("model_provider")
-    if not provider and chat:
-        provider = host.request("modelProvider/list", {}).get("defaultProviderId")
+    if not provider:
+        # 터미널과 대화가 동일한 기본 공급자에 서로 다른 계정 키를 만들지 않도록 한다.
+        try:
+            provider = host.request("modelProvider/list", {}).get("defaultProviderId")
+        except Problem as error:
+            # 공급자 조회가 없는 구버전은 터미널에서만 기존 방식으로 동의를 받는다.
+            if chat or error.reason != "codex_query_unsupported":
+                raise
     model, effort = config.get("model"), config.get("model_reasoning_effort")
     source = "Codex 실행 설정"
     requirements = _object(host.request("configRequirements/read", {}).get("requirements"))

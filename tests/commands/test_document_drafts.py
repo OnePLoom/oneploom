@@ -23,10 +23,9 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
                                   self.page("# Api\n\n100으로 설정한다.\n")])
 
     def prepare(self):
-        self.record = self.analyze()
+        self.record = self.submit()
         self.number = str(self.record["record"]["id"])
         self.args = self.args[:3] + ["--draft", self.number]
-        self.send.side_effect = AssertionError("no AI during draft or application")
         return self.query(code=0)
 
     def apply(self, plan, *, code=0, resume=False):
@@ -41,17 +40,15 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.args = [v for v in self.args if v not in ("--feature", "primary")]
         group = self.page("# 상위\n\n## 요구사항\n\n기본 조건\n", source=0, scope="group")
         self.final = self.result([group])
-        result = self.analyze()
-        self.assertEqual(result["completion"]["missing_requirements"], ["common"])
+        result = self.open_review()
+        self.assertEqual(self.correct(result, self.final, code=3)["reason"], "missing_entry_point")
         self.args = self.args[:3]
-        self.assertEqual(self.query("--draft", "1")["reason"], "missing_entry_point")
         self.assertEqual(list(self.wiki.iterdir()), [])
         common = self.page("# 안내\n\n[상위](features/group/README.md)\n", source=0, scope="common")
         self.correct(result, self.result([common, group]))
         applied = self.approve_plan(self.query("--draft", "1", code=0))
-        self.assertEqual(applied["completion"]["status"], "complete")
+        self.assertEqual(applied["status"], "applied")
         self.assertTrue((self.wiki / "REQUIREMENTS.md").is_file())
-        self.assertEqual(self.send.call_count, 3)
 
     def test_missing_feature_heading_can_be_fixed_in_the_same_review(self):
         self.mapping.unlink()
@@ -60,9 +57,9 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         common = self.page("# 안내\n\n[항목](features/group/README.md)\n", scope="common", source=0)
         group = self.page("# 항목\n\n조건\n", scope="group", source=0)
         self.final = self.result([common, group])
-        record = self.analyze()
+        record = self.open_review()
         self.args = self.args[:3]
-        refused = self.query("--draft", "1")
+        refused = self.correct(record, self.final, code=3)
         self.assertEqual(refused["reason"], "manuscript_target")
         for text in ("group", "## 요구사항", "--review 1"):
             self.assertIn(text, refused["message"])
@@ -71,48 +68,21 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.correct(record, self.result([common, revision]))
         self.approve_plan(self.query("--draft", "1", code=0))
         self.assertEqual((self.wiki / "features/group/README.md").read_text(encoding="utf-8"), revision["markdown"])
-        self.assertEqual(self.send.call_count, 3)
 
-    def test_broken_body_links_stay_pending_until_corrected_in_the_same_review(self):
-        self.mapping.unlink()
-        self.document.unlink()
-        self.args = [v for v in self.args if v not in ("--feature", "primary")]
-        entry = self.page("# 조건\n\n- [흐름][이동]\n- [상세](features/group/README.md#old)\n\n[이동]:\n  features/old.md\n",
-                          scope="common", source=0)
-        feature = self.page("# 흐름\n\n## 요구사항\n\n기본값을 사용한다.\n", scope="group", source=0)
-        self.final = self.result([entry, feature], questions=["어떤 기준을 사용할까요?"])
-        original = self.args
-        draft = self.prepare()
-        applied = self.apply(draft)
+    def test_only_the_conversation_resolves_link_meaning_and_open_questions(self):
+        original = "# Api\n[계약](manual.md)\n"
+        self.document.write_bytes(original.encode() + b"# Extra\nEXCLUDED_SECOND\n")
+        self.final = self.result([self.page(original + "확인된 동작\n")],
+                                 questions=["관련 계약을 어디에서 찾을 수 있나요?"])
+        plan = self.prepare()
+        applied = self.apply(plan)
         self.args = self.args[:3]
-        answer = dict(feature, markdown="# 흐름\n\n## 요구사항\n\n프로젝트의 기준을 사용한다.\n")
-        revision = self.correct(self.record, self.result([entry, answer]), mode="--resume")
-        next_plan = self.query("--draft", "1", code=0)
-        saved = self.approve_plan(next_plan)
-        self.assertEqual([r["id"] for r in self.query("--resume", code=0)["records"]], [1])
-        review = self.query("--review", "1", code=0)
-        resume = self.query("--resume", "1", code=0)
-        again = self.query("--draft", "1", code=0)
-        self.args = original
-        repeated = self.query(code=0)
-        self.assertTrue(repeated["reused"])
-        for result in self.record, draft, applied, revision, next_plan, saved, review, resume, again, repeated:
-            self.assertEqual(result["completion"]["status"], "needs_review")
-            self.assertEqual(result["completion"]["unverified_links"], [
-                {"path": "REQUIREMENTS.md", "line": 3, "reason": "path"},
-                {"path": "REQUIREMENTS.md", "line": 4, "reason": "heading"}])
-        self.args = self.args[:3]
-        shown = self.query("--review", "1", terminal=Terminal(), code=0)
-        self.assertIn("REQUIREMENTS.md 3행", shown)
-        self.assertIn("--review " + self.number, shown)
-        changed = dict(entry, markdown="# 조건\n\n[흐름](features/group/README.md#요구사항)\n")
-        self.correct(review, self.result([changed, answer]))
-        corrected = self.query("--draft", self.number, code=0)
-        self.assertEqual([d["path"] for d in corrected["documents"]], ["REQUIREMENTS.md"])
-        self.assertEqual(self.approve_plan(corrected)["completion"]["status"], "complete")
-        self.assertEqual(self.query("--draft", self.number, code=0)["completion"]["status"], "complete")
-        self.assertEqual(self.query("--resume", code=0)["records"], [])
-        self.assertEqual(self.send.call_count, 3)
+        review = self.query("--resume", "1", code=0)
+        for view in (plan, applied, review):
+            self.assertNotIn("completion", view)
+        self.assertEqual(review["manuscript"], self.final)
+        self.assertEqual(self.query("--resume", code=0)["records"][0]["id"], 1)
+        self.assertIn("[계약](manual.md)", self.document.read_text(encoding="utf-8"))
 
     def test_withdrawing_an_edit_keeps_the_published_file_and_its_pending_links(self):
         self.mapping.unlink()
@@ -125,25 +95,22 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.apply(self.prepare())
         self.args = self.args[:3]
         changed = dict(entry, markdown=entry["markdown"] + "\n세부 조건은 항목에서 관리한다.\n")
-        self.correct(self.record, self.result([changed]), withdraw=(2,))
+        self.correct(self.record, self.result([changed], remaining=["변경하지 않은 문서 연결 확인"]), withdraw=(2,))
         applied = self.approve_plan(self.query("--draft", self.number, code=0))
         review = self.query("--review", self.number, code=0)
         self.args = original
-        repeated = self.query(code=0)
+        repeated = self.allow()
         self.assertTrue(repeated["reused"])
         self.args = original[:3]
-        for result in applied, review, repeated:
-            self.assertEqual(result["completion"]["status"], "needs_review")
-            self.assertEqual(result["completion"]["unverified_links"],
-                             [{"path": "features/group/README.md", "line": line, "reason": "path"}
-                              for line in (3, 7)])
+        self.assertEqual(applied["pending"], ["변경하지 않은 문서 연결 확인"])
+        self.assertEqual(review["manuscript"]["remaining"], applied["pending"])
         self.assertEqual([s["markdown"] for s in review["unchanged_wiki"]], [group["markdown"]])
         self.assertEqual((self.wiki / "features/group/README.md").read_bytes(), group["markdown"].encode())
         self.assertEqual([r["id"] for r in self.query("--resume", code=0)["records"]], [1])
         fixed = dict(group, markdown=group["markdown"].replace("lost.md", "../../REQUIREMENTS.md"))
         # 이번에는 이미 저장한 공통 문서를 그대로 둔다. 실제로 남아 있으므로 누락으로 보지 않는다.
         self.correct(review, self.result([fixed]), withdraw=(1,))
-        self.assertEqual(self.approve_plan(self.query("--draft", self.number, code=0))["completion"]["status"], "complete")
+        self.assertEqual(self.approve_plan(self.query("--draft", self.number, code=0))["status"], "applied")
         self.assertEqual((self.wiki / "REQUIREMENTS.md").read_bytes(), changed["markdown"].encode())
         self.assertEqual(self.query("--resume", code=0)["records"], [])
 
@@ -194,21 +161,21 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.args = original[:3]
         completed = self.result([rule, contract, design])
         self.assertEqual(self.correct(self.record, completed, code=3)["reason"], "document_limit")
-        self.assertEqual(self.approve_plan(first)["completion"]["status"], "incomplete")
+        self.assertEqual(self.approve_plan(first)["pending"], ["구조"])
         saved = self.contract.stat().st_mtime_ns
-        self.args = original
-        remaining = self.query(code=0)
-        self.assertTrue(remaining["reused"])
+        self.args = original + ["--max-documents", "1"]
+        self.assertTrue(self.allow()["reused"])
+        remaining = self.local("--review", "1", code=0)
         self.assertEqual(remaining["manuscript"]["remaining"], ["구조"])
         self.args = original[:3]
         updated = self.correct(remaining, completed, mode="--resume")
         second = self.query("--draft", "1", code=0)
         self.assertEqual([d["path"] for d in second["documents"]], ["design/primary.md"])
         self.assertNotIn("followup_notice", second)
-        self.assertEqual(self.approve_plan(second)["completion"]["status"], "complete")
+        self.assertEqual(self.approve_plan(second)["status"], "applied")
         self.assertEqual(self.contract.stat().st_mtime_ns, saved)
         self.args = original
-        self.assertEqual(self.query(code=0)["manuscript"], completed)
+        self.assertEqual(self.local("--review", "1", code=0)["manuscript"], completed)
         self.args = original[:3]
         expanded = self.result(completed["pages"] + [
             self.page("# 안내\n\n작업 순서를 확인한다.\n", role="development", source=0),
@@ -217,21 +184,45 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         followup = self.query("--draft", "1", code=0)
         self.assertIn("2개", followup["followup_notice"])
         self.assertEqual(self.approve_plan(second, code=3)["reason"], "draft_changed")
-        self.assertEqual(self.approve_plan(followup)["completion"]["status"], "complete")
+        self.assertEqual(self.approve_plan(followup)["status"], "applied")
         self.args = original
         self.design.write_bytes(b"# Local edit\n")
         self.assertEqual(self.query()["required"], "analysis_consent")
         self.assertEqual(self.design.read_bytes(), b"# Local edit\n")
-        self.assertEqual(self.send.call_count, 3)
+
+    def test_new_document_keeps_the_team_relocation_and_the_earlier_answer(self):
+        design, contract, rule = self.final["pages"]
+        request = self.args
+        self.final = self.result([rule, contract])
+        self.apply(self.prepare())
+        answer = self.document.read_bytes()
+        moved = self.wiki / "team.md"
+        self.contract.rename(moved)
+        data = json.loads(self.mapping.read_bytes())
+        registration = next(item for item in data["entries"] if item["role"] == "contract")
+        registration["path"] = moved.name
+        self.write_json(self.mapping, data)
+
+        self.assertEqual(self.query()["reason"], "resume_source_changed")
+        self.args = request
+        current = self.open_review()
+        self.assertIn(moved.name, {row["path"] for row in current["sources"]})
+        self.correct(current, self.result([design]))
+        plan = self.local("--draft", str(current["record"]["id"]), code=0)
+        self.assertEqual([doc["path"] for doc in plan["documents"]], ["design/primary.md"])
+        self.assertEqual(self.approve_plan(plan)["status"], "applied")
+        self.assertIn(registration, json.loads(self.mapping.read_bytes())["entries"])
+        self.assertEqual(self.document.read_bytes(), answer)
+        self.assertFalse(self.contract.exists())
+        self.assertEqual(moved.read_text(encoding="utf-8"), contract["markdown"])
 
     def test_orphan_child_cannot_be_registered_or_overwrite_an_existing_file(self):
         self.mapping.unlink()
         self.document.unlink()
         self.args = [v for v in self.args if v not in ("--feature", "primary")]
         self.final = self.result([self.page("# 문서\n## 요구사항\n설명\n", source=0, scope="child", parent="missing")])
-        self.analyze()
-        self.args = self.args[:3]
-        self.assertEqual(self.query("--draft", "1")["reason"], "registration_unclear")
+        review = self.open_review()
+        self.assertEqual(self.correct(review, self.final, code=3)["reason"], "registration_unclear")
         self.assertEqual(list(self.wiki.iterdir()), [])
 
     def test_moving_text_between_selected_sections_never_exposes_the_middle_section(self):
@@ -244,7 +235,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         before = first.encode() + middle + (last + moved).encode()
         self.document.write_bytes(before)
         self.final = self.result([], questions=["어디에 둘까요?"])
-        initial = self.analyze()
+        initial = self.submit()
         self.args = self.args[:3]
         updated = self.result([self.page(first + moved), self.page(last, source=3, role="contract")])
         receipt = self.correct(initial, updated, mode="--resume")
@@ -259,12 +250,11 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertNotIn("EXCLUDED_SECOND", str(self.approve_plan(plan)))
         self.assertEqual(self.document.read_bytes(), (first + moved).encode() + middle + last.encode())
         self.assertEqual(self.query("--draft", "1", code=0)["documents"], [])
-        self.assertEqual(self.send.call_count, 3)
 
     def test_second_answer_shows_an_unsaved_condition_dropped_from_a_reordered_page(self):
         design, contract, rule = self.final["pages"]
         self.final["questions"] = ["중단 후에는?", "완료 후에는?"]
-        initial = self.analyze()
+        initial = self.submit()
         self.args = self.args[:3]
         first = "중단하면 같은 작업에서 이어간다.\n"
         last = "완료한 작업은 열람만 허용한다.\n"
@@ -285,7 +275,6 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.approve_plan(self.query("--draft", "1", code=0))
         self.assertEqual(self.contract.read_bytes(), complete["markdown"].encode())
         self.assertEqual(self.query("--review", "1", code=0)["manuscript"]["pages"][0], complete)
-        self.assertEqual(self.send.call_count, 3)
 
     def test_unanswered_question_keeps_its_next_action_after_terminal_preview_and_save(self):
         self.final["questions"] = ["중단 후에는?"]
@@ -294,8 +283,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         for flags, terminal in (((), Terminal()), (("--apply",), Terminal("y\n")), ((), Terminal())):
             output = self.query(*flags, code=0, terminal=terminal)
             self.assertIn("$oneploom-reconstruct --resume 1", output)
-            self.assertIn("$oneploom-reconstruct --review 1", output)
-        self.assertEqual(self.send.call_count, 3)
+            self.assertIn("연결 확인", output)
 
     def test_two_selected_sections_remain_addressable_after_first_save_changes_offsets(self):
         entries = json.loads(self.mapping.read_bytes())["entries"]
@@ -324,7 +312,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         same = self.page("# Api\n100\n")
         last = self.page("# Other\nshape\n", source=3, role="contract")
         self.final = self.result([same, last])
-        initial = self.analyze()
+        initial = self.submit()
         self.args = self.args[:3]
         self.assertEqual(self.query("--draft", "1", code=0)["documents"], [])
         self.assertEqual(self.document.read_bytes(), original)
@@ -336,7 +324,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.document.read_bytes(), first + b"# Other\r\nnew shape")
 
     def test_exact_selection_rejects_malformed_section_before_replacing_revision(self):
-        first = self.analyze()
+        first = self.submit()
         self.args = self.args[:3]
         for invalid in ("# Changed\n본문\n", "# Api\n잘못된 절\n# Extra\n", "# Api\n마지막 개행 없음"):
             with self.subTest(invalid=invalid):
@@ -352,9 +340,9 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.write_json(self.mapping, {"entries": entries[:1]})
         self.final = self.result([self.page("# Api\nChanged.\n")])
         request = self.args
-        first = self.analyze()
+        first = self.open_review()
         self.args = request[:3]
-        rejected = self.query("--draft", "1")
+        rejected = self.correct(first, self.final, code=3)
         self.assertEqual(rejected["reason"], "manuscript_target")
         self.assertIn("--review 1", rejected["message"])
         for body in ("## Api\n```text\nChanged.\n", "## Api\n<!--\n", "## Api\n## Other\nChanged.\n"):
@@ -368,29 +356,24 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.correct(first, self.final)
         self.approve_plan(self.query("--draft", "1", code=0))
         self.assertEqual(self.document.read_bytes(), original.split(b"##")[0] + revised.encode() + private)
-        self.assertEqual(self.send.call_count, 3)
         self.args = request
         self.code.write_bytes(b"enabled = True\n")
-        self.analyze()
-        self.assertGreater(self.send.call_count, 3)
-        for call in self.send.call_args_list:
-            self.assertNotIn(b"EXCLUDED_PRIVATE", call.args[-1])
+        self.submit()
+        source, = self.local("--review", "2", "--source", "2", code=0)["sources"]
+        self.assertIn("Details", source["text"])
         self.args = request[:3]
         self.assertEqual(self.query("--draft", "2", code=0)["documents"], [])
 
-    def test_analysis_advancing_during_prompt_invalidates_entire_approval(self):
+    def test_new_revision_during_prompt_invalidates_the_entire_approval(self):
         self.prepare()
         original = self.mapping.read_bytes(), self.document.read_bytes()
 
-        def change_during_prompt(*args, **kwargs):
-            with self.tx(write=True) as db:
-                db.execute("INSERT INTO document_analyses(analysis_id,unit,input_ref) VALUES(?,3,?)",
-                           (self.number, "a" * 64))
+        def revise(*args, **kwargs):
+            self.correct(self.record, {**self.final, "questions": ["추가 확인할 내용"]})
             return "y", True
 
-        with patch("oneploom.commands.drafts.confirm", side_effect=change_during_prompt):
-            output = self.query("--apply", terminal=Terminal("y\n"), code=3)
-        self.assertIn("검토한 후보나 의견이 바뀌었습니다", output)
+        with patch("oneploom.commands.drafts.confirm", side_effect=revise):
+            self.query("--apply", terminal=Terminal("y\n"), code=3)
         self.assertFalse(self.design.exists())
         self.assertEqual(original, (self.mapping.read_bytes(), self.document.read_bytes()))
 
@@ -436,7 +419,7 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
 
     def test_answer_cannot_silently_drop_other_proposals_from_the_reviewed_revision(self):
         self.final["questions"] = ["기존 기준은 무엇인가요?"]
-        record = self.analyze()
+        record = self.submit()
         self.args = self.args[:3]
         update = self.result([self.page("# Api\n변경한 조건\n")])
         body = {"review_ref": record["review_ref"], "manuscript": update}
@@ -456,7 +439,6 @@ class DocumentDraftTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query("--review", "1", code=0)["manuscript"], update)
         self.assertEqual(saved["revision"], 1)
         self.assertEqual(self.document.read_bytes(), before)
-        self.assertEqual(self.send.call_count, 3)
 
     def test_user_file_at_new_target_and_old_approval_are_preserved(self):
         proposal = self.prepare()

@@ -25,7 +25,7 @@ class RequirementsTests(unittest.TestCase):
             self.add("code", path, 1, "PERSONAL_TEMPLATE")
         self.add("wiki", "map.json", 1, "PERSONAL_TEMPLATE")
         self.assertEqual(len(self.materials.sources), 2)
-        self.assertNotIn(b"PERSONAL_TEMPLATE", next(manuscript.requests([self.materials.sources], {})).prompt())
+        self.assertNotIn("PERSONAL_TEMPLATE", str(self.materials.sources))
         self.assertNotIn("period = 100", repr(self.materials))
         self.assertEqual(self.materials.size, len("period = 100\n# 시간\r\n계약상 90밀리초\r\n".encode()))
 
@@ -42,19 +42,20 @@ class RequirementsTests(unittest.TestCase):
     def test_no_truncation_to_fit_size_limits(self):
         with patch("oneploom.wiki.requirements.MAX_INPUT_BYTES", self.materials.size), self.assertRaises(Problem):
             self.add("code", "next.py", 1, "x")
-        with patch("oneploom.wiki.batches.PROMPT_BYTES", 10), self.assertRaises(Problem):
-            next(manuscript.requests([self.materials.sources], {})).prompt()
+
+    def submit(self, source, line, **changes):
+        result = dict(pages=[], questions=[], remaining=[], limitations=[], outside=[],
+                      review="기존 정책을 참조했습니다.", review_evidence=[{"source": source, "line": line}])
+        manuscript.validate({**result, **changes}, self.materials.sources)
 
     def test_boundaries_are_checked_without_turning_sentences_into_rules(self):
         for source, line in ((0, 1), (1, 2), (True, 1), (2, 11), (2, 14)):
             with self.subTest(source=source, line=line), self.assertRaises(Problem):
-                manuscript.validate({"source": source, "line": line}, manuscript.LOCATION, self.materials.sources)
-        manuscript.validate({"source": 2, "line": 13}, manuscript.LOCATION, self.materials.sources)
+                self.submit(source, line)
+        self.submit(2, 13)
 
     def test_rejects_unsupported_fields_invalid_bytes_and_sensitive_data(self):
-        good = {"findings": "기존 정책을 참조했습니다.", "evidence": []}
-        for bad in (dict(good, path="unknown"), dict(good, findings="x\x00x"),
-                    dict(good, findings="contact@example.invalid"), dict(good, findings="/home/example/file"),
-                    dict(good, findings="secret = test_fixture"), dict(good, findings=" ")):
+        for bad in (dict(path="unknown"), dict(review="x\x00x"), dict(review="contact@example.invalid"),
+                    dict(review="/home/example/file"), dict(review="secret = test_fixture"), dict(review=" ")):
             with self.subTest(bad=bad), self.assertRaises(Problem):
-                manuscript.validate(bad, manuscript.REPORT, self.materials.sources)
+                self.submit(1, 1, **bad)

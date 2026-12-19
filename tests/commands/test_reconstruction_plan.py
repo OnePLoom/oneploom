@@ -202,8 +202,9 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
     def test_no_effort_choice_for_model_without_levels_and_explicit_history(self):
         result = self.query("--json", "--model-id", "simple", "--history", "1")
         self.assertIsNone(result["analysis"]["effort"])
-        self.assertEqual(result["history"]["limit"], 1)
-        self.assertEqual(result["history"]["commits"], 0)
+        self.assertNotIn("history", result)
+        self.assertNotIn("changes", result)
+        self.assertIn("조회할 Git 이력이 없어", result["history_notice"])
         self.assertEqual(result["targets"]["goal"], "all_core")
         self.assertIsNone(result["targets"]["max_documents"])
 

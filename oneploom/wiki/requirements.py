@@ -1,4 +1,4 @@
-"""선택한 현재 원문으로 요구사항 후보를 만들고 검토용 근거를 원래 위치에 연결한다."""
+"""현재 대화가 열 수 있는 원문의 범위와 번호를 보관한다."""
 
 from dataclasses import dataclass, field
 from pathlib import PureWindowsPath
@@ -8,7 +8,7 @@ from .documents import is_guidance
 from .screening import suspect_text
 
 
-# 원문과 후보 준비에 사용할 전체 메모리를 제한한다. 파일 하나의 검사와 모델별 요청은 별도로 제한한다.
+# 한 번에 준비하는 원문의 전체 크기다. 각 파일은 읽기 전에 따로 제한한다.
 MAX_INPUT_BYTES = 64 * 1024 * 1024
 
 
@@ -68,5 +68,5 @@ class Materials:
 
 
 def valid_statement(text):
-    """분석 문장과 사용자 보완에 같은 한 줄·민감 정보 기준을 적용한다."""
+    """문서 이름, 검토 범위와 사용자가 고른 설명 줄에 적용할 입력 검사다."""
     return isinstance(text, str) and bool(text.strip()) and text.isprintable() and not suspect_text(text)

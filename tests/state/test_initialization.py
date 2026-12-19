@@ -97,7 +97,7 @@ class DatabaseInitializationTests(unittest.TestCase):
         with self.tx() as db:
             objects = db.execute("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'view')").fetchall()
             tables = {name for kind, name in objects if kind == "table"}
-            self.assertEqual(len(tables), 59)
+            self.assertEqual(len(tables), 58)
             self.assertIn("wiki_creations", tables)
             self.assertTrue({"harness_detachments", "harness_release", "harness_updates", "harness_images", "harness_events"} <= tables)
             self.assertIn("project_moves", tables)
@@ -105,7 +105,8 @@ class DatabaseInitializationTests(unittest.TestCase):
             self.assertIn("document_reviews", tables)
             self.assertEqual([row[1] for row in db.execute("PRAGMA table_info(document_reviews)")],
                              ["selection", "context_hash", "head_oid", "pending_hash", "documents_hash"])
-            self.assertTrue({"requirement_analyses", "document_analyses", "reconstruction_parts", "reconstruction_chats"} <= tables)
+            self.assertTrue({"requirement_analyses", "document_analyses", "reconstruction_chats"} <= tables)
+            self.assertNotIn("reconstruction_parts", tables)
             self.assertTrue({"command_cleanup_observations", "handoff_cleanup", "handoff_cleanup_observations"} <= tables)
             self.assertTrue({"backup_repairs", "repair_candidates", "repair_observations", "file_edits"} <= tables)
             for kind, name in objects:

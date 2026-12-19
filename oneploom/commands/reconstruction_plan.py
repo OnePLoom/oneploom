@@ -15,14 +15,7 @@ def print_catalog(catalog):
     print("목록 조회는 해당 모델의 WIKI 복원 품질 검증을 뜻하지 않습니다.")
 
 
-def _default(catalog, chat):
-    if chat and chat.settings.model_id:
-        saved = chat.settings
-        model = select_model(catalog, saved.model_id, saved.effort)
-        if model.model != saved.model:
-            raise Problem("chat_model_changed", "저장한 모델의 실행 대상이 바뀌었습니다. "
-                          "‘복원 모델 목록 보여줘’로 확인하고 다시 지정하세요.", 3)
-        return model, saved.effort, "이 대화의 복원 기본값"
+def _default(catalog):
     context = catalog.context
     if context is None:
         return None, None, None
@@ -36,7 +29,7 @@ def _default(catalog, chat):
     return model, context.effort or model.default_effort, context.source
 
 
-def choose_analysis(catalog, args, chat=None):
+def choose_analysis(catalog, args):
     """번호는 표시한 목록 안에서만 해석한다. 비대화형 요청에는 선택할 값만 돌려준다."""
     interactive = not args.json and sys.stdin.isatty() and sys.stdout.isatty()
     if args.model_id:
@@ -44,7 +37,7 @@ def choose_analysis(catalog, args, chat=None):
         effort = args.effort or (model.default_effort if catalog.context else None)
         source = "직접 지정"
     else:
-        model, effort, source = _default(catalog, None if args.set_chat_model else chat)
+        model, effort, source = _default(catalog)
     if model is None:
         if not interactive:
             return None, {"required": "model_id", "catalog": catalog.public(),
@@ -53,6 +46,7 @@ def choose_analysis(catalog, args, chat=None):
         index = choose_number(sys.stdin, sys.stdout, "모델", len(catalog.models),
                               missing="codex_model_selection_required")
         model = catalog.models[index]
+        args.model_id = model.id
         source = "직접 지정"
     if model.efforts and effort is None:
         if not interactive:
@@ -64,17 +58,18 @@ def choose_analysis(catalog, args, chat=None):
         index = choose_number(sys.stdin, sys.stdout, "추론 강도", len(model.efforts),
                               missing="codex_effort_selection_required")
         effort = model.efforts[index]
+        args.model_id = model.id
     selected = select_model(catalog, model.id, effort)
     return {"model_id": selected.id, "model": selected.model, "name": selected.name, "effort": effort,
             "authentication": catalog.authentication, "quality": "not_verified", "source": source}, None
 
 
-def chat_models(catalog, args, chat):
+def chat_models(catalog, args):
     result = {"operation": "wiki.reconstruct", "stage": "models", "status": "ready",
               "message": "이 대화에서 사용할 수 있는 복원 모델입니다. 분석이나 설정 변경은 없습니다.",
               "catalog": catalog.public(), "quality": "not_verified"}
     try:
-        choice, needed = choose_analysis(catalog, args, chat)
+        choice, needed = choose_analysis(catalog, args)
     except Problem as error:
         result.update(message=str(error), reason=error.reason)
     else:
@@ -103,12 +98,6 @@ def user_context_required(args, error):
     elif (args.resume or args.review) and (args.input or args.edit):
         action = "save_review"
         guidance = "확인한 검토 답변만 원래 사용자 환경에서 기록하세요. 문서 저장이나 분석은 포함하지 않습니다."
-    elif args.set_chat_model:
-        action = "set_chat_model" if args.model_id else "reset_chat_model"
-        change = "지정한 모델 저장" if args.model_id else "현재 Codex 설정으로 복귀"
-        guidance = (f"이 대화의 복원 설정을 변경하지 못했습니다. 요청한 변경({change}) 한 건에 대해 "
-                    "Codex의 별도 실행 승인이 필요합니다. 거절하면 기존 설정을 유지합니다. "
-                    "이번 복원에만 지정하려면 --model-id와 필요한 --effort를 사용하세요.")
     elif args.analyze and (not args.json or args.approve_analysis or args.continue_analysis):
         action = "analysis"
         guidance = ("분석을 시작하지 않았습니다. 원문 전송 범위와 분석 동의를 확인하세요. "
@@ -182,8 +171,8 @@ def print_plan(result):
             print(changes["action"])
     elif result.get("history_notice"):
         print(result["history_notice"])
-    elif result["history"] == "not_selected":
-        print("코드 이력: 선택하지 않음")
+    else:
+        print("전송할 과거 코드 없음")
     current = result.get("current_input")
     amount = f"현재 파일 점검량: {result['bytes']:,} bytes"
     if current and current["bytes"] != result["bytes"]:

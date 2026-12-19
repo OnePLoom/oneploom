@@ -24,7 +24,7 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
     def prepare(self, *, answer=True):
         pages = [self.page("# 요구사항\n\n- 시간을 100으로 설정합니다.\n", scope="common", source=0)]
         self.final = self.result(pages if answer else [])
-        self.number = str(self.analyze()["record"]["id"])
+        self.number = str(self.submit()["record"]["id"])
         self.use_local_review()
         self.args = self.args[:3] + ["--draft", self.number]
 
@@ -50,7 +50,6 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(found["entries"][0]["path"], str(self.document))
         self.assertEqual(self.query(code=0)["status"], "unchanged")
         self.assertEqual(self.code.read_bytes(), original)
-        self.assertEqual(self.send.call_count, 3)
 
     def test_no_accepted_claim_creates_neither_file(self):
         self.prepare(answer=False)
@@ -96,7 +95,6 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(DISTINCT attempt_id), count(result_json) FROM file_edits").fetchone(),
                              (1, 2))
         self.assertEqual(self.query(code=0)["status"], "unchanged")
-        self.assertEqual(self.send.call_count, 3)
 
     def test_user_edits_after_interruption_keep_the_index_pending(self):
         self.interrupt_before_map()
@@ -104,7 +102,6 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.query()["reason"], "resume_source_changed")
         self.assertFalse(self.mapping.exists())
         self.assertEqual(self.document.read_bytes(), b"team change")
-        self.assertEqual(self.send.call_count, 3)
 
     def index_for_existing_document(self):
         guide = self.wiki / "design.md"
@@ -165,17 +162,24 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
             self.query("--apply", terminal=Terminal(), code=0)
         self.assertEqual(self.query(code=0)["status"], "unchanged")
 
+    def blocked_registration(self):
+        current = self.open_review()
+        draft = self.result([self.page("# 요구사항\n\n기존 설정을 사용합니다.\n", scope="common", source=0)])
+        rejected = self.correct(current, draft, code=3)
+        original = self.local("--review", "1", code=0)
+        self.assertEqual(original["review_ref"], current["review_ref"])
+        self.assertNotIn("manuscript", original)
+        return rejected["reason"]
+
     def test_an_unregistered_markdown_is_not_evidence_of_an_empty_wiki(self):
         guide = self.wiki / "policy.md"
         guide.write_bytes(b"# Team rules\n")
-        self.prepare()
-        self.assertEqual(self.query()["reason"], "registration_unclear")
+        self.assertEqual(self.blocked_registration(), "registration_unclear")
         self.assertEqual(list(self.wiki.iterdir()), [guide])
 
     def test_ignored_future_path_prevents_both_writes(self):
         (self.wiki / ".gitignore").write_bytes(b"map.json\n")
-        self.prepare()
-        self.assertEqual(self.query()["reason"], "wiki_target_excluded")
+        self.assertEqual(self.blocked_registration(), "wiki_target_excluded")
         self.assertFalse(self.mapping.exists())
         self.assertFalse(self.document.exists())
 
@@ -184,14 +188,12 @@ class RegistrationCommandTests(RequirementsFixture, unittest.TestCase):
         self.wiki.mkdir()
         self.connect_wiki(self.wiki)
         self.args[4:4] = ["--exclude", str(self.wiki / "REQUIREMENTS.md")]
-        self.prepare()
-        self.assertEqual(self.query()["reason"], "wiki_target_excluded")
+        self.assertEqual(self.blocked_registration(), "wiki_target_excluded")
         self.assertEqual(list(self.wiki.iterdir()), [])
 
     def test_code_requirement_outside_selected_scope_prevents_a_second_copy(self):
         (self.root / "REQUIREMENTS.md").write_bytes(b"# Code requirements\n")
-        self.prepare()
-        self.assertEqual(self.query()["reason"], "registration_unclear")
+        self.assertEqual(self.blocked_registration(), "registration_unclear")
         self.assertEqual(list(self.wiki.iterdir()), [])
 
     def test_edited_index_during_interruption_prevents_old_registration(self):
