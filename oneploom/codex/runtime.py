@@ -52,7 +52,7 @@ def prepare_launch(root, connection, *, operation, session=None, arguments=(), c
         except FileNotFoundError:
             continue
         state_directories.append((path, directory_identity(path)))
-    options = parse_options(arguments, root=root, wiki_root=connection.wiki_root,
+    options = parse_options(arguments, root=root, wiki_root=connection.wiki_root, resume=operation == "resume",
                             cwd=Path.cwd() if cwd is None else cwd,
                             state_directories=tuple(path for path, _ in state_directories))
     installation = discover_codex(explicit_path=codex_path, saved_path=connection.codex_path)

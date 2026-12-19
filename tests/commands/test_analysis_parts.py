@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from oneploom.wiki import details
+from oneploom.wiki import manuscript
 from tests.commands.requirements_fixture import RequirementsFixture
 
 
@@ -18,143 +18,141 @@ class AnalysisPartsTests(RequirementsFixture, unittest.TestCase):
     def respond(self, *args):
         schema, prompt = args[-2:]
         self.assertNotIn(b"EXCLUDED_", prompt)
-        requirements = "source_checks" in schema["properties"]
-        start = b'{"sources":' if requirements else b'{"targets":'
-        data = json.loads(prompt[prompt.index(start):])
-        source, = data["sources"]
-        n = source["source"]
-        self.calls.append(n)
-        if schema == details.ROUTING:
-            return {"routes": [dict(target=row["target"], owner=0, reason="계약 확인",
-                                    sources=[n], related=[n], standalone=False,
-                                    status="needed" if i == 0 else "insufficient")
-                               for i, row in enumerate(data["targets"])]}, {"input_tokens": 3}
-        allowed = schema["properties"]["items"]["items"]["properties"]["basis"]["enum"]
-        self.assertEqual("documented" in allowed, source["root"] == "wiki")
-        self.assertEqual("observed" in allowed, source["root"] == "code")
-        item = {"basis": "observed" if n == 1 else "documented",
-                "statement": f"{n}번의 시간은 100밀리초입니다.",
-                "evidence": [{"source": n, "line": n, "quote": "100"}]}
-        if requirements:
-            return {"items": [item], "source_checks": []}, {"input_tokens": 4}
-        return {"items": [dict(item, related=[n])]}, {"input_tokens": 5}
+        data = json.loads(prompt[prompt.index(b'{"allow_features"'):])
+        if schema == manuscript.REPORT:
+            source, = data["sources"]
+            self.calls.append(source["source"])
+        else:
+            self.calls.append("review" if "draft" in data else "write")
+            self.assertEqual({s["source"] for s in data["sources"]}, {1, 2})
+            self.assertEqual(len(data["reports"]), 2)
+        return super().respond(*args)
 
-    def test_requirements_selection_and_document_in_one_approval(self):
-        self.args.remove("--requirements")
-        offer = self.query()
-        self.assertEqual(offer["parts"], 2)
-        self.assertIn("여러 번", offer["conditions"])
-        self.assertEqual(self.calls, [])
-        result = self.query("--approve-analysis", offer["analysis_ref"], code=0)
-        self.assertEqual(self.calls, [1, 2] * 3)
-        self.assertEqual(result["details"]["run_usage"]["requests"], 6)
-        self.assertEqual(result["details"]["run_usage"]["input_tokens"], 24)
-        document, = result["details"]["documents"]
-        self.assertEqual([i["related"] for i in document["items"]], [[1], [2]])
-        with self.tx() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM reconstruction_parts").fetchone()[0], 0)
-        self.assertEqual(self.query(code=0)["details"]["run_usage"]["requests"], 0)
-        self.assertEqual(len(self.calls), 6)
+    def test_both_mappings_deliver_the_actual_draft_and_no_other_sources(self):
+        notice = self.query()
+        self.assertEqual((notice["parts"], notice["requests"]), (2, 4))
+        result = self.query("--approve-analysis", notice["analysis_ref"], code=0)
+        self.assertEqual(result["usage"]["requests"], 4)
+        self.assertEqual(result["usage"]["input_tokens"], 180)
+        self.assertEqual(self.calls, [1, 2, "write", "review"])
+        self.assertTrue(self.query(code=0)["reused"])
+        self.assertEqual(self.send.call_count, 4)
 
-    def test_lost_part_retries_only_the_unconfirmed_request(self):
+    def test_lost_part_requires_new_consent_and_retries_exactly_that_part(self):
+        def interrupt(*args):
+            if len(self.calls) == 1:
+                raise KeyboardInterrupt
+            return self.respond(*args)
+
+        self.send.side_effect = interrupt
+        first = self.query()["analysis_ref"]
+        self.query("--approve-analysis", first, code=4)
+        self.assertEqual(self.query()["reason"], "analysis_pending")
+        self.send.side_effect = self.respond
+        consent = self.query("--retry")
+        self.assertEqual(consent["progress"]["received"], 1)
+        self.assertNotEqual(first, consent["analysis_ref"])
+        self.assertEqual(self.query("--retry", "--approve-analysis", first)["reason"], "analysis_changed")
+        self.assertEqual(self.query("--retry", "--approve-analysis", consent["analysis_ref"])["reason"], "analysis_paused")
+        self.assertEqual(self.calls, [1, 2])
+        self.assertEqual(self.query("--retry")["reason"], "retry_unavailable")
+        self.assertEqual(self.analyze()["usage"]["requests"], 4)
+        self.assertEqual(self.calls, [1, 2, "write", "review"])
+        self.assertEqual(self.send.call_count, 5)
+
+    def test_invalid_citation_in_final_review_does_not_repeat_writing(self):
+        def invalid(*args):
+            response, cost = self.respond(*args)
+            if self.calls[-1] == "review":
+                return self.result([self.page(ref=999)]), cost
+            return response, cost
+
+        self.send.side_effect = invalid
+        response = self.query("--approve-analysis", self.query()["analysis_ref"])
+        self.assertEqual(response["reason"], "invalid_manuscript")
+        self.assertIn("--retry", response["message"])
+        self.assertIn("45", response["message"])
+        self.send.side_effect = self.respond
+        retry = self.query("--retry")
+        self.assertEqual(retry["progress"]["received"], 3)
+        result = self.query("--retry", "--approve-analysis", retry["analysis_ref"], code=0)
+        self.assertEqual(result["manuscript"], self.final)
+        self.assertEqual(self.calls, [1, 2, "write", "review", "review"])
+
+    def test_pause_while_writing_reuses_all_completed_steps(self):
+        def pause(*args):
+            response = self.respond(*args)
+            if self.calls[-1] == "write":
+                with patch.object(self, "args", self.args[:3]):
+                    self.assertEqual(self.query("--resume", "1", "--pause", code=0)["status"], "pause_requested")
+            return response
+
+        self.send.side_effect = pause
+        failed = self.query("--approve-analysis", self.query()["analysis_ref"])
+        self.assertEqual(failed["reason"], "analysis_paused")
+        with patch.object(self, "args", self.args[:3]):
+            response = self.query("--resume", "1")
+            self.assertEqual(response["progress"]["received"], 3)
+            self.assertFalse(response["progress"]["pending"])
+        self.assertEqual(self.analyze()["manuscript"], self.final)
+        self.assertEqual(self.calls, [1, 2, "write", "review"])
+
+    def test_corrupted_first_analysis_does_not_reach_the_writer(self):
         def interrupt(*args):
             if self.calls:
                 raise KeyboardInterrupt
             return self.respond(*args)
 
         self.send.side_effect = interrupt
-        ref = self.query()["analysis_ref"]
-        self.query("--approve-analysis", ref, code=4)
-        self.assertEqual(self.query()["reason"], "analysis_pending")
-        self.send.side_effect = self.respond
-        consent = self.query("--retry")
-        self.assertEqual(consent["progress"]["received"], 1)
-        result = self.query("--retry", "--approve-analysis", consent["analysis_ref"], code=0)
-        self.assertEqual(len(result["items"]), 2)
-        self.assertEqual(result["usage"]["requests"], 2)
-        self.assertEqual(result["usage"]["input_tokens"], 8)
-        self.assertEqual(self.calls, [1, 2])
-        self.assertEqual(self.send.call_count, 3)
-
-    def test_invalid_link_reports_cost_and_retries_only_the_failed_part(self):
-        def invalid(*args):
-            response, cost = self.respond(*args)
-            if len(self.calls) == 2:
-                response["source_checks"].append({
-                    "role": "context", "related": [], "reason": "PRIVATE_REPLY",
-                    "evidence": response["items"][0]["evidence"][0]})
-            return response, cost
-
-        self.send.side_effect = invalid
-        failure = self.query("--approve-analysis", self.query()["analysis_ref"])
-        self.assertEqual(failure["stage"], "analysis_rejected")
-        self.assertEqual(failure["progress"]["received"], 1)
-        self.assertIn("1/2", failure["message"])
-        self.assertIn("--retry", failure["message"])
-        self.assertEqual(failure["usage"]["input_tokens"], 8)
-        self.assertIn("미확인", failure["message"])
-        self.assertNotIn("PRIVATE_REPLY", str(failure))
-        self.assertEqual(self.query()["reason"], "analysis_pending")
-        offer = self.query("--retry")
-        result = self.query("--retry", "--approve-analysis", offer["analysis_ref"], code=0)
-        self.assertEqual(self.calls, [1, 2, 2])
-        self.assertEqual(len(result["items"]), 2)
-
-    def test_all_parts_without_evidence_remain_reviewable_without_another_send(self):
-        self.send.side_effect = lambda *_: ({"items": [], "source_checks": []}, {"input_tokens": 3})
-        ref = self.query()["analysis_ref"]
-        result = self.query("--approve-analysis", ref, code=0)
-        self.assertEqual(result["items"], [])
-        self.assertEqual(result["completion"]["status"], "needs_review")
-        self.assertEqual(len(result["review"]["uncited_sources"]), 2)
-        self.args = self.args[:3]
-        reviewed = self.query("--review", "1", code=0)
-        self.assertEqual(reviewed["usage"]["input_tokens"], 6)
+        self.query("--approve-analysis", self.query()["analysis_ref"], code=4)
+        with self.tx(write=True) as db:
+            db.execute("UPDATE reconstruction_parts SET result='{}' WHERE part=1")
+        retry = self.query("--retry")
+        self.assertEqual(self.query("--retry", "--approve-analysis", retry["analysis_ref"])["reason"], "analysis_changed")
         self.assertEqual(self.send.call_count, 2)
 
-    def test_resumed_selection_counts_only_new_requests_in_current_run(self):
-        self.args.remove("--requirements")
+    def test_large_reports_pause_after_first_pass_and_preserve_the_draft(self):
+        def respond(*args):
+            schema, prompt = args[-2:]
+            data = json.loads(prompt[prompt.index(b'{"allow_features"'):])
+            result, cost = RequirementsFixture.respond(self, *args)
+            if schema == manuscript.REPORT:
+                result["findings"] = "item\n" * 16000
+            else:
+                self.assertEqual(len(data["reports"]), 1)
+                self.calls.append(data["window"]["first"])
+                self.assertEqual({s["source"] for s in data["sources"]}, {1, 2})
+                if len(self.calls) == 1:
+                    with patch.object(self, "args", self.args[:3]):
+                        self.query("--resume", "1", "--pause", code=0)
+                else:
+                    self.assertEqual(data["draft"], self.final)
+            return result, cost
 
-        def interrupt(*args):
-            if len(self.calls) == 3:
-                raise KeyboardInterrupt
-            return self.respond(*args)
-
-        self.send.side_effect = interrupt
-        self.query("--approve-analysis", self.query()["analysis_ref"], code=4)
-        self.send.side_effect = self.respond
-        offer = self.query("--retry")
-        result = self.query("--retry", "--approve-analysis", offer["analysis_ref"], code=0)
-        self.assertEqual(result["details"]["routing_usage"]["input_tokens"], 6)
-        self.assertEqual(result["details"]["run_usage"]["requests"], 1)
-        self.assertEqual(result["details"]["run_usage"]["input_tokens"], 3)
-        self.assertEqual(result["details"]["remaining"], [1])
+        self.send.side_effect = respond
+        notice = self.query()
+        self.assertEqual((notice["requests"], notice["max_requests"]), (4, 6))
+        self.assertEqual(self.query("--approve-analysis", notice["analysis_ref"])["reason"], "analysis_paused")
+        self.assertEqual(self.query()["progress"]["received"], 3)
+        self.assertEqual(self.analyze()["usage"]["requests"], 6)
         self.assertEqual(self.calls, [1, 2, 1, 2])
+        self.assertTrue(self.query(code=0)["reused"])
+        self.assertEqual(self.send.call_count, 6)
 
-    def test_pause_and_continue_do_not_treat_a_confirmed_response_as_lost(self):
-        def pause(*args):
-            saved = self.args
-            self.args = saved[:3]
-            try:
-                result = self.query("--resume", "1", "--pause", code=0)
-                self.assertEqual(result["status"], "pause_requested")
-            finally:
-                self.args = saved
-            return self.respond(*args)
+    def test_cannot_fit_one_report_is_not_an_unanswered_attempt(self):
+        def too_large(*args):
+            result, cost = RequirementsFixture.respond(self, *args)
+            result["findings"] = "한계\n" * 25000
+            return result, cost
 
-        self.send.side_effect = pause
-        ref = self.query()["analysis_ref"]
-        self.assertEqual(self.query("--approve-analysis", ref)["reason"], "analysis_paused")
-        self.assertEqual(self.calls, [1])
-        saved = self.args
-        self.args = saved[:3]
-        item, = self.query("--resume", code=0)["records"]
-        self.assertEqual(item["progress"]["received"], 1)
-        self.assertEqual(self.query("--resume", "1")["required"], "continue_analysis")
-        self.args = saved
-        self.assertEqual(self.query("--approve-analysis", ref)["reason"], "analysis_changed")
-        self.send.side_effect = self.respond
-        offer = self.query()
-        self.assertEqual(offer["progress"]["received"], 1)
-        self.query("--approve-analysis", offer["analysis_ref"], code=0)
-        self.assertEqual(self.calls, [1, 2])
+        self.send.side_effect = too_large
+        self.assertEqual(self.query("--approve-analysis", self.query()["analysis_ref"])["reason"], "split_required")
+        self.assertEqual(self.query()["reason"], "split_required")
+        self.assertEqual(self.query("--retry")["reason"], "split_required")
+        self.args = self.args[:3]
+        visible = self.query("--resume", "1")
+        self.assertEqual(visible["required"], "split_required")
+        self.assertTrue(visible["progress"]["blocked"])
+        self.assertFalse(visible["progress"]["pending"])
+        self.assertIn("--scope", visible["message"])
+        self.assertEqual(self.send.call_count, 2)

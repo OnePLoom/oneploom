@@ -11,7 +11,7 @@ from oneploom.codex.analysis import Policy
 from oneploom.errors import Problem
 from oneploom.platforms.windows import files
 from oneploom.projects import git
-from oneploom.wiki import details, requirements
+from oneploom.wiki import manuscript
 from tests.commands.test_reconstruction_plan import CATALOG
 from tests.projects.fixtures import ConnectionFixture
 from tests.test_cli import Terminal
@@ -47,15 +47,44 @@ class RequirementsFixture(ConnectionFixture):
             self.enterContext(patch("oneploom.commands." + name + ".discover_codex", return_value="test"))
         self.policy = self.enterContext(patch("oneploom.codex.analysis.inspect_policy",
                                               return_value=Policy("policy", ("Codex 공통 AGENTS.md",))))
-        self.candidate = {"source_checks": [], "items": [{"basis": "observed", "statement": "시간을 100으로 설정합니다.",
-                                     "evidence": [{"source": 1, "line": 1, "quote": "limit = 100"}]}]}
-        self.send = self.enterContext(patch("oneploom.codex.analysis.analyze",
-                                            return_value=(self.candidate, {"input_tokens": 135})))
+        self.final = self.result([self.page()])
+        self.send = self.enterContext(patch("oneploom.codex.analysis.analyze", side_effect=self.respond))
 
-    def assert_document_request(self, schema, prompt):
-        # 문서별 실제 전송 범위에 맞는 응답 형식을 골랐는지 대조한다.
-        data = json.loads(prompt[prompt.index(b'{"targets":'):])
-        self.assertEqual(schema, requirements.evidence_schema(details.DOCUMENT, data["sources"]))
+    @staticmethod
+    def page(text="# Api\n- 기본 조건\n", *, source=2, scope="primary", role="requirements", parent="", ref=1):
+        return {"source": source, "role": role, "scope": scope, "parent": parent, "markdown": text, "detail_roles": [],
+                "evidence": [{"source": ref, "line": 1}]}
+
+    @staticmethod
+    def result(pages, *, questions=(), remaining=(), outside=()):
+        return {"pages": pages, "questions": list(questions), "review": "선택한 근거와 대조했습니다.",
+                "review_evidence": [], "limitations": [],
+                "remaining": list(remaining), "outside": list(outside)}
+
+    def respond(self, installation, options, directory, choice, schema, prompt):
+        if schema == manuscript.REPORT:
+            body = json.loads(prompt[prompt.index(b'{"allow_features"'):])
+            result = {"findings": "분석한 조건", "evidence": [
+                {"source": s["source"], "line": s["first"]} for s in body["sources"] if s["text"].strip()]}
+        else:
+            self.assertEqual(schema, manuscript.MANUSCRIPT)
+            result = self.final
+        return result, {"input_tokens": 45, "output_tokens": 15}
+
+    def analyze(self):
+        return self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
+
+    def correct(self, review, changed, *, mode="--review", code=0, withdraw=()):
+        data = {"review_ref": review["review_ref"], "manuscript": changed}
+        if withdraw:
+            data["withdraw_pages"] = list(withdraw)
+        return self.query(mode, str(review["record"]["id"]), "--input", "-", code=code, body=json.dumps(data))
+
+    def approve_plan(self, plan, *, code=0):
+        body = {"plan_ref": plan["plan_ref"], "decision": "continue" if plan.get("continue_batch") else "approved"}
+        if not plan.get("continue_batch"):
+            body["evidence"] = {"channel": "agent", "response": "y"}
+        return self.query("--draft", str(plan["record"]), "--apply", "--input", "-", body=json.dumps(body), code=code)
 
     def workspace_only(self):
         """Codex가 허용한 프로젝트와 WIKI 밖의 상위 폴더는 열 수 없다."""
@@ -84,15 +113,3 @@ class RequirementsFixture(ConnectionFixture):
         for action in ("discover_codex", "read_model_catalog"):
             self.enterContext(patch("oneploom.commands.reconstruct." + action, side_effect=AssertionError(action)))
         self.policy.side_effect = AssertionError("local review must not inspect a Codex policy")
-
-    def reviewed_fixture(self):
-        code = self.candidate["items"][0]["evidence"][0]
-        wiki = {"source": 2, "line": 2, "quote": "100"}
-        self.candidate["items"].extend([
-            {"basis": "documented", "statement": "기본 시간은 100밀리초입니다.", "evidence": [wiki]},
-            {"basis": "unknown", "statement": "지연 시간은 미확인입니다.", "evidence": [code]},
-            {"basis": "inferred", "statement": "보정 적용 전 시간으로 보입니다.", "evidence": [code]},
-        ])
-        first = self.query("--approve-analysis", self.query()["analysis_ref"], code=0)
-        self.use_local_review()
-        return first

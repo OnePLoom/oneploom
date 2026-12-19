@@ -50,22 +50,17 @@ class BundleTests(unittest.TestCase):
 
     def test_restore_skill_explains_changes_and_separates_viewing_from_sending(self):
         body = bundle.assets()[".agents/skills/oneploom-reconstruct/SKILL.md"].decode()
-        for instruction in ("--scope PATH --chat --json", "mode: documents", "continuation", "held_for", "analysis_pending",
+        for instruction in ("--scope PATH --chat --json", "--document", "--requirements", "--exclude",
                             "복원 모델 목록 보여줘", "이번 복원만", "앞으로 이 대화", "Codex 설정에 다시",
-                            "--no-history", "--commit-notes", "커밋 제목과 본문", "--set-chat-model", "--approve-analysis", "--continue-analysis", "직접 요청",
-                            "--review 번호", "--review N --json", "--retry", "이번 재전송", "previous_attempts", "--recheck 번호", "recheck_of",
-                            "--input -", "review_ref", "confirm_remaining", "보류",
+                            "--no-history", "--commit-notes", "--set-chat-model", "--approve-analysis",
+                            "--continue-analysis", "직접 요청", "--review N --json", "--retry", "이번 재전송",
+                            "--recheck 번호", "--input -", "review_ref", "manuscript", "decision_evidence",
                             "--resume --json", "--resume N --json --input -", "번호 없이", "단위와 적용 시점",
-                            "continue_registration", "continue_batch", "document_draft", "registration.entries",
-                            "map.json", "--draft N --json", "--draft N --apply --json --input -",
-                            "plan_ref", "실제 승인", "review.questions", "source_check", '"action":"answer"', '"question":1',
-                            '"action":"schedule"', '"action":"replace"', "replacements", "승인해 저장한 WIKI",
-                            "$OutputEncoding", "UTF8Encoding", "feedback.answers",
-                            "feedback.draft", "from_candidate", "from_user", "`compare`", "verification_gap",
-                            "details.comparison", "missing_links", "conflicts",
-                            "review.source_checks", "outside_scope", "review.unresolved_items", "review.conflict_links", "review.uncited_sources",
-                            "followup.documents", "followup.verification",
-                            "context_action", "set_chat_model", "reset_chat_model", "별도 실행 승인"):
+                            "continue_batch", "registration.entries", "map.json", "--draft N --json",
+                            "--draft N --apply --json --input -", "plan_ref", "실제 승인", "questions",
+                            "detail_roles", "remaining", "outside", "질문 도구", "직접 최종 원고",
+                            "$OutputEncoding", "UTF8Encoding", "context_action", "set_chat_model",
+                            "reset_chat_model", "별도 실행 승인"):
             self.assertIn(instruction, body)
 
     def test_hooks_preserve_unrelated_handlers_and_reuse_inline_registration(self):

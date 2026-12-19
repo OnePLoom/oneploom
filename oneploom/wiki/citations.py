@@ -5,7 +5,6 @@ import re
 
 GUIDANCE = """각 자료의 text에서 비어 있지 않은 줄은 '원문 줄 번호|원문' 형식입니다.
 근거의 source는 자료 번호, line은 첫 | 왼쪽의 숫자입니다. 줄을 다시 세지 마세요.
-quote는 그 줄의 첫 | 오른쪽에서 짧은 구절을 그대로 복사하세요. 번호, 구분자, 다른 줄은 넣지 마세요.
 """
 
 
@@ -18,4 +17,12 @@ def numbered_lines(source):
 
 
 def numbered_sources(sources):
-    return [dict(s, text="".join(prefix + line for prefix, line in numbered_lines(s))) for s in sources]
+    """한 자료의 발췌문은 출처를 한 번만 싣는다. 건너뛴 줄에 새 번호를 매기지 않는다."""
+    records, fragments = {}, {}
+    for source in sources:
+        number = source["source"]
+        if number not in records:
+            records[number] = source
+            fragments[number] = []
+        fragments[number].extend(prefix + line for prefix, line in numbered_lines(source))
+    return [dict(source, text="".join(fragments[number])) for number, source in records.items()]

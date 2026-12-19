@@ -3,6 +3,7 @@
 from pathlib import PureWindowsPath
 
 from ..errors import Problem
+from ..harness import FOLLOWUP_HANDLER
 from ..platforms.windows.paths import windows_path
 from .mapping import Role
 
@@ -15,10 +16,11 @@ _TOOL_FOLDERS = {".agents", ".codex", ".claude", ".cursor", ".git", ".oneploom",
 
 
 def is_guidance(path):
-    parts = PureWindowsPath(path).parts
+    location = PureWindowsPath(path)
+    parts = location.parts
     name = parts[-1].casefold()
     folders = {part.casefold() for part in parts[:-1]}
-    return (name in _INSTRUCTIONS or bool(folders & _TOOL_FOLDERS)
+    return (location == PureWindowsPath(FOLLOWUP_HANDLER) or name in _INSTRUCTIONS or bool(folders & _TOOL_FOLDERS)
             or ("templates" in folders and name.endswith((*MARKDOWN_SUFFIXES, ".mdx"))))
 
 

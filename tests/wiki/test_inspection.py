@@ -18,8 +18,67 @@ from tests.projects.fixtures import ConnectionFixture
 
 
 class InputTests(unittest.TestCase):
+    def test_transfer_distinguishes_public_syntax_from_contact_and_device_data(self):
+        public = ('https://example.invalid/users/me', r'key = "\\u00e9\\u0020"', r'path = "\\n"',
+                  'token = event.identity()\nreturn token', 'import package::module', 'changed:: 1.2', '1.2.300.7')
+        for text in public:
+            with self.subTest(text=text):
+                self.assertIsNone(check_content(text.encode()))
+        for value in ("test@example.invalid", r"D:\Users\Example\note", "/home/example/data",
+                      "/Users/Example/document", "/mnt/d/notes", r"\\host\folder", "192.0.2.17",
+                      "[2001:db8::20]:80", "::1", "token = os.getenv('NAME', 'fallback')"):
+            with self.subTest(value=value):
+                body = ("token = event.identity()\n# " + value).encode()
+                self.assertEqual(check_content(body), Finding.SENSITIVE)
+        self.assertIsNone(check_content(b"test@example.invalid", local_only=True))
+        self.assertEqual(check_content(b"password=example", local_only=True), Finding.SENSITIVE)
+
+    def test_transfer_checks_escaped_identifiers_and_credential_forms(self):
+        for source in (r"\/home\/test\/data", "/root/.config/test", r"user\u0040example.invalid",
+                       "Authorization: example", "auth = example", "kind: Secret\nstringData:\n  name: example",
+                       'name,"password",role\r\nexample,example,reader', "account\tapi_key\nsample\tvalue",
+                       'cacheDirectory: "/srv/example/cache"', "APP_HOME=/opt/example",
+                       r"user\x40example.invalid", 'passwd: " example"', "--password sample",
+                       'Authorization: Basic ZDpw', '{"Authorization": "Bearer demo"}',
+                       "mailto:example%40example.invalid", "file://host/share/report",
+                       'headers("Authorization", "Bearer demo")', "Set-Cookie: id=example",
+                       '"test account"@example.invalid', 'team!@example.invalid',
+                       "headers['Authorization'] = 'Basic ZDpw'", 'h["Cookie"] = "id=example"',
+                       'config["apiKey"] = "example"', "cfg[ 'clientSecret' ] = 'example'",
+                       "<password>example</password>", 'dbPassword = ";example"',
+                       "token=event.identity();accessToken='example'", 'clientSecret=",example"',
+                       "secret=process.env.DEMO;password=example",
+                       "eyJhbGciOiJub25lIn0.e30.sample"):
+            with self.subTest(source=source):
+                self.assertEqual(check_content(source.encode()), Finding.SENSITIVE)
+        for source in (r'"heading\\n\\nsubheading"', "name --token", "password is required",
+                       'headers["Authorization"]', 'config["apiKey"] = os.getenv("KEY")',
+                       "dbPassword: " + "$" + "{DB_PASSWORD}", "<password></password>", "token: " + " " * 10000,
+                       "kind: SecretProviderClass", "name,role\nexample,reader", 'home: "https://example.invalid"',
+                       "def request(data, token, result):"):
+            with self.subTest(source=source):
+                self.assertIsNone(check_content(source.encode()))
+
+    def test_nested_secrets_and_private_links_are_checked_before_transfer(self):
+        for text in (r'{"body":"{\"password\":\"demo\"}"}', r'\"api_key\"%3A\"sample\"',
+                     'password = """\nexample\n"""', "secret = '''example'''", "password is 'example'",
+                     "--service-db-password example", "-Dpassword=test", "sessionCookie=example",
+                     "https://example.invalid/path?sv=one&sig=demo", "?X-Amz-Signature=sample",
+                     "?X-Goog-Signature=sample", "obsidian://open?vault=demo", r"%USERPROFILE%\Notes"):
+            with self.subTest(text=text):
+                self.assertEqual(check_content(text.encode()), Finding.SENSITIVE)
+
+    def test_only_the_complete_assembly_name_identifies_a_public_key_token_and_version(self):
+        display = '"Component.Core, Version=4.0.0.0, Culture=neutral, PublicKeyToken=0123456789abcdef"'
+        self.assertIsNone(check_content(("attribute(" + display + ")").encode()))
+        for text in (display[:-2] + '"', display[:-1] + ', Password=value"', "password = " + display,
+                     display + ' + "192.0.2.1"', 'PublicKeyToken=0123456789abcdef', 'Version=4.0.0.0'):
+            with self.subTest(text=text):
+                self.assertEqual(check_content(text.encode()), Finding.SENSITIVE)
+
     def test_comment_and_local_expressions_do_not_exempt_other_values(self):
         expressions = (" * Basic description of the interface", "// other basic properties of a class",
+                       "# Basic description of a class", "review: // Basic description of a class",
                        "for (String token : parts) {", "return (token == null ? 0 : token.size());",
                        "Object token = parser.readAs(Map.class);", "token = line.substring(start, end);")
         for source in expressions:
@@ -32,6 +91,20 @@ class InputTests(unittest.TestCase):
                        "token: abcdefgh", "access_token = item.read(name);", "* Basic description of the Bearer example-only"):
             with self.subTest(source=source):
                 self.assertEqual(check_content(source.encode()), Finding.SENSITIVE)
+
+    def test_basic_credentials_in_short_values_and_wrapped_descriptions(self):
+        descriptions = ('"""A basic overview of the interface\ncontinues here."""',
+                        '# This is a basic description\n# of the available settings.',
+                        '// Basic overview of the available settings',
+                        'A basic command handles arguments.', 'Basic list')
+        for text in descriptions:
+            with self.subTest(text=text):
+                self.assertIsNone(check_content(text.encode()))
+                self.assertEqual(check_content((text + " password=example").encode()), Finding.SENSITIVE)
+        for text in ("Basic YTo=", "# Basic YTpi in a comment", '"""Basic YTpi in a document."""',
+                     "Basic YTpi", "Bearer abc", "Basic Og==", "basic dTpw", "Authorization: Basic word"):
+            with self.subTest(text=text):
+                self.assertEqual(check_content(text.encode()), Finding.SENSITIVE)
 
     def test_inspection_and_history_are_explicit(self):
         for options in (["--inspect"], ["--history", "1"], ["--preview", "--history", "1"],
@@ -317,3 +390,10 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
         with patch("oneploom.wiki.inspection.MAX_INPUT_BYTES", 64):
             result = self.run_cli("--feature", "primary", code=3)
         self.assertEqual(result["findings"], {"unavailable": 1, "split_required": 1})
+
+    def test_inspect_identifies_a_line_that_cannot_be_sent_without_truncation(self):
+        report = self.source / "report.txt"
+        report.write_bytes(b"line\n" + b"[] " * 35000)
+        self.assertEqual(self.run_cli(code=3)["findings"], {"split_required": 1})
+        report.write_bytes(b"[]\n" * 35000)
+        self.assertEqual(self.run_cli()["findings"], {})

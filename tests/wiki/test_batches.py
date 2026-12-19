@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
-from oneploom.wiki import batches, features, requirements
+from oneploom.wiki import batches, manuscript
 
 
 def source(n, text, *, shared=False):
@@ -15,19 +15,63 @@ def source(n, text, *, shared=False):
 
 
 class BatchTests(unittest.TestCase):
-    def test_line_labels_are_visible_in_the_prompt_but_cannot_be_quoted(self):
-        original = source(1, "first\r\n\n \rleft|right")
-        prompt = batches.prompt([original]).decode()
-        sent, = json.loads(prompt[prompt.index('{"sources":'):])["sources"]
-        self.assertEqual(sent["text"], "10|first\r\n\n \r13|left|right")
-        ref = {"source": 1, "line": 13, "quote": "left|right"}
-        item = {"basis": "observed", "statement": "두 항목은 구분자로 나뉩니다.", "evidence": [ref]}
-        candidate = {"items": [item], "source_checks": []}
-        result = batches.check(candidate, [original])
-        self.assertEqual(result["items"][0]["evidence"], [{"source": 1, "line": 13}])
-        for invalid in (dict(ref, quote="13|left"), dict(ref, line=10), dict(ref, line=12)):
-            with self.subTest(invalid=invalid), self.assertRaises(Problem):
-                batches.check(dict(candidate, items=[dict(item, evidence=[invalid])]), [original])
+    def test_shared_configuration_keys_only_group_direct_uses_once(self):
+        files = [
+            dict(source(1, "a.timeout=20\na.mode=fast"), path="base.properties"),
+            source(2, "unrelated"),
+            dict(source(3, "a:\n  timeout: 30\n  mode: full\nb: yes"), path="profile.yml"),
+            source(4, '@ConfigurationProperties(prefix="a")'),
+            source(5, 'getProperty("b")'),
+            source(6, 'getProperty("a.mode")'),
+        ]
+        with patch.object(batches, "SOURCE_COUNT", 4):
+            groups = batches.partition(files)
+        self.assertEqual([[s["source"] for s in group] for group in groups], [[1, 3, 4, 6], [2, 5]])
+
+    def test_sparse_lines_preserve_numbers_without_making_the_gap_citable(self):
+        groups = [[source(1, "aa\r\nomitted\r\nbb")], [source(2, "cc\n")]]
+        request = manuscript.requests(groups, {})
+        next(request)
+        request.send({"findings": "a", "evidence": [{"source": 1, "line": i} for i in (12, 10, 12)]})
+        writer = request.send({"findings": "b", "evidence": []})
+        body = writer.prompt()
+        record, = json.loads(body[body.index(b'{"reports":'):])["sources"]
+        self.assertEqual(record["text"], "10|aa\r\n12|bb")
+        self.assertNotIn(b"omitted", body)
+        with self.assertRaises(Problem):
+            manuscript.validate({"source": 1, "line": 11}, manuscript.LOCATION, writer.sources)
+
+    def test_large_draft_only_splits_review_and_retains_each_previously_used_line(self):
+        groups = [[source(i, "row")] for i in range(1, 4)]
+        exchange = manuscript.requests(groups, {})
+        next(exchange)
+        for i in (1, 2, 3):
+            writer = exchange.send({"findings": str(i) * 43000, "evidence": [{"source": i, "line": 10}]})
+        self.assertEqual(len(writer.context["reports"]), 3)
+        self.assertNotIn("window", writer.context)
+        draft = {"review": "X" * 48000, "review_evidence": [{"source": 3, "line": 10}],
+                 "questions": ["시점 확인"], "pages": [{"evidence": [{"source": 1, "line": 10}]}]}
+        first = exchange.send(draft)
+        self.assertEqual(first.context["window"], {"first": 1, "last": 2, "total": 3})
+        self.assertEqual({s["source"] for s in first.sources}, {1, 2, 3})
+        updated = dict(draft, remaining=["next"])
+        last = exchange.send(updated)
+        self.assertEqual(last.context["draft"], updated)
+        self.assertEqual([s["source"] for s in last.sources], [1, 3])
+        self.assertEqual(last.context["window"]["first"], 3)
+        with self.assertRaises(StopIteration) as final:
+            exchange.send(updated)
+        self.assertEqual(final.exception.value, updated)
+
+    def test_only_numbered_sources_actually_shared_with_the_next_role_are_available(self):
+        groups = [[source(1, "first\nsecond\nthird\n")], [source(2, "note\n", shared=True)]]
+        evidence = {"source": 1, "line": 11}
+        selected = manuscript.references(groups, [{"evidence": [evidence]}, {"evidence": []}])
+        self.assertEqual([(s["source"], s["text"], s["first"]) for s in selected],
+                         [(1, "second\n", 11), (2, "note\n", 10)])
+        manuscript.validate(evidence, manuscript.LOCATION, selected)
+        with self.assertRaises(Problem):
+            manuscript.validate(dict(evidence, line=10), manuscript.LOCATION, selected)
 
     def test_long_utf8_file_keeps_line_boundaries_and_common_documents(self):
         original = source(1, "실행 시간 100밀리초\r\n" * 1000)
@@ -39,37 +83,20 @@ class BatchTests(unittest.TestCase):
         self.assertEqual("".join(s["text"] for s in parts), original["text"])
         self.assertEqual(parts[-1]["first"] + len(parts[-1]["text"].splitlines()), 1010)
         for group in groups:
-            prompt = batches.prompt(group).decode()
+            prompt = next(manuscript.requests([group], {})).prompt().decode()
             sent = json.loads(prompt[prompt.index('{"sources":'):])["sources"]
             self.assertLessEqual(len(json.dumps(sent, ensure_ascii=False, separators=(",", ":")).encode()), 1024)
             for part in sent:
                 self.assertTrue(part["text"].startswith(f"{part['first']}|"))
         self.assertIn(common, [s for group in groups for s in group])
         with self.assertRaises(Problem):
-            batches.check({"source_checks": [], "items": [{
-                "basis": "observed", "statement": "시간은 100밀리초입니다.",
-                "evidence": [{"source": 1, "line": 10, "quote": "100밀리초"}]}]}, [parts[-1]])
-
-    def test_one_citation_cannot_cover_a_later_segment_of_the_same_file(self):
-        original = source(1, "limit = 100\r\nsecond = 50\r")
-        first = source(1, "limit = 100\r\n")
-        last = dict(source(1, "second = 50\r"), first=11)
-        common = source(2, "public rule", shared=True)
-        saved = {"items": [{"basis": "observed", "evidence": [{"source": 1, "line": 10}]}],
-                 "source_checks": [{"evidence": {"source": 2, "line": 10}}]}
-        groups = [[first, common], [last, common]]
-        result = requirements.Materials([original, common]).review_summary(saved, [], groups=groups)
-        self.assertEqual(result["source_count"], 3)
-        self.assertEqual(result["uncited_sources"], [{"root": "code", "path": original["path"], "first": 11, "last": 11}])
-        self.assertIn("미인용 자료 번호: 1", batches.prompt(groups[1], prior=saved).decode())
-        self.assertEqual(batches._visible(saved, groups[0]), [1])
-        self.assertEqual(batches._visible(saved, groups[1]), [])
+            manuscript.validate({"source": 1, "line": 10}, manuscript.LOCATION, [parts[-1]])
 
     def test_large_aggregate_is_not_one_request_or_silent_truncation(self):
         sources = [source(n, "period = 100\n" * 245000) for n in range(1, 4)]
         groups = batches.partition(sources)
         self.assertGreater(len(groups), 3)
-        self.assertTrue(all(len(batches.prompt(g)) <= batches.PROMPT_BYTES for g in groups))
+        self.assertTrue(all(len(next(manuscript.requests([g], {})).prompt()) <= batches.PROMPT_BYTES for g in groups))
         self.assertEqual("".join(s["text"] for group in groups for s in group), sources[0]["text"] * 3)
         with self.assertRaises(Problem):
             batches.partition([source(1, "a" * batches.SOURCE_BYTES)])
@@ -80,75 +107,3 @@ class BatchTests(unittest.TestCase):
         with patch.object(batches, "SOURCE_BYTES", 1024):
             groups = batches.partition([code, common])
         self.assertEqual(groups, [[code], [common]])
-
-    def test_one_blocked_target_does_not_disappear_or_stop_an_independent_target(self):
-        goals = [{"target": n, "existing": []} for n in (1, 2)]
-        parts = [{"routes": [dict(target=n, owner=0, standalone=False,
-                                  status="blocked" if n == 1 and i == 2 else "needed",
-                                  sources=[i], related=[n], reason="충돌" if i == 2 else "보강")
-                             for n in (1, 2)]} for i in (1, 2)]
-        for rows in (parts, parts[::-1]):
-            first, second = batches.combine_routes(rows, goals, [source(1, "a"), source(2, "b")])["routes"]
-            self.assertEqual((first["status"], first["reason"]), ("blocked", "충돌"))
-            self.assertEqual(second["status"], "needed")
-            self.assertEqual(second["sources"], [1, 2])
-
-    def test_feature_parent_needs_consistent_evidence_and_never_creates_recursive_routes(self):
-        flow = dict(name="flow", parent="group", related=[1])
-        for bad in ("flow", "../group", "aux", "templates", "common", [], None):
-            with self.subTest(parent=bad), self.assertRaises(Problem):
-                features.check([dict(flow, parent=bad)], {1})
-        for other in ("flow", "higher"):
-            groups = [flow, dict(name="group", parent=other, related=[2])]
-            self.assertEqual(features.layout(features.combine([{"features": groups}])), {})
-        second = dict(name="other", parent="group", related=[2])
-        siblings = features.combine([{"features": [flow, second]}])
-        self.assertEqual(features.layout(siblings), {"flow": "group", "other": "group"})
-        parts = [{"features": [flow, second]}, {"features": [dict(flow, parent="another", related=[3])]}]
-        for order in (parts, parts[::-1]):
-            combined = features.combine(order)
-            self.assertEqual([group["name"] for group in combined], ["other"])
-            self.assertEqual(features.layout(combined), {})
-        jobs = [{"targets": [{"role": "contract"}], "items": [{"related": [1, 2]}, {"related": [1]}]}]
-        routed = features.distribute(jobs, [flow, second])
-        self.assertEqual(set(routed), {"group", "flow"})
-        self.assertEqual(routed["group"][0]["items"], [{"related": [1, 2]}])
-
-    def test_feature_groups_follow_visible_numbers_not_paths_or_batch_order(self):
-        group = {"name": "first-flow", "related": [1, 2]}
-        features.check([group], {1, 2})
-        for invalid in ("../code", "NUL", "com1", "common", "first.md", "x" * 49):
-            with self.subTest(name=invalid), self.assertRaises(Problem):
-                features.check([dict(group, name=invalid)], {1, 2})
-        for numbers in ([], [1, 1], [3], [True]):
-            with self.subTest(numbers=numbers), self.assertRaises(Problem):
-                features.check([dict(group, related=numbers)], {1, 2})
-        second = {"name": "other", "related": [2, 3]}
-        with self.assertRaises(Problem):
-            features.check([group, second], {1, 2, 3})
-        parts = [{"routes": [], "features": [g]} for g in (group, second)]
-        for rows in (parts, parts[::-1]):
-            groups = batches.combine_routes(rows, [], [])["features"]
-            self.assertEqual(groups, [dict(group, related=[1]), dict(second, related=[3])])
-            items = [{"related": ids} for ids in ([1], [3], [1, 3], [2], [])]
-            jobs = features.distribute([{"targets": [{"scope": "common"}], "items": items}], groups)
-            self.assertEqual(jobs["common"][0]["items"], items[2:])
-            self.assertEqual(jobs["first-flow"][0]["items"], items[:1])
-            self.assertEqual(jobs["other"][0]["items"], items[1:2])
-
-    def test_multiple_document_owners_are_held_instead_of_overwritten(self):
-        goals = [{"target": 1, "existing": []}]
-        rows = [{"routes": [dict(target=1, owner=n, standalone=False, status="needed", sources=[n],
-                                 related=[n], reason="기존 글 보강")]} for n in (1, 2)]
-        merged, = batches.combine_routes(rows, goals, [source(1, "a"), source(2, "b")])["routes"]
-        self.assertEqual((merged["owner"], merged["status"]), (0, "blocked"))
-        self.assertEqual(merged["related"], [1, 2])
-
-    def test_repeated_coordinates_merge_but_distinct_claims_survive(self):
-        item = dict(statement="거부합니다.", basis="observed", evidence=[{"source": 2, "line": 1}])
-        check = dict(role="context", evidence={"source": 3, "line": 10}, related=[1], reason="단위")
-        result = batches.combine_items([{"items": [item], "source_checks": [check]},
-                                        {"items": [dict(item, statement="허용합니다."), item],
-                                         "source_checks": [check]}])
-        self.assertEqual(len(result["items"]), 2)
-        self.assertEqual([r["related"] for r in result["source_checks"]], [[1], [2]])

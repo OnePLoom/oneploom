@@ -1,5 +1,6 @@
 """사용자가 선택한 현재 원문과 선택적 코드 이력을 로컬에서만 검사한다."""
 
+from collections import Counter
 from dataclasses import dataclass
 import os
 from pathlib import PureWindowsPath
@@ -7,6 +8,7 @@ from pathlib import PureWindowsPath
 from ..errors import Problem
 from ..platforms.windows.files import FileObservation, observe_stream, protected_file
 from ..projects.git import GitQuery
+from . import batches, requirements
 from .history import HistoryCheck, check_history
 from .screening import Finding, MAX_INPUT_BYTES, check_content, suspect_text
 from .sections import SectionCheck, check_sections, selected_excerpts
@@ -27,6 +29,20 @@ class FileCheck:
 class Inspection:
     files: tuple[FileCheck, ...]
     history: HistoryCheck | None
+
+    @property
+    def withheld(self):
+        """다른 근거만 쓸 수 있는 경우에도 보류한 현재 파일과 이력은 계속 제외한다."""
+        counts = Counter()
+        for item in self.files:
+            if not item.finding:
+                continue
+            if item.entry.root != "code" or item.finding not in (
+                    Finding.SENSITIVE, Finding.BINARY, Finding.ENCODING, Finding.LARGE):
+                # 기존 문서나 읽기 상태를 확인하지 못한 채 덮어쓸 수 없다.
+                return {}
+            counts[item.finding] += 1
+        return dict(counts)
 
 
 def _changed():
@@ -60,7 +76,7 @@ def _check_file(root, entry, document, prepare, collect, history=None):
             raise _changed() from error
         return FileCheck(entry, None, Finding.UNAVAILABLE)
     finding, sections = _screen(document, body)
-    if finding or not prepare:
+    if finding or (not prepare and entry.root != "code"):
         return FileCheck(entry, None if finding else observation, finding, sections)
     # 현재 파일의 관측은 그대로 유지한다. 이전 검토의 줄 번호와 인용 대조에만 원문을 쓴다.
     if history is not None:
@@ -73,6 +89,12 @@ def _check_file(root, entry, document, prepare, collect, history=None):
     # 공통 파일을 여러 기능이 가리켜도 같은 줄은 한 번만 준비한다. 원문은 결과에 보관하지 않는다.
     size = count = 0
     for part in selected_excerpts(body, document, sections):
+        # 실제 자료 번호는 다른 파일을 점검한 뒤 정해진다. 점검과 복원에 같은 상한을 쓴다.
+        if entry.root == "code" and not batches.fits_lines(
+                requirements.current_source(entry, part, requirements.MAX_INPUT_BYTES)):
+            return FileCheck(entry, None, Finding.LARGE)
+        if not prepare:
+            continue
         size += len(part.text.encode("utf-8"))
         count += 1
         if collect is not None:

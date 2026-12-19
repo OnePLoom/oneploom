@@ -11,7 +11,7 @@ from ..plans.review import read_review, save_review
 from ..plans.store import prepare_plan
 from ..platforms.windows.files import FileObservation, observe_stream, protected_file
 from ..state.database import inspect_database
-from ..wiki.registration import MAP_CHANGE, REQUIREMENTS_PATH
+from ..wiki.registration import MAP_CHANGE
 from ..wiki.screening import MAX_INPUT_BYTES
 from .edit_records import EditPhase, FileEditJournal, observation
 from .editing import read_before_image
@@ -28,8 +28,9 @@ def _read_backup(journal, intent, progress):
 
 
 def _source_changed():
-    return Problem("resume_source_changed", "복원으로 저장한 문서와 현재 원문이 다릅니다. 문서와 검토 의견을 "
-                   "보존했습니다. 현재 내용과 달라진 범위를 확인한 뒤 요구사항을 다시 검토하세요.", 3)
+    return Problem("resume_source_changed", "저장 후 편집한 문서가 있어 이전 승인으로 덮어쓰지 않았습니다. "
+                   "기존 문서와 검토 의견은 그대로입니다. 같은 범위로 새 복원을 요청하고 "
+                   "현재 문서와 이전 답변을 대조한 다음 변경안을 확인하세요.", 3)
 
 
 @dataclass(frozen=True)
@@ -39,7 +40,6 @@ class DocumentHistory:
     intent: dict
     progress: dict
     latest: FileObservation
-    answers: dict
     registrations: frozenset[tuple[str, str, str, tuple[str, ...]]]
 
     def original(self, current, body=None):
@@ -93,63 +93,17 @@ class InterruptedAmendment:
         return request == self.request and all(self.intent.get(k) == v for k, v in expected.items())
 
 
-@dataclass(frozen=True)
-class InterruptedRegistration:
-    awaiting_registration = True
-    document: InterruptedAmendment
-    index: InterruptedAmendment
-    saved: FileObservation | None
-
-    def original(self, current, body=None):
-        """이번 승인으로 직접 만든 본문만 이전 분석 입력에서 뺀다."""
-        if not self.saved:
-            self._check_created(self.document, current)
-        elif self.saved != current:
-            raise _source_changed()
-        return None
-
-    @staticmethod
-    def _check_created(edit, current):
-        created = edit.progress.get("created")
-        if current is None and not created:
-            return
-        if current is None or not created:
-            raise _source_changed()
-        first = observation(created)
-        if (current.file_id, current.identity) != (first.file_id, first.identity):
-            raise _source_changed()
-        if current != first and (current.sha256, current.size) != (edit.intent["after_sha256"], edit.intent["after_size"]):
-            raise _source_changed()
-
-    def index_before(self, current, body):
-        edit = self.index
-        if not edit.intent["before"]:
-            self._check_created(edit, current)
-            return None, None
-        before = observation(edit.intent["before"])
-        if current == before:
-            return before, body
-        if (current is None or edit.progress["phase"] != EditPhase.WRITING
-                or (current.identity, current.file_id) != (before.identity, before.file_id)
-                or (current.sha256, current.size) != (edit.intent["after_sha256"], edit.intent["after_size"])):
-            raise _source_changed()
-        return before, _read_backup(edit.journal, edit.intent, edit.progress)
-
-
-def _registration(db, store, state, rows):
-    """한 승인 안의 두 파일을 함께 확인한다. 첫 파일만 저장돼도 작업은 미완료다."""
-    if len(rows) != 2 or rows[0][0] != rows[1][0] or rows[0][1] != "requirements":
+def _check_created(edit, current):
+    created = edit.progress.get("created")
+    if current is None and not created:
+        return
+    if current is None or not created:
         raise _source_changed()
-    edits = []
-    for attempt, change, raw_intent, progress, _, request in rows:
-        journal = FileEditJournal(state, store.db_id, attempt, change)
-        intent = json.loads(raw_intent)
-        journal.check_approval(db, store.root, intent)
-        edits.append(InterruptedAmendment(journal, json.loads(request), intent, json.loads(progress)))
-    saved = json.loads(rows[0][4]) if rows[0][4] else None
-    if saved and saved["status"] != EditPhase.APPLIED:
+    first = observation(created)
+    if (current.file_id, current.identity) != (first.file_id, first.identity):
         raise _source_changed()
-    return InterruptedRegistration(*edits, observation(saved["file"]) if saved else None)
+    if current != first and (current.sha256, current.size) != (edit.intent["after_sha256"], edit.intent["after_size"]):
+        raise _source_changed()
 
 
 @dataclass(frozen=True)
@@ -169,7 +123,7 @@ class BatchSource:
         if self.saved and self.saved != current:
             raise _source_changed()
         if not intent["before"]:
-            InterruptedRegistration._check_created(self.edit, current)
+            _check_created(self.edit, current)
             return None, None
         first = observation(intent["before"])
         if current == first and not self.saved:
@@ -210,6 +164,8 @@ def _batch(db, store, state, rows, histories):
         saved = json.loads(result) if result else None
         if saved and saved["status"] != EditPhase.APPLIED:
             raise _source_changed()
+        if not saved and change != MAP_CHANGE and intent["before"]:
+            edit.inspect()
         path = PureWindowsPath(intent["path"])
         source = BatchSource(edit, observation(saved["file"]) if saved else None, histories.get(path))
         entries[change] = source
@@ -236,26 +192,17 @@ def document_history(store, record, *, draft=False):
         if draft and rows and rows[-1][4] is None and json.loads(rows[-1][5]).get("document_batch"):
             start = next(i for i, row in enumerate(rows) if row[0] == rows[-1][0])
             rows, batch = rows[:start], rows[start:]
-        elif draft and rows and rows[-1][1] == MAP_CHANGE and rows[-1][4] is None:
-            interrupted = _registration(db, store, state, rows[-2:])
-            if interrupted.saved or "created" in interrupted.document.progress:
-                histories[PureWindowsPath(REQUIREMENTS_PATH)] = interrupted
-            rows = rows[:-2]
         for attempt, change, raw_intent, raw_progress, raw_result, request in rows:
             journal = FileEditJournal(state, store.db_id, attempt, change)
             intent = json.loads(raw_intent)
-            if interrupted:
-                raise _source_changed()
             if raw_result is None:
                 journal.check_approval(db, store.root, intent)
-                if not draft or change != "requirements" or not intent["before"]:
-                    raise Problem("document_write_pending", "완료를 확인하지 못한 문서 저장이 있습니다. "
-                                  f"oneploom reconstruct --draft {record.id}로 저장 상태부터 확인하세요.", 3)
-                previous = histories.get(PureWindowsPath(intent["path"]))
-                if previous and observation(intent["before"]) != previous.latest:
-                    raise _source_changed()
-                interrupted = InterruptedAmendment(journal, json.loads(request), intent, json.loads(raw_progress))
-                continue
+                if draft:
+                    raise Problem("document_batch_unknown", "중단된 저장의 승인 범위를 확인할 수 없습니다. "
+                                  "현재 WIKI와 복구 자료를 보존하고 검토 원고와 실제 문서를 대조하세요. "
+                                  "이전 승인으로 다시 저장하지 않았습니다.", 3)
+                raise Problem("document_write_pending", "완료를 확인하지 못한 문서 저장이 있습니다. "
+                              f"oneploom reconstruct --draft {record.id}로 저장 상태부터 확인하세요.", 3)
             result = json.loads(raw_result)
             if result["status"] == EditPhase.RESTORED:
                 continue
@@ -269,29 +216,18 @@ def document_history(store, record, *, draft=False):
                 # 위치표는 문서 개수나 분석 원문에 포함하지 않는다.
                 continue
             previous = histories.get(path)
-            approved = json.loads(request)
-            answers = (approved.get("answers", {}) if change == "requirements" else
-                       approved.get("feature_answers", {}).get(change, {}))
             if previous is None:
-                links = approved.get("registrations", ())
+                links = json.loads(request).get("registrations", ())
                 registrations = frozenset((e["scope"], e["role"], e.get("section", ""), tuple(e.get("context", ()))) for e in links
                                           if PureWindowsPath(e["path"]) == path)
-                histories[path] = DocumentHistory(journal, intent, json.loads(raw_progress), latest,
-                                                  answers, registrations)
+                histories[path] = DocumentHistory(journal, intent, json.loads(raw_progress), latest, registrations)
             elif observation(intent["before"]) == previous.latest:
-                histories[path] = replace(previous, latest=latest, answers=previous.answers | answers)
+                histories[path] = replace(previous, latest=latest)
             else:
                 raise _source_changed()
         if batch:
             interrupted = _batch(db, store, state, batch, histories)
     return histories, interrupted
-
-
-def approve_amendment(store, task, detail, evidence, *, index=None):
-    files = {"requirements": detail}
-    if index:
-        files[MAP_CHANGE] = index
-    return approve_documents(store, task, files, evidence)
 
 
 def approve_documents(store, task, files, evidence):
