@@ -569,8 +569,10 @@ def run(connection, args, plan, inputs, session, *, recheck=None):
                 try:
                     manuscript.validate(answer, request.schema, request.sources)
                 except Problem as error:
+                    reason = ("민감 정보로 의심되는 응답을 저장하거나 다음 단계로 보내지 않았습니다."
+                              if error.reason == "sensitive_manuscript" else "응답 형식이나 인용을 확인하지 못했습니다.")
                     raise Problem("invalid_manuscript", f"기록 {entry.id}의 {number}/{total}단계에서 "
-                                  f"응답 형식이나 인용을 확인하지 못했습니다. 입력 {(cost or {}).get('input_tokens', '미확인')} · "
+                                  f"{reason} 입력 {(cost or {}).get('input_tokens', '미확인')} · "
                                   f"출력 {(cost or {}).get('output_tokens', '미확인')} 토큰입니다. "
                                   "원문과 이전 단계를 보존했습니다. 추가 비용을 확인한 후 이 단계만 다시 보내려면 "
                                   "원래 요청에 --retry를 추가하세요.", 3) from error

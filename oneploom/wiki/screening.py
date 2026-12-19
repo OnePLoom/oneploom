@@ -7,6 +7,7 @@ from ipaddress import ip_address
 import keyword
 import re
 import tokenize
+import unicodedata
 
 
 class Finding(StrEnum):
@@ -40,7 +41,7 @@ _PERSONAL = re.compile(
 _ADDRESS = re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)"
                       r"|(?<!\w)(?:[\da-fA-F]{0,4}:){2,8}[\da-fA-F]{0,4}(?!\w)")
 # 헤더와 설정은 키를 직접 쓰거나 따옴표로 감싸고 대괄호로 접근할 수 있다.
-_FIELD_END = r"""(?:["'](?:[ \t]*\])?)?\s*+"""
+_FIELD_END = r"""(?:["'](?:[ \t]*\])?)?(?:[*_`~]|</[\w:-]+>)*+\s*+"""
 _CREDENTIALS = re.compile(
     r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"
     rf"""|\bauthorization{_FIELD_END},\s*["']?[^\s"']"""
@@ -56,17 +57,21 @@ _CREDENTIALS = re.compile(
     re.IGNORECASE,
 )
 _KEY = (
-    r"(?:password|passwd|pwd|secret|token|auth(?:orization)?|client[._-]?secret|secret[._-]?access[._-]?key"
-    r"|(?:api|private|secret|access)[._-]?key|access[._-]?key[._-]?id|session[._-]?cookie)"
+    r"(?:password|passwd|pwd|secret|token|auth(?:orization)?|client[ ._-]?secret|secret[ ._-]?access[ ._-]?key"
+    r"|(?:api|private|secret|access)[ ._-]?key|access[ ._-]?key[ ._-]?id|session[ ._-]?cookie"
+    r"|비밀[ \t]?번호|암호|(?:인증|접근|API)[ ._-]?(?:키|토큰))"
 )
+# 같은 필드가 표, 속성, 설정 이름에 나타날 때 구분자와 대소문자 경계를 똑같이 쓴다.
+_KEY_START = r"(?-i:(?<=[a-z0-9])(?=[A-Z]))"
+_QUALIFIED = rf"(?:[a-z0-9]++[._-])*(?:[a-z0-9]+{_KEY_START})?{_KEY}"
 # 비밀 전용 리소스와 구분자로 나눈 표는 키와 값이 다른 줄에 있을 수 있다.
 _SECRET_RESOURCE = re.compile(r"""\bkind["']?\s*:\s*["']?Secret\b""", re.IGNORECASE)
-_LABEL = r"""[\w ."'<>\[\]-]"""
+_LABEL = r"""[\w ."'<>\[\]*`~-]"""
 _HEADER = re.compile(
     rf"""(?:^|(?<=[:#|]))[ \ufeff>/]*+({_LABEL}*+[,;\t](?:{_LABEL}|[,;\t])*+)\r?$""", re.MULTILINE,
 )
 _PRIVATE_COLUMN = re.compile(
-    rf"""(?:^|[,;\t|])[ \ufeff"`'*_~\[]*+(?:[a-z0-9]++[._-])*{_KEY}["`'*_~ \]]*+(?=[,;\t|]|\r?$)""",
+    rf"""(?:^|[,;\t|])[ \ufeff"`'*_~\[]*+{_QUALIFIED}["`'*_~ \]]*+(?=[,;\t|]|\r?$)""",
     re.IGNORECASE,
 )
 # 표 앞의 인용·주석 기호와 설명을 제외한다. 인접한 행만 같은 표로 본다.
@@ -75,7 +80,7 @@ _DIVIDER = re.compile(r"\|?[ \t]*+:?-++:?[ \t]*+(?:\|[ \t]*+:?-++:?[ \t]*+)*+\|?
 # 구분자와 camelCase 경계에서만 이름을 찾는다. 따옴표 안의 첫 기호도 값의 일부다.
 _ASSIGNMENT = re.compile(
     rf"""(?:--(?:[a-z0-9]+[._-])*{_KEY}[ \t]+|(?-i:-D){_KEY}=|<{_KEY}>\s*+(?!<)|"""
-    rf"""(?:^|[^a-z0-9]|(?-i:(?<=[a-z0-9])(?=[A-Z])))(?P<key>{_KEY}){_FIELD_END}[:=]\s*+)"""
+    rf"""(?:^|[^a-z0-9]|{_KEY_START})(?P<key>{_KEY}){_FIELD_END}[:=]\s*+)"""
     r"""(?:(?:["]{3}|'{3})\s*+|["'][ \t]*)?(?=[^\s"'])""",
     re.IGNORECASE,
 )
@@ -85,11 +90,48 @@ _TITLE = re.compile(r"[^:\r\n]*\r?\n {0,3}(?:=+|-+)[ \t]*\r?$", re.MULTILINE)
 _NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 _CALL = re.compile(rf"token[ \t]*=[ \t]*[A-Za-z_]\w*\.{_NAME}\((?:[ \t]*{_NAME}(?:,[ \t]*{_NAME})*)?[ \t]*\)"
                    r"[ \t]*(?=;|\r?$)", re.MULTILINE)
-_ENVIRONMENT = re.compile(r"""\$\{[a-zA-Z_][a-zA-Z_0-9]*\}(?=[\s"',;]|$)"""
+_ENVIRONMENT = re.compile(r"""\$\{[a-zA-Z_][a-zA-Z_0-9]*\}(?:["'](?=\s*+(?:/?>|[,;)}\]]|$))|"""
+                          r"""(?=[ \t]*\r?$|[ \t]+(?:#|//)|</))"""
                           r"""|(?:os\.getenv\(\s*(['"])\w+\1\s*\)|os\.environ\[(['"])\w+\2\]|process\.env\.\w+)"""
                           r"[ \t]*(?=[,;)}]|\r?$)", re.MULTILINE)
 _NULL_CHECK = re.compile(r"token[ \t]*==[ \t]*null\b")
 _LOOP = re.compile(rf"token[ \t]*:[ \t]*{_NAME}[ \t]*\)")
+# 설정의 필드 이름과 실제 값이 따로 놓인 경우를 속성 순서와 무관하게 읽는다.
+_MEMBER = re.compile(
+    r"""(?<![\w.-])(name|key|value)["']?[ \t]*[:=]\s*+(?P<quote>["']?)[ \t]*+"""
+    r"""|(?P<boundary>[<>]|\}\s*+,?\s*+\{|\n[ \t]*-(?=\s))""", re.IGNORECASE,
+)
+_CREDENTIAL_NAME = re.compile(rf"""{_QUALIFIED}(?=["',\s/>}}]|$)""", re.IGNORECASE)
+_ELEMENT_VALUE = re.compile(r"\s*+(?:<value\b[^<>]*+>\s*+)?(?=[^<\s]|<!\[CDATA\[)", re.IGNORECASE)
+_PROPERTY = re.compile(r"^[ \t\f]*+([^\s:=#!]+)[ \t\f]++(?=[^\s:=])", re.MULTILINE)
+_PROPERTY_BLOCK = re.compile(
+    r"^ {0,3}(`{3,}|~{3,})[ \t]*[\w.-]*properties\b[^\n]*\n(.*?)(?=^ {0,3}\1|\Z)", re.I | re.M | re.S,
+)
+
+
+def _named_credential(text):
+    """이름과 리터럴 값이 한 레코드에 있을 때만 보류한다. 값 대신 참조만 둘 수도 있다."""
+    named = literal = False
+    for member in _MEMBER.finditer(text):
+        end = member.end()
+        if member["boundary"]:
+            if named and member[0] == ">" and text[end-2] != "/" and _ELEMENT_VALUE.match(text, end):
+                return True
+            named = literal = False
+        elif member[1].lower() == "value":
+            if end < len(text) and text[end] != member["quote"] and not _ENVIRONMENT.match(text, end):
+                literal = True
+        elif _CREDENTIAL_NAME.match(text, end):
+            named = True
+        if named and literal:
+            return True
+    return False
+
+
+def _properties(text):
+    """java.util.Properties에서 이어진 줄과 공백 구분자를 일반 대입 표기로 읽는다."""
+    logical = re.sub(r"\\(?:\r\n?|\n)[ \t\f]*", "", text)
+    return _PROPERTY.sub(r"\1=", logical)
 
 
 def _description(text, match):
@@ -123,10 +165,14 @@ def _description(text, match):
 
 
 def _token_expression(text, match):
-    if match["key"] != "token" or text[match.start():match.start("key")] in (".", "_", "-"):
+    if match["key"] != "token":
         return False
     start = match.start("key")
-    if _NULL_CHECK.match(text, start) or _CALL.match(text, start):
+    if _NULL_CHECK.match(text, start):
+        return True
+    if text[match.start():start] in (".", "_", "-"):
+        return False
+    if _CALL.match(text, start):
         return True
     prefix = text[text.rfind("\n", 0, start) + 1:start]
     return bool(_LOOP.match(text, start) and re.search(r"\bfor\s*\(\s*\w+\s+$", prefix))
@@ -154,10 +200,21 @@ def _private_table(text):
 
 
 def credentials_present(text):
+    if not text.isascii():
+        text = unicodedata.normalize("NFKC", text)
     if _SECRET_RESOURCE.search(text) or any(_PRIVATE_COLUMN.search(row[1]) for row in _HEADER.finditer(text)):
         return True
-    if _private_table(text):
+    if _private_table(text) or _named_credential(text):
         return True
+    # 문서 안에서 공백만으로 키와 값을 구분하는 규칙은 설정 예시 안에만 적용한다.
+    for block in _PROPERTY_BLOCK.finditer(text):
+        logical = _properties(block[2])
+        if any(not _ENVIRONMENT.match(logical, m.end()) for m in _ASSIGNMENT.finditer(logical)):
+            return True
+    for item in _PROPERTY.finditer(text):
+        if ("." in item[1] and _CREDENTIAL_NAME.fullmatch(item[1])
+                and not _ENVIRONMENT.match(text, item.end())):
+            return True
     for match in _CREDENTIALS.finditer(text):
         if not _description(text, match):
             return True
@@ -285,6 +342,6 @@ def check_content(content, *, local_only=False, code_path=""):
     if not local_only and code_path.endswith((".py", ".pyi")):
         text = _python_syntax(text)
     screen = credentials_present if local_only else suspect_text
-    if screen(text):
+    if screen(text) or code_path.lower().endswith(".properties") and screen(_properties(text)):
         return Finding.SENSITIVE
     return None
