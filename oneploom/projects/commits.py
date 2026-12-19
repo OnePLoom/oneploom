@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from ..commands.inputs import read_json
 from ..errors import Problem
-from ..wiki.screening import suspect_text
+from ..wiki.screening import credentials_present
 from ..wiki.sources import private_source_reason
 from .git import GitQuery
 from .loading import load_connection
@@ -26,7 +26,7 @@ def _request(source, stream):
             raise ValueError
     except (OSError, ValueError, RecursionError) as error:
         raise Problem("commit_input", "작업 대상, 현재 브랜치와 HEAD, 스테이징한 파일 목록과 메시지를 확인하세요.", 2) from error
-    if suspect_text(data["message"]) or any(private_source_reason(PurePosixPath(p)) for p in data["paths"]):
+    if credentials_present(data["message"]) or any(private_source_reason(PurePosixPath(p)) for p in data["paths"]):
         raise Problem("commit_private", "개인 파일과 비밀값을 제출 범위에서 제외하세요.", 3)
     return data
 

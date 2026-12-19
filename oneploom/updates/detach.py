@@ -129,7 +129,7 @@ def compare_detach(root, *, pending=None):
             if original is not None or current != basis.assets[name]:
                 raise conflict(name)
             target = None
-        elif check_content(current) or (original is not None and check_content(original)):
+        elif check_content(current, local_only=True) or (original is not None and check_content(original, local_only=True)):
             raise conflict(name)
         elif name == HOOKS:
             target = _hooks(basis, original, candidate, current, bodies[CONFIG])

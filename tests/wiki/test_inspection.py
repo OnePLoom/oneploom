@@ -18,8 +18,50 @@ from tests.projects.fixtures import ConnectionFixture
 
 
 class InputTests(unittest.TestCase):
+    def test_transfer_distinguishes_public_syntax_from_contact_and_device_data(self):
+        public = ('https://example.invalid/users/me', r'key = "\\u00e9\\u0020"', r'path = "\\n"',
+                  'token = event.identity()\nreturn token', 'import package::module', 'changed:: 1.2', '1.2.300.7')
+        for text in public:
+            with self.subTest(text=text):
+                self.assertIsNone(check_content(text.encode()))
+        for value in ("test@example.invalid", r"D:\Users\Example\note", "/home/example/data",
+                      "/Users/Example/document", "/mnt/d/notes", r"\\host\folder", "192.0.2.17",
+                      "[2001:db8::20]:80", "::1", "token = os.getenv('NAME', 'fallback')"):
+            with self.subTest(value=value):
+                body = ("token = event.identity()\n# " + value).encode()
+                self.assertEqual(check_content(body), Finding.SENSITIVE)
+        self.assertIsNone(check_content(b"test@example.invalid", local_only=True))
+        self.assertEqual(check_content(b"password=example", local_only=True), Finding.SENSITIVE)
+
+    def test_transfer_checks_escaped_identifiers_and_credential_forms(self):
+        for source in (r"\/home\/test\/data", "/root/.config/test", r"user\u0040example.invalid",
+                       "Authorization: example", "auth = example", "kind: Secret\nstringData:\n  name: example",
+                       'name,"password",role\r\nexample,example,reader', "account\tapi_key\nsample\tvalue",
+                       'cacheDirectory: "/srv/example/cache"', "APP_HOME=/opt/example",
+                       r"user\x40example.invalid", 'passwd: " example"', "--password sample",
+                       'Authorization: Basic ZDpw', '{"Authorization": "Bearer demo"}',
+                       "mailto:example%40example.invalid", "file://host/share/report",
+                       'headers("Authorization", "Bearer demo")', "Set-Cookie: id=example",
+                       '"test account"@example.invalid', 'team!@example.invalid',
+                       "headers['Authorization'] = 'Basic ZDpw'", 'h["Cookie"] = "id=example"',
+                       'config["apiKey"] = "example"', "cfg[ 'clientSecret' ] = 'example'",
+                       "<password>example</password>", 'dbPassword = ";example"',
+                       "token=event.identity();accessToken='example'", 'clientSecret=",example"',
+                       "secret=process.env.DEMO;password=example",
+                       "eyJhbGciOiJub25lIn0.e30.sample"):
+            with self.subTest(source=source):
+                self.assertEqual(check_content(source.encode()), Finding.SENSITIVE)
+        for source in (r'"heading\\n\\nsubheading"', "name --token", "password is required",
+                       'headers["Authorization"]', 'config["apiKey"] = os.getenv("KEY")',
+                       "dbPassword: " + "$" + "{DB_PASSWORD}", "<password></password>", "token: " + " " * 10000,
+                       "kind: SecretProviderClass", "name,role\nexample,reader", 'home: "https://example.invalid"',
+                       "def request(data, token, result):"):
+            with self.subTest(source=source):
+                self.assertIsNone(check_content(source.encode()))
+
     def test_comment_and_local_expressions_do_not_exempt_other_values(self):
         expressions = (" * Basic description of the interface", "// other basic properties of a class",
+                       "# Basic description of a class", "review: // Basic description of a class",
                        "for (String token : parts) {", "return (token == null ? 0 : token.size());",
                        "Object token = parser.readAs(Map.class);", "token = line.substring(start, end);")
         for source in expressions:
