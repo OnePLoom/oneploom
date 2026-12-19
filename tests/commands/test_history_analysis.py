@@ -6,7 +6,7 @@ import os
 import subprocess
 import unittest
 
-from oneploom.wiki import commit_notes, details
+from oneploom.wiki import commit_notes
 from tests.commands.requirements_fixture import RequirementsFixture
 from tests.test_cli import Terminal
 
@@ -38,9 +38,9 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.send.side_effect = self.respond
 
     def _first_line(self, source):
-        number, text = source["text"].splitlines()[0].split("|", 1)
+        number, _ = source["text"].splitlines()[0].split("|", 1)
         self.assertEqual(int(number), source["first"])
-        return {"source": source["source"], "line": int(number), "quote": text}
+        return {"source": source["source"], "line": int(number)}
 
     def respond(self, *args):
         schema, prompt = args[-2:]
@@ -56,25 +56,16 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
             return {"items": [{"statement": "당시 반올림을 위해 시간을 바꿨다.", "evidence": refs}]}, {}
         self.assertNotIn(b"Two unrelated changes", prompt)
         self.assertNotIn(b"Staff planning", prompt)
-        if "source_checks" in schema["properties"]:
-            self.assertNotIn(b"limit = 50", prompt)
-            self.assertNotIn(b"Reason for rounding", prompt)
-            return self.candidate, {}
-        data = json.loads(prompt[prompt.index(b'{"targets":'):])
-        sources = data["sources"]
-        if schema == details.ROUTING:
-            self.assertNotIn(b"Reason for rounding", prompt)
-            self.prior = [s for s in sources if s["root"] == "history"]
-            indexes = [s["source"] for s in self.prior if s["commit"] == self.revision and s["side"] == "after"]
-            return {"routes": [
-                {"target": goal["target"], "status": "needed" if indexes and goal["role"] == "contract" else "insufficient",
-                 "reason": "계약 변경을 확인합니다.", "sources": indexes if goal["role"] == "contract" else [],
-                 "related": [], "owner": 0, "standalone": True} for goal in data["targets"]]}, {}
-        self.assert_document_request(schema, prompt)
         self.assertNotIn(b"Reason for rounding", prompt)
-        refs = [self._first_line(s) for s in sources]
-        return {"items": [{"basis": "observed", "statement": "기본 시간이 50밀리초에서 100밀리초로 변경됐다.",
-                           "related": [], "evidence": refs}]}, {}
+        data = json.loads(prompt[prompt.index(b'{"allow_features"'):])
+        self.prior = [s for s in data["sources"] if s["root"] == "history"]
+        if self.prior:
+            self.final = self.result([self.page("# 과거 변경\n\n기준이 변경됐다.\n", source=0, role="contract",
+                                               ref=self.prior[0]["source"])])
+            self.final["pages"][0]["evidence"][0]["line"] = self.prior[0]["first"]
+        else:
+            self.final = self.result([self.page()])
+        return super().respond(*args)
 
     def approve(self, *flags):
         notice = self.query(*flags)
@@ -106,9 +97,9 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual([p["side"] for p in self.prior], ["before", "after"])
         self.assertTrue(result["changes"]["more"])
         self.assertIn("--history", result["changes"]["action"])
-        item = result["details"]["documents"][0]["items"][0]
-        self.assertEqual(item["basis"], "historical")
-        self.assertEqual(item["evidence"][0]["path"], self.revision + "/before/primary/rules.py")
+        item = result["manuscript"]["pages"][0]
+        self.assertEqual(item["evidence"][0]["source"], self.prior[0]["source"])
+        self.assertEqual(self.prior[0]["path"], self.revision + "/before/primary/rules.py")
         self.args = self.args[:3]
         reopened = self.query("--review", "1", code=0)
         self.assertEqual(reopened["changes"], result["changes"])
@@ -127,7 +118,8 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         checked = self.approve("--requirements", "--recheck", "1")
         self.assertEqual(checked["record"]["recheck_of"], 1)
         self.assertNotIn("changes", checked)
-        self.assertEqual(self.send.call_count, 4)
+        self.assertEqual(self.send.call_count, 6)
+        self.assertEqual(self.prior, [])
 
     def test_plan_explains_why_the_old_path_is_outside_the_selected_history(self):
         self.code.rename(self.code.with_name("current.py"))
@@ -141,7 +133,7 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
     def test_default_excludes_descriptions_and_no_history_excludes_changes(self):
         first = self.approve()
         self.assertEqual(len(first["changes"]["commits"]), 2)
-        self.assertEqual(self.query(code=0)["details"]["started"], [])
+        self.assertTrue(self.query(code=0)["reused"])
         analyze = self.args
         self.args = analyze[:-2] + ["--review"]
         self.assertEqual(self.query(code=0)["changes"], first["changes"])
@@ -165,7 +157,7 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.prior, [])
         self.assertEqual(result["changes"]["skipped"], 2)
         self.assertTrue(result["changes"]["findings"])
-        self.assertEqual(result["items"][0]["basis"], "observed")
+        self.assertEqual(result["manuscript"], self.final)
 
     def test_revision_change_invalidates_consent_before_any_send(self):
         notice = self.query()
@@ -193,9 +185,13 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertEqual(self.send.call_count, 4)
         self.assertIn("재사용", self.notes("1\n2\n"))
         review = self.query("--review", "1", code=0)
-        self.assertEqual(review["details"]["note_results"][0]["count"], 1)
+        item, = review["decision_evidence"][0]["items"]
+        self.assertIn("당시 반올림", item["statement"])
         self.assertNotIn("Reason for rounding", str(review))
         self.assertNotIn(b"Reason for rounding", self.path.read_bytes())
+        self.assertNotIn("당시 반올림", str(self.query("--draft", "1", code=0)))
+        decision = self.page(f"# 당시 설명\n\n{item['statement']} ({self.revision})\n", source=0, role="decision")
+        self.correct(review, self.result([*review["manuscript"]["pages"], decision]))
         plan = self.query("--draft", "1", code=0)
         self.assertIn("당시 설명", str(plan))
         request = {"plan_ref": plan["plan_ref"], "decision": "approved",

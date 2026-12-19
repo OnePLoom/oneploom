@@ -15,8 +15,8 @@ from ..projects.loading import find_state_database
 from ..projects.store import read_settings, resolve_saved_connection
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 from . import part_store
-from .feedback import Feedback, review_changed
-from .resumption import ReviewScope, open_items
+from .manuscript import Edition, MANUSCRIPT, validate
+from .resumption import ReviewScope, review_changed
 
 
 def _changed():
@@ -123,13 +123,7 @@ def _unfinished_documents(db, number):
     query += ("GROUP BY analysis_id HAVING count(candidate) < count(*) "
               "OR count(candidate) < max(document_count) + 1")
     params = () if number is None else (number,)
-    # 요구 응답을 저장한 직후 종료되거나 재전송 한 건으로 멈추면 선별 행은 아직 없다.
-    unstarted = ("SELECT analysis_id FROM requirement_analyses AS r WHERE documents_requested=1 "
-                 "AND candidate IS NOT NULL AND NOT EXISTS (SELECT 1 FROM document_analyses AS d "
-                 "WHERE d.analysis_id=r.analysis_id AND d.unit=0)")
-    if number is not None:
-        unstarted += " AND analysis_id=?"
-    return {row[0] for sql in (query, unstarted) for row in db.execute(sql, params)}
+    return {row[0] for row in db.execute(query, params)}
 
 
 def _unfinished_writes(db):
@@ -261,29 +255,6 @@ class AnalysisStore:
                     options.setdefault(saved.change_limit, []).append(number)
         return options
 
-    def latest_batch(self, scope, choice):
-        """착수량을 빼고 같은 연결·범위에 저장한 마지막 문서 묶음만 찾아본다."""
-        if scope is None:
-            return None
-        expected = ReviewScope(**scope)
-        query = (f"SELECT {_RECORD_FIELDS},json_extract(candidate,'$.scope') FROM requirement_analyses "
-                 "WHERE model_id=? AND effort IS ? AND recheck_of IS NULL "
-                 "AND candidate IS NOT NULL AND analysis_id IN ("
-                 "SELECT json_extract(request_json,'$.analysis_id') FROM tasks "
-                 "WHERE json_extract(request_json,'$.operation')='wiki.reconstruct' "
-                 "AND json_extract(request_json,'$.document_batch') IS NOT NULL) ORDER BY analysis_id DESC")
-        with self._read() as db:
-            for row in db.execute(query, (choice["model_id"], choice["effort"])):
-                if row[-1] is None:
-                    continue
-                try:
-                    saved = ReviewScope.restore(parse_json(row[-1]))
-                except (TypeError, ValueError, KeyError, RecursionError) as error:
-                    raise _invalid() from error
-                if replace(saved, max_documents=expected.max_documents) == expected:
-                    return AnalysisRecord(*row[:-1])
-        return None
-
     def load(self, entry):
         with self._read() as db:
             row = db.execute(f"SELECT {_RESULT_FIELDS} FROM requirement_analyses "
@@ -302,23 +273,20 @@ class AnalysisStore:
             if not isinstance(text, str) or entry.digest(text) != digest:
                 raise ValueError
             result = parse_json(text)
-            scope = None
-            if isinstance(result, dict):
-                # 과거 후보에 없던 보조 근거는 추정하지 않는다.
-                result.setdefault("source_checks", [])
-                if "scope" in result:
-                    scope = ReviewScope.restore(result.pop("scope"))
-            if (not isinstance(result, dict) or result.keys() != {"items", "source_checks", "usage"}
-                    or not isinstance(result["source_checks"], list)
-                    or not isinstance(result["items"], list) or type(revision) is not int or revision < 0):
+            if not isinstance(result, dict):
                 raise ValueError
-            feedback = Feedback.restore(digest, result["items"], revision, parse_json(body) if revision else None,
-                                        checks=result["source_checks"])
-            if (revision and feedback.reference != ref) or (not revision and (ref is not None or body is not None)):
+            if "manuscript" not in result and "items" in result:
+                raise Problem("old_analysis", "이전 방식의 기록은 보존했습니다. 새 복원에서 사용하려면 "
+                              "같은 범위의 분석을 새로 요청하세요. 자동으로 전송하지 않습니다.", 3)
+            scope = ReviewScope.restore(result.pop("scope"))
+            if result.keys() != {"manuscript", "usage"} or type(revision) is not int or revision < 0:
                 raise ValueError
-            result["feedback"] = feedback
-            result["scope"] = scope
-            return result
+            current = parse_json(body) if revision else result["manuscript"]
+            validate(current, MANUSCRIPT)
+            edition = Edition(digest, revision, current)
+            if (edition.reference if revision else None) != ref or not revision and body is not None:
+                raise ValueError
+            return {**result, "scope": scope, "feedback": edition}
         except (ValueError, TypeError, KeyError, RecursionError) as error:
             raise _invalid() from error
 
@@ -330,6 +298,8 @@ class AnalysisStore:
         if number is not None:
             query += " AND analysis_id=?"
             params.append(number)
+        if number is None:
+            query += " AND (candidate IS NULL OR NOT json_valid(candidate) OR json_type(candidate,'$.items') IS NULL)"
         tasks = []
         record_size = len(fields(AnalysisRecord))
         with self._read() as db:
@@ -364,7 +334,10 @@ class AnalysisStore:
                 scope = saved["scope"]
                 if scope is None or scope.workspace != workspace:
                     continue
-                remaining = open_items(saved["feedback"])
+                feedback = saved["feedback"]
+                remaining = feedback.remaining
+                if feedback.manuscript["remaining"]:
+                    pending.add(entry.id)
                 writing = (entry.id, entry.input_ref) in unfinished
                 if remaining or writing or entry.id in pending or not pending_only:
                     tasks.append(PendingReview(entry, scope, remaining, saved["feedback"].reference,
@@ -377,7 +350,8 @@ class AnalysisStore:
             cursor = db.execute(
                 "UPDATE requirement_analyses SET review_revision=?,feedback=?,review_ref=?,review_open=? "
                 "WHERE analysis_id=? AND input_ref=? AND result_sha256=? AND review_revision=? AND review_ref IS ?",
-                (after.revision, json.dumps(after.values(), ensure_ascii=False), after.reference, bool(open_items(after)),
+                (after.revision, json.dumps(after.values(), ensure_ascii=False), after.reference,
+                 bool(after.remaining or after.manuscript["remaining"]),
                  entry.id, entry.input_ref, before.candidate_hash, before.revision,
                  before.reference if before.revision else None))
             if cursor.rowcount != 1:
@@ -499,11 +473,12 @@ class AnalysisStore:
 
     def complete(self, entry, result):
         text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        pending = bool(result["manuscript"]["questions"] or result["manuscript"]["remaining"])
         with self._write() as db:
             cursor = db.execute("UPDATE requirement_analyses SET candidate=?, result_sha256=?, received_at=CURRENT_TIMESTAMP, "
                                 "pending_scope=NULL, scope_sha256=NULL, review_open=? "
                                 "WHERE input_ref=? AND source_ref=? AND attempts=? AND recheck_of IS ? AND candidate IS NULL",
-                                (text, entry.digest(text), bool(result["items"]), entry.input_ref, entry.source_ref,
+                                (text, entry.digest(text), pending, entry.input_ref, entry.source_ref,
                                  entry.attempts, entry.recheck_of))
             if cursor.rowcount != 1:
                 raise _pending()

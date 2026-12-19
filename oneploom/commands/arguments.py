@@ -78,7 +78,7 @@ def parse_args(argv):
     preview.add_argument("--review", metavar="N", nargs="?", type=int, action="append",
                          help="로컬 후보 검토. 기록 번호만 주면 저장한 범위를 그대로 사용하며, 번호를 모르면 --scope로 조회")
     preview.add_argument("--resume", metavar="N", nargs="?", type=int, action="append",
-                         help="미검토·보류, 남은 세부 질문과 저장 중단 조회. 기록 번호로 재개하고 답변 1.1처럼 질문별로 입력")
+                         help="남은 검토와 저장 중단 조회. 기록 번호를 지정하면 보류한 질문을 Codex에서 이어갈 수 있습니다.")
     preview.add_argument("--draft", metavar="N", type=int, action="append",
                          help="기록 N의 요구사항·상세 문서 변경과 필요한 위치표 연결 또는 중단된 저장 확인. 새 분석과 저장 없음")
     reconstruct.add_argument("--apply", action="store_true", help="--draft N에서 확인한 문서와 필요한 위치표 연결 반영 또는 중단된 저장 재개")
@@ -88,8 +88,8 @@ def parse_args(argv):
     feedback = reconstruct.add_mutually_exclusive_group()
     feedback.add_argument("--commit-notes", action="store_true",
                           help="--resume 기록번호와 함께 로컬 터미널에서 커밋 설명을 골라 과거 결정 근거 보강")
-    feedback.add_argument("--edit", action="store_true", help="--review 또는 --resume N에서 로컬 검토 의견 편집")
-    feedback.add_argument("--input", choices=["-"], action="append", help="검토 의견 또는 --draft N --apply 승인에 UTF-8 JSON 표준 입력 전달")
+    feedback.add_argument("--edit", action="store_true", help="--review 또는 --resume N에서 확인 후 Codex 대화로 정정")
+    feedback.add_argument("--input", choices=["-"], action="append", help="수정한 원고 또는 --draft N --apply 승인을 UTF-8 JSON 표준 입력으로 전달")
     preview.add_argument("--set-chat-model", action="store_true", help="현재 대화의 복원 모델만 설정. 모델을 생략하면 Codex 설정을 다시 확인")
     reconstruct.add_argument("--chat", action="store_true", help="복원 스킬에서 현재 대화의 모델과 동의 범위 확인 (--json)")
     approval = reconstruct.add_mutually_exclusive_group()

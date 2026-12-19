@@ -210,6 +210,8 @@ def _batch(db, store, state, rows, histories):
         saved = json.loads(result) if result else None
         if saved and saved["status"] != EditPhase.APPLIED:
             raise _source_changed()
+        if not saved and change != MAP_CHANGE and intent["before"]:
+            edit.inspect()
         path = PureWindowsPath(intent["path"])
         source = BatchSource(edit, observation(saved["file"]) if saved else None, histories.get(path))
         entries[change] = source
@@ -285,13 +287,6 @@ def document_history(store, record, *, draft=False):
         if batch:
             interrupted = _batch(db, store, state, batch, histories)
     return histories, interrupted
-
-
-def approve_amendment(store, task, detail, evidence, *, index=None):
-    files = {"requirements": detail}
-    if index:
-        files[MAP_CHANGE] = index
-    return approve_documents(store, task, files, evidence)
 
 
 def approve_documents(store, task, files, evidence):
