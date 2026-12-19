@@ -108,6 +108,21 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.assertNotIn("analysis_ref", self.query())
         self.send.assert_not_called()
 
+    def test_credentials_in_the_wiki_or_the_draft_are_not_forwarded(self):
+        old = self.document.read_bytes()
+        self.document.write_bytes(b"# Api\n- **Password**: EXCLUDED_ORIGINAL\n")
+        self.assertNotIn("analysis_ref", self.query())
+        self.send.assert_not_called()
+        self.document.write_bytes(old)
+        self.final = self.result([self.page("# Api\n| 계정 | 비밀번호 |\n| --- | --- |\n| a | EXCLUDED_DRAFT |\n")])
+        notice = self.query()
+        refused = self.query("--approve-analysis", notice["analysis_ref"])
+        self.assertEqual(refused["reason"], "invalid_manuscript")
+        self.assertIn("민감 정보", refused["message"])
+        self.assertEqual(self.query()["reason"], "analysis_pending")
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.document.read_bytes(), old)
+
     def test_same_chat_and_resume_use_notice_only_for_fresh_requests(self):
         catalog = self.chat_catalog()
         first = self.query()

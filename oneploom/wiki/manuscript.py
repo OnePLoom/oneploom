@@ -10,7 +10,7 @@ from . import batches, citations
 from .mapping import Role
 from .registration import REQUIREMENTS_PATH
 from .requirements import object_schema, source_lines
-from .screening import check_content
+from .screening import Finding, check_content
 
 
 def array(item):
@@ -183,7 +183,11 @@ def validate(value, schema, sources=None):
             case "string":
                 if not isinstance(item, str) or "enum" in spec and item not in spec["enum"]:
                     raise invalid()
-                if check_content(item.encode()) or any(ord(c) < 32 and c not in "\r\n\t" for c in item):
+                finding = check_content(item.encode())
+                if finding == Finding.SENSITIVE:
+                    raise Problem("sensitive_manuscript", "원고에 민감 정보로 의심되는 내용이 있어 저장하지 않았습니다. "
+                                  "인증값이나 개인 경로를 빼고 값이 필요한 이유만 설명하세요.", 3)
+                if finding or any(ord(c) < 32 and c not in "\r\n\t" for c in item):
                     raise invalid()
             case "integer":
                 if type(item) is not int:

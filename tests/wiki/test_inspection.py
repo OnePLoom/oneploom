@@ -113,6 +113,43 @@ class InputTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(check_content(text.encode()))
 
+    def test_credentials_stay_private_when_the_field_and_value_are_formatted_separately(self):
+        protected = (
+            '<property name="password" value="sample"/>',
+            "<property value='sample'\n name='service.api-key' />",
+            '<entry key="clientSecret">sample</entry>',
+            '<property name="dbPassword"><value>sample</value></property>',
+            '<property name="dbPassword" type="String"><value><![CDATA[sample]]></value></property>',
+            '<property value="${INPUT:sample}" name="dbPassword" />',
+            '<property name="dbPassword" value="${INPUT}/sample"/>',
+            'env:\n  - name: DB_PASSWORD\n    value: "sample"\n',
+            'env:\n  - value: sample\n    name: DB_PASSWORD\n',
+            '{"name": "SERVICE_TOKEN", "value": "sample"}',
+            "labels: [{key: apiKey, value: sample}]",
+            "| 계정 | **비밀번호** |\n| --- | --- |\n| example | sample |",
+            "- **Password**: sample", "> *API key:* sample", "- `clientSecret` = sample",
+            "계정,비밀번호\nexample,sample", "비밀번호：sample", "db.password sample",
+            "login,dbPassword\none,sample", "- <strong>Password</strong>: sample",
+            "```properties\npassword sample\n```", 'password = "${INPUT} sample"', 'password = ${INPUT}#sample',
+            "~~~java-properties\npass\\\n word sample\n~~~",
+        )
+        for text in protected:
+            with self.subTest(text=text):
+                self.assertEqual(check_content(text.encode()), Finding.SENSITIVE)
+        for text in ("password sample", "db.password\tsample", "jdbc.pass\\\n  word sample"):
+            with self.subTest(text=text):
+                self.assertEqual(check_content(text.encode(), code_path="app.properties"), Finding.SENSITIVE)
+        for text in ('<property name="timeout" value="30"/>', '<property name="password" ref="provider"/>',
+                     'env:\n  - name: DB_PASSWORD\n    valueFrom:\n      secretKeyRef:\n        name: config\n'
+                     '        key: login\n  - name: LOG_LEVEL\n    value: INFO',
+                     'name: DB_PASSWORD\nvalue: ${DB_PASSWORD}', '{"name":"token", "description":"input"}',
+                     "Password guidelines\n\n~~~properties\napp.limit = 7\n~~~\n\nToken processing",
+                     '<property name="db.password" value="${INPUT}"/>',
+                     "비밀번호를 변경한다.", "| 계정 | 비밀번호 변경일 |\n| --- | --- |\n| a | today |",
+                     "- **Password** is required", "db.password = ${PASSWORD}", "if (parser.token == null) return;"):
+            with self.subTest(text=text):
+                self.assertIsNone(check_content(text.encode()))
+
     def test_nested_secrets_and_private_links_are_checked_before_transfer(self):
         for text in (r'{"body":"{\"password\":\"demo\"}"}', r'\"api_key\"%3A\"sample\"',
                      'password = """\nexample\n"""', "secret = '''example'''", "password is 'example'",
