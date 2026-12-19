@@ -9,7 +9,7 @@ from ..errors import Problem
 from ..projects.git import GitQuery
 from .batches import fits_lines
 from .documents import is_guidance
-from .history import MAX_HISTORY_LIMIT, check_history, read_blobs, read_hunks
+from .history import MAX_HISTORY_LIMIT, check_history, read_hunks, read_objects
 from .requirements import MAX_INPUT_BYTES as MAX_PREPARED_BYTES
 from .screening import Finding
 
@@ -37,7 +37,7 @@ class Changes:
     def sources(self, current):
         return current + [{**part, "source": n} for n, part in enumerate(self.parts, len(current) + 1)]
 
-    def collect(self, rows, query, findings, versions, working):
+    def collect(self, rows, query, findings, versions, working, paths):
         # 원문 객체는 한 묶음에서만 재사용한다. 한 쪽이 의심되면 변경 양쪽을 보류한다.
         order = {}
         totals = {} if Finding.SPECIAL in findings else Counter(r.commit for r in rows)
@@ -52,8 +52,8 @@ class Changes:
             def accept(oid, data):
                 blobs[oid] = data.decode("utf-8-sig")
 
-            ids = [oid for row in batch for oid in (row.before, row.after) if oid]
-            findings.extend(read_blobs(query, ids, accept))
+            selected = {oid: paths[oid] for row in batch for oid in (row.before, row.after) if oid}
+            findings.extend(read_objects(query, selected, accept))
             approved = [r for r in batch if all(not oid or oid in blobs for oid in (r.before, r.after))]
             self.skipped += len(batch) - len(approved)
             changes = read_hunks(query, approved, totals)

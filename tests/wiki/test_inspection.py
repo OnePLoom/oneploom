@@ -33,6 +33,38 @@ class InputTests(unittest.TestCase):
         self.assertIsNone(check_content(b"test@example.invalid", local_only=True))
         self.assertEqual(check_content(b"password=example", local_only=True), Finding.SENSITIVE)
 
+    def test_only_python_subscripts_can_explain_an_address_like_expression(self):
+        source = "목록 = data[::2]\r\nresult = 목록[1::3, ::4 ]\r\n".encode()
+        self.assertIsNone(check_content(source, code_path="a.py"))
+        self.assertEqual(check_content(source), Finding.SENSITIVE)
+        self.assertEqual(check_content(source, code_path="a.md"), Finding.SENSITIVE)
+        for extra in ('# data[::2]', 'url = "http://[::1]/"', '"""data[::1]"""',
+                      'lookup() [abcd::3]', 'node [d::]', 'return[::1]',
+                      'host = "[2001:db8::20]"', 'value = "[::2]"', "secret = 'example'", "x = [::1]"):
+            with self.subTest(extra=extra):
+                self.assertEqual(check_content(source + extra.encode(), code_path="a.py"), Finding.SENSITIVE)
+
+    def test_opening_quote_is_not_a_mailbox_and_does_not_hide_an_address(self):
+        code = 'sample = """@package.option.when("value")"""\n'
+        self.assertIsNone(check_content(code.encode(), code_path="a.py"))
+        for contact in ('"two words"@example.invalid', 'other@example.invalid', '""@example.invalid'):
+            with self.subTest(contact=contact):
+                data = code + "other = '''" + contact + "'''"
+                self.assertEqual(check_content(data.encode(), code_path="a.py"), Finding.SENSITIVE)
+        for separator in (" ", " + ", "\n# note\n"):
+            data = code + 'other = ("name"' + separator + '"@example.invalid")'
+            with self.subTest(separator=separator):
+                self.assertEqual(check_content(data.encode(), code_path="a.py"), Finding.SENSITIVE)
+
+    def test_basic_in_markdown_never_exempts_the_rest_of_the_document(self):
+        for paragraph in ('Basic Configuration Guide\n=========================\n',
+                          '## Basic Configuration Guide', '- Read basic configuration values from the file.'):
+            with self.subTest(paragraph=paragraph):
+                self.assertIsNone(check_content(paragraph.encode()))
+                for value in ('Basic ZDpw', 'Authorization: Basic placeholder', 'password=example'):
+                    self.assertEqual(check_content((paragraph + " " + value).encode()), Finding.SENSITIVE)
+        self.assertEqual(check_content(b"Basic ZDpw Guide\n================"), Finding.SENSITIVE)
+
     def test_transfer_checks_escaped_identifiers_and_credential_forms(self):
         for source in (r"\/home\/test\/data", "/root/.config/test", r"user\u0040example.invalid",
                        "Authorization: example", "auth = example", "kind: Secret\nstringData:\n  name: example",
@@ -282,6 +314,22 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
         self.assertNotIn(newest, str(partial))
         self.assertEqual(before, self.files())
 
+    def test_history_uses_the_source_path_only_for_unambiguous_code(self):
+        self.limit.write_bytes(b"selected = values[::2]\n")
+        self.commit("first")
+        self.limit.write_bytes(b"selected = values[1::3]\n")
+        self.commit("second")
+        self.assertEqual(self.run_cli("--history", "2")["history"]["findings"], {})
+        note = self.source / "note.md"
+        note.write_bytes(self.limit.read_bytes())
+        self.commit("third")
+        note.write_bytes(b"unchanged range\n")
+        self.commit("reference [::1]")
+        result = self.run_cli("--history", "4", code=3)
+        self.assertEqual(result["checked"]["code"], 2)
+        self.assertEqual(result["findings"], result["history"]["findings"])
+        self.assertEqual(result["history"]["findings"], {"sensitive_content": 2})
+
     def test_history_catches_deleted_value_and_commit_message_never_prints_either(self):
         self.limit.write_bytes(b"token = PRIVATE_VALUE")
         self.commit("before")
@@ -357,9 +405,9 @@ class InspectionTests(ConnectionFixture, unittest.TestCase):
 
     def test_new_ignore_rule_during_inspection_invalidates_the_previous_scope(self):
         original = inspection.check_content
-        def change(data):
+        def change(data, **options):
             (self.wiki / ".gitignore").write_text("second.md\n")
-            return original(data)
+            return original(data, **options)
 
         with patch.object(inspection, "check_content", side_effect=change):
             self.assertEqual(self.run_cli(code=3)["reason"], "source_changed")

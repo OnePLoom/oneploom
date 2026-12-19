@@ -78,8 +78,8 @@ def _changed():
     return Problem("source_changed", "점검 도중 자료가 바뀌었습니다. 현재 파일과 Git 상태를 확인한 뒤 같은 범위를 다시 점검하세요.", 3)
 
 
-def _screen(document, body):
-    finding = check_content(body)
+def _screen(document, body, *, code_path=""):
+    finding = check_content(body, code_path=code_path)
     sections = check_sections(document, body) if not finding and document else None
     return sections.finding if sections else finding, sections
 
@@ -111,7 +111,7 @@ def _check_file(root, entry, document, prepare, collect, history=None):
         if isinstance(error, Problem) and error.reason in ("file_changed", "source_changed"):
             raise _changed() from error
         return FileCheck(entry, None, Finding.UNAVAILABLE)
-    finding, sections = _screen(document, body)
+    finding, sections = _screen(document, body, code_path=entry.path if entry.root == "code" else "")
     if finding or (not prepare and entry.root != "code"):
         return FileCheck(entry, None if finding else observation, finding, sections)
     # 현재 파일의 관측은 그대로 유지한다. 이전 검토의 줄 번호와 인용 대조에만 원문을 쓴다.

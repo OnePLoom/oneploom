@@ -2,8 +2,11 @@
 
 import base64
 from enum import StrEnum
+import io
 from ipaddress import ip_address
+import keyword
 import re
+import tokenize
 
 
 class Finding(StrEnum):
@@ -76,8 +79,9 @@ _ASSIGNMENT = re.compile(
     r"""(?:(?:["]{3}|'{3})\s*+|["'][ \t]*)?(?=[^\s"'])""",
     re.IGNORECASE,
 )
-_COMMENT = re.compile(r"""(?:^|\s)(?:\*|//|/\*|#|"{3}|'{3})[^:]*$""")
-_PROSE = re.compile(r"[ \t]+[a-z]+[ \t]+[a-z]+\b")
+_COMMENT = re.compile(r"""(?:^|\s)(?:\*|//|/\*|#+|"{3}|'{3}|[-+](?=[ \t]))[^:]*$""")
+_WORD = re.compile(r"[ \t]+[A-Z]?[a-z]+\b")
+_TITLE = re.compile(r"[^:\r\n]*\r?\n {0,3}(?:=+|-+)[ \t]*\r?$", re.MULTILINE)
 _NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 _CALL = re.compile(rf"token[ \t]*=[ \t]*[A-Za-z_]\w*\.{_NAME}\((?:[ \t]*{_NAME}(?:,[ \t]*{_NAME})*)?[ \t]*\)"
                    r"[ \t]*(?=;|\r?$)", re.MULTILINE)
@@ -102,12 +106,20 @@ def _description(text, match):
     # 인증 필드는 별도 검사한다. 일반 문장에서는 불완전한 긴 값까지 보수적으로 확인한다.
     if len(value) < 8:
         return True
-    if not re.fullmatch("[a-z]+", value):
+    if not re.fullmatch("[A-Z]?[a-z]+", value):
         return False
     prefix = text[text.rfind("\n", 0, match.start()) + 1:match.start()].lstrip()
-    if "auth" in prefix.casefold() or not _COMMENT.search(prefix):
+    if "auth" in prefix.casefold():
         return False
-    return bool(_PROSE.match(text, match.end()) or re.search(r"\b[a-z]+[ \t]+[a-z]+[ \t]+$", prefix))
+    following = _WORD.match(text, match.end())
+    if following:
+        if not prefix:
+            return bool(_TITLE.match(text, following.end()))
+        if re.fullmatch(r"#{1,6}[ \t]+", prefix):
+            return True
+        if _WORD.match(text, following.end()) and (prefix.strip().isalpha() or _COMMENT.search(prefix)):
+            return True
+    return bool(_COMMENT.search(prefix) and re.search(r"\b[a-z]+[ \t]+[a-z]+[ \t]+$", prefix))
 
 
 def _token_expression(text, match):
@@ -200,7 +212,68 @@ def suspect_text(text):
     return decoded != text and _sensitive(decoded)
 
 
-def check_content(content, *, local_only=False):
+_LEADING_AT = re.compile(r"""[rRbBuU]{0,2}(?:"{3}|'{3}|["'])(?=@)""")
+
+
+def _python_syntax(text):
+    """주소로 오인하는 첨자 연산자와 문자열 시작 기호만 검사 사본에서 구별한다."""
+    if ("::" not in text or "[" not in text) and '"@' not in text and "'@" not in text:
+        return text
+    subscript, previous = [], None
+    colons, openings = set(), set()
+    row, offset = 1, 0
+
+    def position(line, column):
+        nonlocal row, offset
+        while row < line:
+            offset = text.index("\n", offset) + 1
+            row += 1
+        return offset + column
+
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(text).readline):
+            if token.type == tokenize.ERRORTOKEN:
+                return text
+            if token.type in (tokenize.NL, tokenize.COMMENT):
+                continue
+            if token.type == tokenize.STRING:
+                # 괄호 안에서 앞 문자열과 이어지거나 연산자가 붙은 값은 주소 일부일 수 있다.
+                independent = (not previous or previous.type in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
+                               or previous.string in ("(", "[", "{", ",", ":", "="))
+                if independent and (start := _LEADING_AT.match(token.string)):
+                    openings.add(position(*token.start) + start.end() - 1)
+            if token.type == tokenize.OP:
+                if token.string in ("[", "(", "{"):
+                    target = previous and previous.end == token.start and (
+                        previous.type == tokenize.NAME and not keyword.iskeyword(previous.string)
+                        or previous.string in ("]", ")"))
+                    subscript.append(token.string == "[" and target)
+                elif token.string in ("]", ")", "}"):
+                    if not subscript:
+                        return text
+                    subscript.pop()
+                elif subscript and subscript[-1] and token.string == previous.string == ":":
+                    colons.add(position(*previous.start))
+            previous = token
+    except (SyntaxError, tokenize.TokenError, ValueError):
+        return text
+    if subscript:
+        return text
+    if openings:
+        text = re.sub(r"""["'](?=@)""", lambda m: " " if m.start() in openings else m[0], text)
+    if not colons:
+        return text
+
+    def hide(match):
+        value = match[0]
+        if value.count(":") == 2 and "::" in value and match.start() + value.index("::") in colons:
+            return value.replace("::", "  ")
+        return value
+
+    return _ADDRESS.sub(hide, text)
+
+
+def check_content(content, *, local_only=False, code_path=""):
     if len(content) > MAX_INPUT_BYTES:
         return Finding.LARGE
     if b"\0" in content:
@@ -209,6 +282,8 @@ def check_content(content, *, local_only=False):
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
         return Finding.ENCODING
+    if not local_only and code_path.endswith((".py", ".pyi")):
+        text = _python_syntax(text)
     screen = credentials_present if local_only else suspect_text
     if screen(text):
         return Finding.SENSITIVE
