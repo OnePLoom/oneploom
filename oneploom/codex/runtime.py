@@ -42,7 +42,7 @@ def _installation_files(installation):
 
 def prepare_launch(root, connection, *, operation, session=None, arguments=(), cwd=None, codex_path=None):
     """미리보기와 실제 시작에 같은 인자 검사를 쓴다. 새 대화는 세션 조회가 없다."""
-    if operation not in ("start", "resume") or (operation == "start" and session is not None):
+    if operation not in ("start", "resume", "reconstruct") or (operation != "resume" and session is not None):
         raise Problem("invalid_runtime_request", "Codex 시작 또는 재개의 입력을 확인해 주세요.", 2)
     state_directories = []
     for name in ("state", "followup"):
@@ -70,6 +70,9 @@ def prepare_launch(root, connection, *, operation, session=None, arguments=(), c
         if selected is not None:
             command.append(selected)
     command.extend(options.arguments)
+    if operation == "reconstruct":
+        command.append("$oneploom-reconstruct WIKI 복원을 시작해 주세요. 자료를 열기 전에 사용할 범위를 먼저 물어보세요. "
+                       "스킬을 찾지 못하면 복원을 시작하지 말고 프로젝트 하네스 설치 상태를 확인하도록 안내하세요.")
     return Launch(tuple(command), root, connection, project_identity, wiki_identity,
                   installation, files, selected, tuple(state_directories))
 

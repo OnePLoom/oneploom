@@ -15,9 +15,8 @@ from ..plans.store import read_current_decision
 from ..platforms.windows.metadata import check_data_streams
 from ..projects.config import parse_json
 from ..state.database import inspect_database
-from ..wiki.screening import check_content
 from .comparison import Comparison, CONFIG, DETACH, HANDLER, HOOKS
-from .merge import merge
+from .merge import merge, unsafe_content
 from .origin import origin
 
 
@@ -129,7 +128,7 @@ def compare_detach(root, *, pending=None):
             if original is not None or current != basis.assets[name]:
                 raise conflict(name)
             target = None
-        elif check_content(current, local_only=True) or (original is not None and check_content(original, local_only=True)):
+        elif unsafe_content(current) or (original is not None and unsafe_content(original)):
             raise conflict(name)
         elif name == HOOKS:
             target = _hooks(basis, original, candidate, current, bodies[CONFIG])

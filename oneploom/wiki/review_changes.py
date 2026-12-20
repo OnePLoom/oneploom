@@ -8,7 +8,7 @@ from ..errors import Problem
 from ..platforms.windows.files import observe_file
 from ..platforms.windows.paths import windows_path
 from ..projects.git import GitQuery
-from .sources import private_source_reason
+from ..projects.privacy import private_source_reason
 
 
 @dataclass(frozen=True)

@@ -4,7 +4,7 @@ from difflib import SequenceMatcher
 
 from ..errors import Problem
 from ..harness import bundle
-from ..wiki.screening import check_content
+from ..projects.privacy import credentials_present
 
 
 def conflict(name, reason):
@@ -12,8 +12,17 @@ def conflict(name, reason):
                    "팀 변경과 배포본을 비교해 조정한 뒤 update --check로 다시 확인해 주세요.", 3)
 
 
+def unsafe_content(body):
+    if len(body) > 8 * 1024 * 1024 or b"\0" in body:
+        return True
+    try:
+        return credentials_present(body.decode("utf-8-sig"))
+    except UnicodeDecodeError:
+        return True
+
+
 def text(name, body):
-    if check_content(body, local_only=True):
+    if unsafe_content(body):
         raise conflict(name, "원문에 민감한 값이 의심되거나 안전하게 비교할 수 없는 형식입니다.")
     return body.decode("utf-8-sig").replace("\r\n", "\n")
 

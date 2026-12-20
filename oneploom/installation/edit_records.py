@@ -1,4 +1,4 @@
-"""프로젝트 또는 연결된 WIKI의 승인 범위, 중단 위치와 실제 파일 관측을 연결한다."""
+"""프로젝트 하네스 설치의 승인 범위, 중단 위치와 실제 파일 관측을 연결한다."""
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -14,13 +14,8 @@ from ..plans.store import read_current_decision
 from ..plans.validation import json_object
 from ..platforms.windows.files import FileObservation, directory_identity
 from ..platforms.windows.ownership import directory_ownership
-from ..projects.connection import resolve_connection
 from ..projects.exclusion import protected_state_exclusion
 from ..state.database import SCHEMA_VERSION, transaction
-from ..wiki.documents import check_document_target
-from ..wiki.registration import (FEATURE_DETAILS, MAP_CHANGE, MAP_PATH, REQUIREMENTS_PATH,
-                                 binding, feature_requirement)
-from ..wiki.mapping import Role
 
 
 @unique
@@ -48,12 +43,12 @@ def observation(value):
         raise Problem("invalid_edit_record", "파일 저장의 관측 형식이 올바르지 않습니다. 기록을 보존해 주세요.", 3) from error
 
 
-def pending_copies(db, target):
+def pending_copies(db):
     """완료한 저장의 미정리 항목만 얻는다. 파일 목록을 탐색하지 않는다."""
     return tuple(db.execute(
         "SELECT attempt_id,change_id FROM file_edits WHERE result_json IS NOT NULL "
         "AND json_type(progress_json,'$.after')='object' AND json_type(progress_json,'$.after_removed') IS NULL "
-        "AND json_extract(intent_json,'$.target')=?", (target,)))
+        "AND json_extract(intent_json,'$.target')='code'"))
 
 
 def _relative(value):
@@ -65,111 +60,32 @@ def _relative(value):
     return path
 
 
-def _edit_target(db, root, target, operation):
-    """승인한 대상과 현용 연결을 함께 확인한다. 임의 출력 루트를 받지 않는다."""
-    connection = db.execute("SELECT project_id,project_root,project_identity,wiki_path,revision "
+def _file_intent(db, root, scope, change_id):
+    """프로젝트 설치가 승인된 사본에서만 같은 변경을 적용하거나 재개한다."""
+    connection = db.execute("SELECT project_id,project_root,project_identity "
                             "FROM current_connection WHERE singleton=1").fetchone()
-    if connection is None or connection[1:3] != (str(root), directory_identity(root)):
+    if connection is None or connection[1:] != (str(root), directory_identity(root)):
         raise Problem("project_mismatch", "계획과 실제 프로젝트의 연결이 다릅니다. 기존 파일을 보존합니다.", 3)
-    expected = {"project_id": connection[0], "project_root": str(root)}
-    if operation == "project.install":
-        kind, folder, identity = "code", root, connection[2]
-    elif operation == "wiki.reconstruct":
-        folder = resolve_connection(root, {"wiki_path": connection[3]}).wiki_root
-        kind, identity = "wiki", directory_identity(folder)
-        # 같은 폴더로 돌아와도 이전 연결에서 승인한 저장을 다시 실행하지 않는다.
-        expected.update(wiki_root=str(folder), wiki_identity=identity, connection_revision=connection[4])
-    else:
-        raise Problem("invalid_edit_request", "프로젝트 설치 또는 연결된 WIKI의 파일 변경 계획이 필요합니다.", 2)
-    if target != expected:
-        raise Problem("edit_connection_changed", "승인 대상과 현재 연결이 다릅니다. 기존 파일을 보존하고 "
-                      "현재 프로젝트와 WIKI에서 변경 계획을 다시 확인해 주세요.", 3)
-    return kind, folder, identity, connection[2]
-
-
-def _check_map(root, wiki, scope, change):
-    """위치표 변경은 같은 승인에서 실제로 만드는 WIKI 본문에만 연결한다."""
-    def invalid():
-        return Problem("invalid_wiki_registration", "같이 승인한 새 문서의 위치 연결만 저장할 수 있습니다.", 3)
-
-    details = change["details"]
-    if details["role"] != Role.INDEX or details["path"] != MAP_PATH or scope["changes"][-1] != change:
-        raise invalid()
-    documents = scope["changes"][:-1]
-    request = scope["request"]
-    entries = request.get("registrations")
-    if entries is None:
-        if (len(documents) != 1 or documents[0]["id"] != "requirements"
-                or request.get("registration") != binding()):
-            raise invalid()
-        entries = [binding()]
-    if not isinstance(entries, list) or not entries:
-        raise invalid()
-    pending = {}
-    for doc in documents:
-        if doc["target"] != "file" or doc["unit_id"] != change["unit_id"]:
-            raise invalid()
-        name, role = doc["details"].get("path"), doc["details"].get("role")
-        check_document_target(root, wiki, name, role)
-        if doc["action"] == "create":
-            pending[name] = role
-    connected = set()
-    owners = {e["path"]: e for e in entries if isinstance(e, dict) and isinstance(e.get("path"), str)
-              and e.get("role") == Role.REQUIREMENTS}
-    for entry in entries:
-        if (not isinstance(entry, dict) or set(entry) - {"section", "context"} != {"scope", "role", "root", "path"}
-                or entry["root"] != "wiki" or not isinstance(entry["path"], str) or entry["path"] not in pending
-                or not isinstance(entry["scope"], str) or not entry["scope"].strip()
-                or not entry["scope"].isprintable() or entry["role"] not in list(Role) or entry["role"] == Role.INDEX
-                or entry["path"] == REQUIREMENTS_PATH and entry != binding()):
-            raise invalid()
-        if "section" in entry:
-            owner = owners.get(entry["path"], {})
-            context = owner.get("context", [])
-            if not isinstance(context, list) or len(context) > 1:
-                raise invalid()
-            feature = feature_requirement(entry["scope"], *context)
-            if (owner != feature or pending[entry["path"]] != Role.REQUIREMENTS
-                    or entry != owner and (entry["role"] == Role.REQUIREMENTS or "context" in entry
-                                           or entry["section"] != FEATURE_DETAILS)):
-                raise invalid()
-        elif "context" in entry or entry["role"] == Role.REQUIREMENTS and entry != binding():
-            raise invalid()
-        if entry["role"] == pending[entry["path"]]:
-            connected.add(entry["path"])
-    if connected != set(pending):
-        raise invalid()
-
-
-def _file_intent(db, root, scope, operation, change_id):
-    """생성·수정과 중단 재개에서 같은 승인 항목을 해석한다."""
-    kind, folder, identity, project_identity = _edit_target(db, root, scope["target"], operation)
+    if scope["target"] != {"project_id": connection[0], "project_root": str(root)}:
+        raise Problem("edit_connection_changed", "승인 대상과 현재 프로젝트가 다릅니다. 현재 변경 계획을 다시 확인하세요.", 3)
     change = next((item for item in scope["changes"] if item["id"] == change_id), None)
     if not change or change["action"] not in ("create", "modify") or change["target"] != "file":
         raise Problem("invalid_edit_request", "프로젝트 파일의 생성 또는 수정 계획이 필요합니다.", 2)
     details = change["details"]
     expected = {"path", "before", "after_sha256", "after_size"}
-    if kind == "wiki":
-        expected.add("role")
     if set(details) != expected:
-        raise Problem("invalid_edit_request", "파일 경로, 수정 전후의 관측과 WIKI 문서의 역할을 확인하세요.", 2)
+        raise Problem("invalid_edit_request", "파일 경로와 수정 전후의 관측을 확인하세요.", 2)
     relative = _relative(details["path"])
-    if kind == "wiki" and change_id == MAP_CHANGE:
-        _check_map(root, folder, scope, change)
-    elif kind == "wiki":
-        check_document_target(root, folder, relative, details["role"])
     creating = change["action"] == "create"
     if creating and details["before"] is not None:
         raise Problem("invalid_edit_request", "생성 계획은 기존 파일이 없는 범위만 지정해야 합니다.", 2)
     before = None if creating else observation(details["before"])
     observation({"identity": "0" * 64, "file_id": "0" * 64,
                  "sha256": details["after_sha256"], "size": details["after_size"]})
-    intent = {"project_root": str(root), "project_identity": project_identity,
-              "target": kind, "target_root": str(folder), "target_identity": identity,
+    intent = {"project_root": str(root), "project_identity": connection[2],
+              "target": "code", "target_root": str(root), "target_identity": connection[2],
               "path": str(relative), "before": asdict(before) if before else None,
               "after_sha256": details["after_sha256"], "after_size": details["after_size"]}
-    if kind == "wiki":
-        intent["role"] = details["role"]
     return change["unit_id"], intent
 
 
@@ -192,15 +108,14 @@ class FileEditJournal:
         state_root = Path(state_root)
         root = Path(root)
         if (state_root != root / ".oneploom" / "state" or not isinstance(review, PlanReview)
-                or review.operation not in ("project.install", "wiki.reconstruct") or len(review.plans) != 1):
+                or review.operation != "project.install" or len(review.plans) != 1):
             raise Problem("invalid_edit_request", "프로젝트 현용 상태와 단일 파일 변경 계획이 필요합니다.", 2)
         with directory_ownership(root), protected_state_exclusion(root), transaction(
                 state_root / "state.db", db_id=review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
-            return cls.start_in_transaction(db, root, review, decision_id=decision_id, change_id=change_id)
+            return cls._prepare(db, root, review, decision_id, change_id)
 
     @classmethod
-    def start_in_transaction(cls, db, root, review, *, decision_id, change_id):
-        """실행 소유와 제외를 확인한 같은 트랜잭션에서 승인한 파일마다 중단 기록을 준비한다."""
+    def _prepare(cls, db, root, review, decision_id, change_id):
         state_root = root / ".oneploom" / "state"
         ref, = review.plans
         current = read_review(db, [ref.task_id], operation=review.operation)
@@ -212,7 +127,7 @@ class FileEditJournal:
         scope = json.loads(current.scope_json)["plans"][0]
         if scope["request"].get("operation") != review.operation:
             raise Problem("invalid_edit_request", "변경 계획과 요청의 작업 종류가 다릅니다.", 2)
-        unit_id, intent = _file_intent(db, root, scope, review.operation, change_id)
+        unit_id, intent = _file_intent(db, root, scope, change_id)
         creating = intent["before"] is None
         rows = db.execute("SELECT f.attempt_id,f.intent_json,f.result_json FROM file_edits f JOIN attempts a ON a.id=f.attempt_id "
                           "WHERE a.plan_id=? AND f.change_id=? ORDER BY a.sequence DESC", (ref.plan_id, change_id)).fetchall()
@@ -275,7 +190,7 @@ class FileEditJournal:
         if row is None or row[1] != row[3]:
             raise Problem("plan_changed", "파일 저장의 현용 변경 계획을 확인하지 못했습니다.", 3)
         operation = json.loads(row[4]).get("operation")
-        if operation not in ("project.install", "wiki.reconstruct"):
+        if operation != "project.install":
             raise Problem("plan_changed", "파일 저장의 작업 종류를 확인하지 못했습니다.", 3)
         current = read_review(db, [row[0]], operation=operation)
         incoming = json.loads(row[2])
@@ -285,9 +200,9 @@ class FileEditJournal:
                 or decision[4] != incoming.get("scope_hash") or current.sha256 != decision[4]):
             raise Problem("edit_not_approved", "기존 저장 계획의 확인이 취소되거나 달라졌습니다. 현재 범위를 확인해 주세요.", 3)
         scope = json.loads(current.scope_json)["plans"][0]
-        _, approved = _file_intent(db, root, scope, operation, self.change_id)
+        _, approved = _file_intent(db, root, scope, self.change_id)
         if intent != approved:
-            raise Problem("edit_record_conflict", "승인한 경로, 역할 또는 수정 전후 정보가 중단 기록과 다릅니다. "
+            raise Problem("edit_record_conflict", "승인한 경로 또는 수정 전후 정보가 중단 기록과 다릅니다. "
                           "기존 파일을 보존하고 변경 계획을 다시 확인하세요.", 3)
         return scope
 
@@ -322,10 +237,8 @@ class FileEditJournal:
             return
         db.execute("INSERT INTO artifacts VALUES(?,?,?,'before_image','state',?,?)",
                    (artifact_id, attempt[1], self.attempt_id, path, backup.sha256))
-        # 설치 시점의 원문과 WIKI 분석 원문은 파일 저장을 마친 뒤에도 다시 읽는다.
-        purpose = "하네스 해제 원본" if intent["target"] == "code" else "WIKI 복원 원문"
         db.execute("INSERT INTO resource_holds(id,task_id,artifact_id,reason,created_at) VALUES(?,?,?,?,?)",
-                   ("edit:" + artifact_id, attempt[0], artifact_id, purpose, datetime.now(timezone.utc).isoformat()))
+                   ("edit:" + artifact_id, attempt[0], artifact_id, "하네스 해제 원본", datetime.now(timezone.utc).isoformat()))
         order = db.execute("SELECT coalesce(max(write_order),0)+1 FROM attempt_files WHERE task_id=?", (attempt[0],)).fetchone()[0]
         db.execute("INSERT INTO attempt_files(attempt_id,change_id,slot,task_id,write_order,root,path,before_presence,"
                    "before_artifact_id,after_presence,after_sha256,observation) VALUES(?,?,'target',?,?,?,?,'file',?,'file',?,'pending')",

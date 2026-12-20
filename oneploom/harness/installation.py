@@ -139,7 +139,7 @@ def read_installation(root, *, explainers=False, git=False, check_files=True, st
         review = read_review(db, [task], operation="project.install")
         if json.loads(review.scope_json)["plans"][0]["request"].get("component") != "harness":
             raise Problem("harness_plan_mismatch", "기록이 프로젝트 하네스 준비를 가리키지 않습니다.", 3)
-        pending = pending_copies(db, "code")
+        pending = pending_copies(db)
         started = completed is None and db.execute(
             "SELECT 1 FROM attempts WHERE plan_id=? AND kind='apply' LIMIT 1", (review.plans[0].plan_id,)
         ).fetchone() is not None

@@ -8,10 +8,10 @@ from ..errors import Problem
 from ..platforms.windows.files import directory_identity, observe_file
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database
+from ..projects.privacy import private_source_reason
 from ..projects.store import read_settings, resolve_saved_connection
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 from .review_changes import ReviewChanges, code_paths
-from .sources import private_source_reason
 
 
 def _digest(*values):

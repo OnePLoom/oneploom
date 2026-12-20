@@ -8,10 +8,9 @@ from tempfile import TemporaryDirectory
 
 from ..commands.inputs import read_json
 from ..errors import Problem
-from ..wiki.screening import credentials_present
-from ..wiki.sources import private_source_reason
 from .git import GitQuery
 from .loading import load_connection
+from .privacy import credentials_present, private_source_reason
 
 
 def _request(source, stream):
