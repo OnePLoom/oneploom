@@ -12,7 +12,6 @@ from .projects.selection import choose_project
 from .commands import connect as connect_command
 from .commands import documents
 from .commands import backup, initialize, git, projects
-from .commands import reconstruct
 from .harness import followup
 from .harness.activity import using_harness
 from .codex.runtime import prepare_launch, run_launch
@@ -82,7 +81,7 @@ def _run(argv, runtime):
                     raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
                 path = choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout)
                 root = projects.selected_root(path, cwd)
-            if args.command in ("start", "resume", "followup", "init", "git", "connect"):
+            if args.command in ("start", "resume", "reconstruct", "followup", "init", "git", "connect"):
                 runtime.enter_context(using_harness(root))
             if args.command == "connect":
                 result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
@@ -95,12 +94,10 @@ def _run(argv, runtime):
                 result, code = documents.run(root, args)
             elif args.command == "init":
                 result, code = initialize.run(root, args, sys.stdin, sys.stdout)
-            elif args.command == "reconstruct":
-                result, code = reconstruct.run(root, args)
             elif args.command == "followup":
                 return followup.run(root, args.mode)
             else:
-                if args.preview:
+                if args.preview or args.command == "reconstruct":
                     connection = load_connection(root)
                 elif selected:
                     connection = resume_connection(root)
@@ -127,7 +124,7 @@ def _run(argv, runtime):
                           "project_root": str(root), "wiki_root": str(connection.wiki_root),
                           "codex_path": str(launch.installation.entry_path), "session": launch.session,
                           "permissions": "codex"}
-        if args.command not in ("connect", "docs", "init", "reconstruct", "git", "update", "detach"):
+        if args.command not in ("connect", "docs", "init", "git", "update", "detach"):
             code = 0
     except Problem as error:
         code = error.code
@@ -137,10 +134,9 @@ def _run(argv, runtime):
         result = {"operation": operation, "stage": "catalog" if catalog_action else stage,
                   "status": {1: "error", 2: "error", 3: "needs_input", 4: "cancelled", 5: "unsupported"}[code],
                   "reason": error.reason, "message": str(error)}
-        # 복원에서는 상세 파일 미리보기에만 프로젝트 경로를 표시한다.
-        if root is not None and operation not in ("git", "backup") and (operation != "reconstruct" or (args.preview and not args.summary)):
+        if root is not None and operation not in ("git", "backup", "reconstruct"):
             result["project_root"] = str(root)
-        if connection is not None:
+        if connection is not None and operation != "reconstruct":
             result["wiki_root"] = str(connection.wiki_root)
     except KeyboardInterrupt:
         code = 4
@@ -169,8 +165,6 @@ def _run(argv, runtime):
                 print(value)
         if result["operation"] == "docs" and "roots" in result:
             documents.print_result(result)
-        if result["operation"] == "wiki.reconstruct":
-            reconstruct.print_result(result)
     return code
 
 

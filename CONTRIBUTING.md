@@ -172,6 +172,7 @@ PR의 base(병합 대상)와 head(제출 브랜치)를 명시한다. base 이후
 | [commands/reconnect.py](oneploom/commands/reconnect.py), [projects/reconnect.py](oneploom/projects/reconnect.py) | 이동 전후 확인, 작업 사본과 WIKI의 식별 대조, 연결 저장 뒤 기존 목록 갱신 및 중단 재개 |
 | [commands/progress.py](oneploom/commands/progress.py) | 실제 작업 단계/처리량의 한 줄 갱신과 일반 텍스트 전환. 종료 시 갱신을 멈추며 파일/DB 완료 판단은 호출부가 소유 |
 | [commands/documents.py](oneploom/commands/documents.py), [wiki/mapping.py](oneploom/wiki/mapping.py) | 등록한 역할과 범위로 문서 위치 조회. 본문 읽기와 의미 판단은 Codex에 인계 |
+| [복원 스킬](oneploom/harness/templates/skills/reconstruct.md), [codex/runtime.py](oneploom/codex/runtime.py) | 터미널은 현재 Codex로 연결한다. 원문과 이력 대조, 질문과 승인한 WIKI 편집은 해당 대화에서 직접 진행한다. |
 | [projects/connect.py](oneploom/projects/connect.py) | 연결 계획/결정/적용과 최초 인계, 승인된 중단 작업의 재개 조합 |
 | [codex/discovery.py](oneploom/codex/discovery.py), [codex/npm.py](oneploom/codex/npm.py) | 설치된 Codex의 선택과 npm 표준 진입 해석 |
 | [codex/options.py](oneploom/codex/options.py) | 대상 경로 검사와 사용자 실행 옵션의 원문/순서 전달 |
@@ -323,6 +324,8 @@ WIKI에서는 요구사항, 설계, 결정, 검증 결과를 구분하고 같은
 Codex 전달 옵션은 긴 옵션과 `--name=value` 문법으로 검사하고 일반 옵션의 존재/값/충돌은 현재 Codex가 진단한다. `tests/codex/test_options.py`는 모르는 옵션과 잘못된 호스트 값의 전달, 별도 명령/프롬프트 차단, 연결 대상 충돌과 경로 해석을 구분한다. `tests/codex/test_discovery.py`는 cmd 본문을 읽거나 실행하지 않는 것과 공개 bin 변경의 재발견을 검사한다. 실제 두 공식 설치의 오류 본문/종료 코드 및 Node 인계는 별도 Windows 관측으로 확인한다.
 
 프로젝트 자산의 같은 파일 저장은 `installation/edit_records.py`가 승인된 계획과 파일/사본 관측을 DB에 연결하고, `installation/editing.py`가 백업, 본문 저장, 재읽기와 중단 복구를 조합한다. `tests/installation/test_editing.py`는 실제 Windows 프로세스 종료, 확인 이후 사용자 편집, 접근 거부, 부가 스트림 보존과 정리 재시도를 검사한다. 저장 결과를 전체 설치 완료로 기록하지 않으며, `tests/harness`에서 첫 설치 명령과 자산 이식, 부분 저장 확인/재개를 함께 검사한다. 실제 Codex의 신뢰/모델 사용은 설치된 패키지로 별도 확인한다. `tests/harness/test_integration.py`는 분석 원문과 승인 후보, 지침 우선순위와 계획 전후 변경을 검사한다. `tests/commands/test_inputs.py`는 최초 준비·연결·명령 관리의 UTF-8 JSON을 파일과 파이프로 대조하며, 단위 검사에서 대신 만든 AI 응답을 의미 분석의 성공으로 계산하지 않는다.
+
+[WIKI 복원](README.md#codex에서-wiki-복원하기)의 실행 인계와 배포 자산은 자동 검사로 확인한다. 복원 품질은 [수용 조건](https://github.com/OnePLoom/oneploom-wiki/blob/main/verification/acceptance.md#요구와-근거를-올바른-문서에-반영하는-검사)에 따라 공개 가능한 사본에서 검증한다. 기대한 동작과 허용한 이력을 먼저 정하고 대화에서 실제로 읽은 자료, 승인과 저장 뒤의 문서를 대조한다. 자동 검사가 성공해도 복원 결과의 정확성을 대신하지 않는다.
 
 ### 테스트 작성 기준
 

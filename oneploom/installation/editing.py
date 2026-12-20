@@ -1,4 +1,4 @@
-"""승인한 프로젝트/WIKI 파일을 백업하고 같은 객체에 저장하거나 중단분을 복구한다."""
+"""승인한 프로젝트 파일을 백업하고 같은 객체에 저장하거나 중단분을 복구한다."""
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
@@ -15,7 +15,6 @@ from ..platforms.windows.files import write_verified as _write_body
 from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.security import check_private_child, private_directory
 from ..projects.exclusion import protected_state_exclusion
-from ..wiki.registration import MAP_CHANGE, registered_content
 from .edit_records import EditPhase, FileEditJournal, observation
 
 
@@ -23,16 +22,12 @@ from .edit_records import EditPhase, FileEditJournal, observation
 def _workspace(journal):
     intent, _, _ = journal.record()
     root = Path(intent["project_root"])
-    with directory_ownership(root), protected_state_exclusion(root), ExitStack() as targets:
+    with directory_ownership(root), protected_state_exclusion(root):
         # 소유를 얻기 전에 읽은 진행 상태는 다른 실행의 마지막 저장보다 오래됐을 수 있다.
         intent, progress, result = journal.record()
         if Path(intent["project_root"]) != root:
             raise Problem("edit_record_conflict", "실행 소유를 얻는 동안 저장 대상이 달라졌습니다.", 3)
         journal.check_current(root, intent)
-        target = Path(intent["target_root"])
-        if target != root:
-            targets.enter_context(directory_ownership(target))
-            journal.check_current(root, intent)
         with _work_directory(journal, intent, progress) as work:
             yield intent, progress, result, work, EditPhase(progress["phase"])
 
@@ -185,29 +180,6 @@ def retry_copies(root, db_id, pending):
     return tuple(reasons)
 
 
-def finish_interrupted_edit(journal, outcome):
-    """이미 디스크에 있는 승인본 또는 복원본을 확인한다. 쓰기 핸들로 원문을 열지 않는다."""
-    with _workspace(journal) as (intent, progress, result, work, phase):
-        expected = {EditPhase.WRITING: EditPhase.APPLIED, EditPhase.RESTORING: EditPhase.RESTORED}
-        if result is not None or phase not in expected or outcome != expected[phase] or not intent["before"]:
-            raise Problem("edit_record_conflict", "확인한 저장 단계가 달라졌습니다. 현재 상태를 다시 확인하세요.", 3)
-        before = observation(intent["before"])
-        backup = observation(progress["before"])
-        if (backup.sha256, backup.size) != (before.sha256, before.size):
-            raise Problem("edit_backup_changed", "수정 직전 사본이 달라 저장 완료를 확정하지 않습니다.", 3)
-        path = Path(intent["target_root"]) / intent["path"]
-        with verified_file(work / "before", expected=backup), protected_file(path, read_shared=True) as stream:
-            actual, _ = observe_stream(stream, path)
-            content = ((intent["after_sha256"], intent["after_size"]) if outcome == EditPhase.APPLIED
-                       else (before.sha256, before.size))
-            if ((actual.identity, actual.file_id) != (before.identity, before.file_id)
-                    or (actual.sha256, actual.size) != content):
-                raise Problem("edit_recovery_changed", "확인한 파일이 달라 완료로 기록하지 않았습니다. "
-                              "현재 편집을 보존하고 저장 상태를 다시 확인하세요.", 3)
-            saved = _result(journal, progress, actual, outcome)
-        return _cleanup(journal, progress, saved, work)
-
-
 def _preserve_interrupted(journal, progress, actual, body, recovery):
     """확인한 중단 본문만 로컬 기록에 보존한다. 이 관측 자체가 사용자 동의는 아니다."""
     if actual != observation(recovery["current"]):
@@ -227,37 +199,7 @@ def apply_file_edit(journal, content: bytes, *, recovery=None):
     """
     if not isinstance(content, bytes):
         raise Problem("invalid_edit_content", "파일 완성본에는 검토한 바이트를 전달해 주세요.", 2)
-    intent, progress, _ = journal.record()
-    if intent["target"] == "wiki" and journal.change_id == MAP_CHANGE:
-        if recovery is not None:
-            raise Problem("invalid_wiki_registration", "위치표의 다른 변경을 덮어쓰지 않습니다.", 3)
-        root = Path(intent["project_root"])
-        wiki = Path(intent["target_root"])
-        with journal.transaction() as db:
-            scope = journal.check_approval(db, root, intent)
-        with ExitStack() as verified:
-            for change in scope["changes"][:-1]:
-                document = FileEditJournal(journal.state_root, journal.db_id, journal.attempt_id, change["id"])
-                approved, _, saved = document.record()
-                if not saved or saved["status"] != EditPhase.APPLIED:
-                    raise Problem("document_write_pending", "승인한 문서의 저장을 먼저 확인하세요.", 3)
-                document.check_current(root, approved)
-                verified.enter_context(verified_file(wiki / approved["path"], expected=observation(saved["file"])))
-            before = None
-            if intent["before"]:
-                if progress["phase"] in (EditPhase.WRITING, EditPhase.APPLIED):
-                    before = read_before_image(journal, intent, progress)
-                else:
-                    actual, before = read_observed_file(wiki / intent["path"])
-                    if observation(intent["before"]) != actual:
-                        raise Problem("map_changed", "등록 직전 위치표가 바뀌었습니다. 편집 내용을 확인하세요.", 3)
-            if registered_content(before, scope["request"].get("registrations")) != content:
-                raise Problem("invalid_wiki_registration", "승인한 문서 연결 외의 변경은 위치표에 쓸 수 없습니다.", 3)
-            return _apply(journal, intent, content, recovery=None, registration=True)
-    return _apply(journal, intent, content, recovery=recovery)
-
-
-def _apply(journal, intent, content, *, recovery, registration=False):
+    intent, _, _ = journal.record()
     if (hashlib.sha256(content).hexdigest(), len(content)) != (intent["after_sha256"], intent["after_size"]):
         raise Problem("edit_candidate_changed", "승인한 완성본과 현재 입력이 다릅니다. 원본을 수정하지 않습니다.", 3)
     if intent["before"] is None:
@@ -286,8 +228,7 @@ def _apply(journal, intent, content, *, recovery, registration=False):
                 journal.save(progress)
                 actual = _write_body(stream, path, content)
                 return _cleanup(journal, progress, _result(journal, progress, actual, EditPhase.APPLIED), work)
-            wiki_batch = intent["target"] == "wiki" and journal.change_id.startswith("page-")
-            if phase is EditPhase.RESTORING and not ((registration or wiki_batch) and actual == before):
+            if phase is EditPhase.RESTORING:
                 raise Problem("edit_recovery_pending", "복구 작업이 중단됐습니다. 현재 파일을 확인한 뒤 복구를 이어가 주세요.", 3)
             if phase is EditPhase.WRITING and body == content:
                 # 파일 저장 완료와 DB 결과 저장 사이의 중단. 사본도 실제로 재확인한다.
@@ -318,15 +259,6 @@ def _apply(journal, intent, content, *, recovery, registration=False):
                     except OSError as restore_error:
                         raise Problem("file_edit_recovery_failed", "저장과 복원을 완료하지 못했습니다. 현재 파일과 사본을 보존하고 "
                                       "쓰기 조건을 해결한 뒤 복구 상태를 확인해 주세요.", 3) from restore_error
-                    if (registration or wiki_batch) and restored == before:
-                        # 문서는 이미 저장됐다. 기존 표를 복원해도 연결 작업은 아직 끝나지 않았다.
-                        progress["phase"] = EditPhase.READY.value
-                        journal.save(progress)
-                        if wiki_batch:
-                            raise Problem("document_write_pending", "문서 저장에 실패해 원문을 복원했습니다. "
-                                          "쓰기 문제를 해결한 뒤 --resume에서 번호를 확인하고 --draft 번호로 이어가세요.", 3) from error
-                        raise Problem("registration_pending", "위치표 저장이 실패해 원문을 복원했습니다. "
-                                      "--resume에서 번호를 확인한 뒤 --draft 번호로 이어가세요.", 3) from error
                     result = _result(journal, progress, restored, EditPhase.RESTORED)
                     failed = error
                 else:
@@ -344,15 +276,11 @@ def _create_file(journal, content, *, recovery=None):
     with directory_ownership(root), protected_state_exclusion(root), ExitStack() as parents:
         intent, progress, result = journal.record()
         journal.check_current(root, intent)
-        target = Path(intent["target_root"])
-        if target != root:
-            parents.enter_context(directory_ownership(target))
-            journal.check_current(root, intent)
         if (hashlib.sha256(content).hexdigest(), len(content)) != (intent["after_sha256"], intent["after_size"]):
             raise Problem("edit_candidate_changed", "승인한 완성본과 현재 입력이 다릅니다.", 3)
-        path = target / intent["path"]
-        parent = target
-        for name in path.relative_to(target).parts[:-1]:
+        path = root / intent["path"]
+        parent = root
+        for name in path.relative_to(root).parts[:-1]:
             parent = parent / name
             parents.enter_context(protected_directory(parent, create=True))
         if "created" not in progress:

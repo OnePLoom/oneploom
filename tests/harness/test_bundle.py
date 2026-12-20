@@ -48,14 +48,15 @@ class BundleTests(unittest.TestCase):
         self.assertEqual((compare.role, compare.scope, compare.code_path),
                          (record.role, record.scope, record.code_path))
 
-    def test_restore_skill_explains_changes_and_separates_viewing_from_sending(self):
-        body = bundle.assets()[".agents/skills/oneploom-reconstruct/SKILL.md"].decode()
-        for flag in ("--scope", "--exclude", "--requirements", "--document", "--review", "--source", "--lines",
-                     "--no-history", "--commit-notes", "--notes", "--approve-analysis", "--continue-analysis",
-                     "--input -", "review_ref", "manuscript", "--resume", "--draft", "--apply", "plan_ref", "/model"):
-            self.assertIn(flag, body)
-        for obsolete in ("--retry", "--set-chat-model", "--confirm-chat-hooks", "completion.status"):
-            self.assertNotIn(obsolete, body)
+    def test_reconstruction_installs_a_single_instruction_skill(self):
+        files = bundle.assets()
+        skill = ".agents/skills/oneploom-reconstruct/SKILL.md"
+        self.assertEqual([path for path in files if path.startswith(skill.removesuffix("SKILL.md"))], [skill])
+        name = "oneploom-reconstruct"
+        self.assertIn(name, bundle.instructions().decode())
+        body = files[skill].decode()
+        self.assertIn("name: " + name, body.split("---")[1])
+        self.assertNotIn("oneploom reconstruct", body)
 
     def test_hooks_preserve_unrelated_handlers_and_reuse_inline_registration(self):
         original = {"description": "existing", "future": {"x": 4}, "hooks": {"PreToolUse": [

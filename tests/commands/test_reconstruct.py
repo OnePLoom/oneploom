@@ -1,143 +1,69 @@
+"""터미널은 대화 시작만 맡는다. 실제 의미 판단은 설치한 스킬로 별도 검증한다."""
+
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
 from oneploom import cli
-from oneploom.commands.arguments import parse_args
-from oneploom.codex.models import ModelCatalog, ModelOption
-from oneploom.errors import Problem
+from oneploom.codex.discovery import CodexInstallation, InstallationKind
 from tests.projects.fixtures import ConnectionFixture
+from tests.test_cli import Terminal
 
 
 class ReconstructionParsingTests(unittest.TestCase):
-    def test_repeated_sources_and_model_query_are_distinct(self):
-        args = parse_args(["reconstruct", "--preview", "--scope", "src", "--scope", "tests", "--exclude", "src/private"])
-        self.assertEqual(args.scope, ["src", "tests"])
-        self.assertEqual(args.exclude, ["src/private"])
-        self.assertTrue(parse_args(["reconstruct", "--models", "--", "--profile=existing"]).models)
-
-    def test_no_implicit_ai_execution_or_codex_option_silently_ignored(self):
-        for arguments in (["--preview", "--models"], ["--models", "--scope", "src"],
-                          ["--summary"], ["--models", "--summary"],
-                          ["--models", "--feature", "api"], ["--choices", "--preview"],
-                          ["--choices", "--summary"], ["--choices", "--document", "abc"],
-                          ["--scope", "path", "--summary"], ["--feature", "name"], ["--exclude", "file"],
-                          ["--preview", "--max-documents", "0"], ["--preview", "--max-documents", "-1"],
-                          ["--preview", "--max-documents", "1", "--max-documents", "2"],
-                          ["--preview", "--max-documents", "1.5"], ["--", "--model=x"],
-                          ["--preview", "--", "--model=unused"], ["--preview", "--codex", "unused"]):
-            with self.subTest(arguments=arguments), self.assertRaises(Problem):
-                parse_args(["reconstruct", *arguments])
-
-    def test_no_arguments_show_guidance_without_reading_sources_or_starting_analysis(self):
-        from oneploom.commands.reconstruct import run
-        with patch("oneploom.commands.reconstruct.load_connection") as connect:
-            result, code = run(None, parse_args(["reconstruct"]))
-        connect.assert_not_called()
-        self.assertEqual((code, result["stage"]), (0, "guide"))
-        self.assertIn("--choices", result["examples"])
-        self.assertIn("토큰", result["notice"])
+    def test_old_operations_do_not_start_a_chat_or_echo_the_input(self):
+        for obsolete in (["--input", "PRIVATE_VALUE"], ["--review", "1", "--source", "1"],
+                         ["--draft", "1", "--apply"], ["--scope", "PRIVATE_VALUE"], ["--json"]):
+            with self.subTest(options=obsolete), patch("oneploom.cli.resolve_project") as resolve, \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+                self.assertEqual(cli.main(["reconstruct", *obsolete]), 2)
+                resolve.assert_not_called()
+                self.assertNotIn("PRIVATE_VALUE", out.getvalue())
 
 
-@unittest.skipUnless(os.name == "nt", "Windows 복원 준비 명령")
+@unittest.skipUnless(os.name == "nt", "Windows에서 등록된 프로젝트의 Codex 대화 인계")
 class ReconstructionCommandTests(ConnectionFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         (self.root / ".gitignore").write_text("/.oneploom/\n")
-        (self.root / "core.py").write_text("total = 0\n")
+        (self.root / "PRIVATE_FILE").write_text("PRIVATE_VALUE")
         self.connect_wiki(self.wiki, clear_codex=True)
+        self.args = ["reconstruct", "--project", str(self.root)]
+        installation = CodexInstallation(InstallationKind.NATIVE, Path(sys.executable), (sys.executable,))
+        discovery = patch("oneploom.codex.runtime.discover_codex", return_value=installation)
+        discovery.start()
+        self.addCleanup(discovery.stop)
 
-    def test_actual_preview_never_requires_codex_or_creates_records(self):
+    def test_preview_and_handoff_never_read_recovery_material_or_change_state(self):
         before = self.files()
-        result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-m", "oneploom.cli", "reconstruct",
-                                 "--project", str(self.root), "--preview", "--scope", str(self.root), "--json"],
-                                cwd=Path(__file__).resolve().parents[2], capture_output=True, encoding="utf-8")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        output = json.loads(result.stdout)
-        self.assertEqual(output["stage"], "preview")
-        self.assertEqual(output["history"], "not_selected")
-        self.assertEqual(output["tokens"], "unknown")
-        self.assertEqual(output["files"], 3)  # .gitignore, core.py, map.json
+        with patch("oneploom.codex.runtime.run_console", return_value=12) as child, \
+                patch("oneploom.cli.initialize.ensure_harness") as setup, \
+                patch("sys.stdin", Terminal()), contextlib.redirect_stdout(Terminal()) as output:
+            self.assertEqual(cli.main([*self.args, "--preview", "--json"]), 0)
+            self.assertEqual(json.loads(output.getvalue())["status"], "ready")
+            child.assert_not_called()
+            self.assertEqual(cli.main([*self.args, "--", "--model=selected"]), 12)
+            setup.assert_not_called()
+            child.assert_called_once()
+            command, root = child.call_args.args
+            self.assertEqual(root, self.root)
+            self.assertIn("--model=selected", command)
+            self.assertIn(str(self.wiki), command)
+            self.assertTrue(command[-1].startswith("$oneploom-reconstruct "))
+            self.assertNotIn(str(self.root), command[-1])
+            self.assertNotIn(str(self.wiki), command[-1])
+            self.assertNotIn("PRIVATE", " ".join(command) + output.getvalue())
         self.assertEqual(self.files(), before)
-
-    def test_summary_uses_the_same_scope_without_listing_paths_or_changing_state(self):
-        folder = self.root / "실행 기능"
-        folder.mkdir()
-        (folder / "rules.py").write_bytes(b"items")
-        (folder / "secret.py").write_bytes(b"excluded")
-        (folder / ".env").write_bytes(b"secret")
-        before = self.files()
-        args = ["reconstruct", "--project", str(self.root), "--preview", "--scope", str(folder),
-                "--scope", str(folder / "rules.py"), "--exclude", str(folder / "secret.py")]
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(cli.main([*args, "--json"]), 0)
-        full = json.loads(output.getvalue())
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(cli.main([*args, "--json", "--summary"]), 0)
-        compact = json.loads(output.getvalue())
-        self.assertEqual(compact["counts"]["code"], {"available": 1, "excluded": 2, "missing": 0, "unreadable": 0})
-        self.assertEqual(compact["counts"]["wiki"]["available"], 1)
-        self.assertEqual(compact["files"], full["files"])
-        self.assertEqual(compact["bytes"], full["bytes"])
-        self.assertEqual(compact["bytes"], len(b"items") + self.mapping.stat().st_size)
-        self.assertEqual(compact["tokens"], "unknown")
-        self.assertEqual(compact["notice"], full["notice"])
-        self.assertNotIn("inventory", compact)
-        for name in (self.base.name, folder.name, "secret.py", "rules.py", ".env", "map.json"):
-            self.assertNotIn(name, output.getvalue())
-        self.assertEqual(self.files(), before)
-
-    def test_summary_preserves_missing_and_unreadable_entries(self):
-        from oneploom.wiki.sources import SourceEntry, SourceInventory, SourceStatus
-
-        entries = (SourceEntry("code", "lost", SourceStatus.MISSING, "missing_file", None),
-                   SourceEntry("wiki", "private", SourceStatus.UNREADABLE, "path_unavailable", None))
-        inventory = SourceInventory("project", "wiki", (".",), (), None, "hash", entries)
-        with patch("oneploom.commands.reconstruct.collect_sources", return_value=inventory), \
-                contextlib.redirect_stdout(io.StringIO()) as output:
-            code = cli.main(["reconstruct", "--project", str(self.root), "--preview", "--summary", "--json"])
-        self.assertEqual(code, 0)
-        result = json.loads(output.getvalue())
-        self.assertEqual((result["files"], result["bytes"]), (0, 0))
-        self.assertEqual(result["counts"]["code"]["missing"], 1)
-        self.assertEqual(result["counts"]["wiki"]["unreadable"], 1)
-
-    def test_summary_warns_about_limits_and_does_not_expose_error_paths(self):
-        args = ["reconstruct", "--project", str(self.root), "--preview", "--summary"]
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(cli.main([*args, "--scope", str(self.root)]), 0)
-        for word in ("코드", "WIKI", "토큰", "중단", "--scope"):
-            self.assertIn(word, output.getvalue())
-        self.assertNotIn(self.base.name, output.getvalue())
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(cli.main([*args, "--scope", str(self.base), "--json"]), 3)
-        self.assertEqual(json.loads(output.getvalue())["reason"], "invalid_source_scope")
-        self.assertNotIn(self.base.name, output.getvalue())
-
-    def test_model_query_keeps_settings_and_only_prints_sanitized_catalog(self):
-        catalog = ModelCatalog("chatgpt", True, (ModelOption("model-a", "backend", "Model A", ("low",), "low", True),))
-        output = io.StringIO()
-        with patch("oneploom.commands.reconstruct.discover_codex") as discover, \
-                patch("oneploom.commands.reconstruct.read_model_catalog", return_value=catalog) as read, \
-                contextlib.redirect_stdout(output):
-            code = cli.main(["reconstruct", "--project", str(self.root), "--models", "--json", "--", "--profile=chosen"])
-        self.assertEqual(code, 0)
-        self.assertEqual(read.call_args.args[2].profile, "chosen")
-        result = json.loads(output.getvalue())["catalog"]
-        self.assertEqual(set(result), {"authentication", "requires_openai_auth", "models"})
-        self.assertEqual(result["models"][0]["id"], "model-a")
-        discover.assert_called_once()
 
     def test_unconnected_wiki_keeps_actionable_error(self):
         with self.tx(write=True) as db:
             db.execute("UPDATE current_connection SET wiki_path=NULL")
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            code = cli.main(["reconstruct", "--project", str(self.root), "--preview", "--json"])
+            code = cli.main([*self.args, "--preview", "--json"])
         self.assertEqual(code, 3)
         self.assertEqual(json.loads(output.getvalue())["reason"], "wiki_not_connected")

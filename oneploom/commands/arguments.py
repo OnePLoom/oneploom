@@ -5,7 +5,6 @@ import re
 
 from ..errors import Problem
 from .._version import __version__
-from ..wiki.history import MAX_HISTORY_LIMIT
 from ..wiki.mapping import Role
 
 
@@ -27,10 +26,13 @@ def parse_args(argv):
     parser = Parser(prog="oneploom", description="프로젝트의 WIKI를 연결하고 현재 Codex로 시작합니다.", allow_abbrev=False)
     parser.add_argument("--version", action="version", version=f"OnepLoom {__version__}")
     commands = parser.add_subparsers(dest="command")
-    for name in ("start", "resume"):
+    for name, description in (
+        ("start", "프로젝트 대상 확인"),
+        ("resume", "재개 대상의 프로젝트 확인"),
+        ("reconstruct", "Codex 대화에서 WIKI 복원 시작. 범위와 답변은 대화에서 입력"),
+    ):
         command = commands.add_parser(
-            name, help="프로젝트 대상 확인" if name == "start" else "재개 대상의 프로젝트 확인",
-            allow_abbrev=False,
+            name, help=description, description=description, allow_abbrev=False,
             epilog="Codex 옵션은 -- 뒤에 긴 이름으로 전달합니다. 값은 --model=NAME처럼 붙입니다. "
                    "예: oneploom start -- --sandbox=workspace-write. 옵션 오류는 Codex가 안내합니다.")
         if name == "resume":
@@ -66,51 +68,6 @@ def parse_args(argv):
                            help="원문 위치를 찾으면서 변경도 대조할 코드 상대 경로. 반복 지정 가능")
     documents.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     documents.set_defaults(select=False)
-    reconstruct = commands.add_parser("reconstruct", help="범위별 WIKI 복원과 후보 검토", allow_abbrev=False)
-    reconstruct.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
-    preview = reconstruct.add_mutually_exclusive_group()
-    preview.add_argument("--models", action="store_true", help="현재 Codex의 인증 상태와 모델 목록 조회. AI 분석 없음")
-    preview.add_argument("--choices", action="store_true", help="등록 기능과 문서, 관련 코드 경로 후보 조회")
-    preview.add_argument("--preview", action="store_true", help="분석할 파일 목록과 제외 범위 확인. 파일 변경 없음")
-    preview.add_argument("--inspect", action="store_true", help="지정한 코드 범위와 연결 문서의 본문을 로컬에서 점검. AI 호출과 파일 변경 없음")
-    preview.add_argument("--plan", action="store_true", help="현재 Codex 목록에서 모델을 고르고 범위·착수량과 본문 점검 결과 확인. 분석과 저장 없음")
-    preview.add_argument("--requirements", action="store_true", help="현재 원문과 공통 지침 확인 후 동의한 경우만 요구사항 후보 분석. WIKI 저장 없음")
-    preview.add_argument("--review", metavar="N", nargs="?", type=int, action="append",
-                         help="로컬 후보 검토. 기록 번호만 주면 저장한 범위를 그대로 사용하며, 번호를 모르면 --scope로 조회")
-    preview.add_argument("--resume", metavar="N", nargs="?", type=int, action="append",
-                         help="남은 검토와 저장 중단 조회. 기록 번호를 지정하면 보류한 질문을 Codex에서 이어갈 수 있습니다.")
-    preview.add_argument("--draft", metavar="N", type=int, action="append",
-                         help="기록 N의 요구사항·상세 문서 변경과 필요한 위치표 연결 또는 중단된 저장 확인. 새 분석과 저장 없음")
-    reconstruct.add_argument("--apply", action="store_true", help="--draft N에서 확인한 문서와 필요한 위치표 연결 반영 또는 중단된 저장 재개")
-    reconstruct.add_argument("--recheck", metavar="N", type=int, action="append",
-                             help="--requirements에서 기록 N과 같은 원문의 누락과 오판을 별도 후보로 검토")
-    feedback = reconstruct.add_mutually_exclusive_group()
-    feedback.add_argument("--commit-notes", action="store_true",
-                          help="--resume 기록번호와 함께 로컬 터미널에서 커밋 설명을 골라 과거 결정 근거 보강")
-    feedback.add_argument("--edit", action="store_true", help="--review 또는 --resume N에서 확인 후 Codex 대화로 정정")
-    feedback.add_argument("--input", choices=["-"], action="append", help="수정한 원고 또는 --draft N --apply 승인을 UTF-8 JSON 표준 입력으로 전달")
-    preview.add_argument("--set-chat-model", action="store_true", help=argparse.SUPPRESS)
-    reconstruct.add_argument("--chat", action="store_true", help="복원 스킬에서 현재 대화의 모델과 동의 범위 확인 (--json)")
-    approval = reconstruct.add_mutually_exclusive_group()
-    approval.add_argument("--approve-analysis", action="append", metavar="REF", help="--json에서 사용자가 전송에 동의한 분석 번호")
-    feedback.add_argument("--source", action="append", type=int, metavar="N", help="허용한 기록의 원문 번호. 여러 개 지정 가능")
-    feedback.add_argument("--notes", metavar="ID", help="터미널에서 승인한 커밋 설명 줄을 한 번만 열기")
-    reconstruct.add_argument("--lines", metavar="FIRST-LAST", help="한 원문에서 읽을 줄 범위")
-    approval.add_argument("--continue-analysis", action="append", metavar="REF", help="동일 대화에서 직접 요청한 후속 복원의 확인 번호")
-    reconstruct.add_argument("--model-id", action="append", metavar="ID", help="계획 또는 분석에서 현재 목록의 모델 ID 선택")
-    reconstruct.add_argument("--effort", action="append", metavar="LEVEL", help="선택한 모델이 지원하는 추론 강도")
-    history = reconstruct.add_mutually_exclusive_group()
-    history.add_argument("--history", metavar="N", type=int, action="append", help="점검 또는 상세 분석에 쓸 관련 커밋을 최근 N개로 제한")
-    history.add_argument("--no-history", action="store_true", help="상세 문서에도 현재 자료만 사용")
-    reconstruct.add_argument("--feature", action="append", metavar="NAME", help="위치표에 등록한 기능 이름. 코드 경로는 --scope로 지정")
-    reconstruct.add_argument("--document", action="append", metavar="PATH", help="후보 중 선택할 WIKI 상대 경로. 여러 번 지정 가능")
-    reconstruct.add_argument("--max-documents", metavar="N", type=int, action="append", help="전체 목표를 유지하고 이번 착수량만 제한")
-    reconstruct.add_argument("--summary", action="store_true", help="미리보기나 본문 점검에서 경로와 파일 목록 없이 집계만 표시")
-    reconstruct.add_argument("--scope", action="append", metavar="PATH", help="분석할 파일/폴더. 단계 생략 시 동의 후 핵심 문서 전체의 후보 분석")
-    reconstruct.add_argument("--exclude", action="append", metavar="PATH", help="프로젝트나 연결된 WIKI에서 제외할 파일/폴더")
-    reconstruct.add_argument("--codex", action="append", metavar="PATH", help="모델 목록을 조회할 공식 Codex 경로")
-    reconstruct.add_argument("--json", action="store_true", help="조회 결과를 JSON으로 반환")
-    reconstruct.set_defaults(select=False)
     initialize = commands.add_parser("init", help="WIKI 연결과 프로젝트 하네스의 최초 준비", allow_abbrev=False)
     initialize.add_argument("--explainers", action="store_true", help="설명·학습 문서 작성 스킬을 최초 준비하거나 기존 설치에 추가")
     initialize.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
@@ -221,7 +178,7 @@ def parse_args(argv):
             if (args.apply != bool(args.input) or (args.prepare or args.apply) and not args.json
                     or args.apply and args.wiki is not None):
                 parser.error("reconnect")
-        if args.command in ("start", "resume") and args.json and not args.preview:
+        if args.command in ("start", "resume", "reconstruct") and args.json and not args.preview:
             parser.error("json requires preview")
         if args.command in ("start", "resume", "init", "reconstruct") and args.codex is not None:
             if len(args.codex) != 1 or not args.codex[0].strip():
@@ -271,98 +228,4 @@ def parse_args(argv):
                 if len(args.record) != 1 or not re.fullmatch(r"[0-9a-f]{64}", args.record[0]):
                     parser.error("record")
                 args.record = args.record[0]
-        if args.command == "reconstruct":
-            modes = (args.models, args.choices, args.preview, args.inspect, args.plan, args.requirements,
-                     args.review, args.resume, args.draft)
-            args.full = bool(args.scope) and not any(modes)
-            args.analyze = args.full or args.requirements
-            select_model = args.plan or args.analyze
-            check_contents = args.inspect or select_model or bool(args.review)
-            if args.draft:
-                if len(args.draft) != 1 or not 1 <= args.draft[0] <= 2**63 - 1:
-                    raise Problem("invalid_draft", "--draft 뒤에 검토한 기록 번호 한 개를 지정하세요.", 2)
-                args.review_id = args.draft[0]
-            if args.apply and (not args.draft or args.json != bool(args.input)):
-                raise Problem("invalid_document_approval", "--draft 번호 --apply로 변경안을 확인하세요. "
-                              "자동 입력은 --json --input -로 실제 승인을 전달하세요.", 2)
-            if args.resume:
-                number = args.resume[0]
-                if (len(args.resume) != 1 or number is not None and not 1 <= number <= 2**63 - 1
-                        or number is None and (args.edit or args.input)):
-                    raise Problem("invalid_resume", "--resume으로 목록을 보고 --resume 번호로 기록 하나를 선택하세요.", 2)
-                args.review_id = number
-            if (args.edit and (not (args.review or args.resume) or args.json)
-                    or args.input and (not (args.review or args.resume or args.apply) or not args.json or len(args.input) != 1)):
-                raise Problem("invalid_feedback_mode", "--review 또는 --resume 번호에 터미널은 --edit, "
-                              "자동 입력은 --json --input -를 사용하세요.", 2)
-            if args.review:
-                if len(args.review) != 1 or args.summary or args.history is not None or args.max_documents:
-                    raise Problem("invalid_review", "기존 복원 범위와 제외를 유지하고 --review 또는 --review 번호를 한 번만 지정하세요.", 2)
-                args.review_id = args.review[0]
-                if args.review_id is not None and not 1 <= args.review_id <= 2**63 - 1:
-                    raise Problem("invalid_review", "--review에 표시된 양의 기록 번호를 사용하세요.", 2)
-            if args.commit_notes and (not args.resume or args.review_id is None or args.json or args.chat or args.edit):
-                raise Problem("invalid_commit_notes", "로컬 터미널에서 --resume 기록번호 --commit-notes를 사용하세요. "
-                              "설명 원문은 채팅에 붙이지 마세요.", 2)
-            if args.source or args.notes is not None or args.lines is not None:
-                if not (args.review and args.review_id and args.json and not args.scope and not args.input):
-                    raise Problem("invalid_review", "원문은 --review 번호 --json에서 확인하세요.", 2)
-                if args.lines is not None and (not args.source or len(args.source) != 1
-                                               or not re.fullmatch(r"[1-9][0-9]{0,8}-[1-9][0-9]{0,8}", args.lines)):
-                    raise Problem("invalid_review", "원문 번호 하나와 --lines 시작줄-끝줄을 사용하세요.", 2)
-            if args.recheck is not None:
-                if not args.requirements or len(args.recheck) != 1 or not 1 <= args.recheck[0] <= 2**63 - 1:
-                    raise Problem("invalid_recheck", "추가 검토는 --requirements --recheck 뒤에 "
-                                  "기존 후보의 기록 번호 한 개를 지정하세요.", 2)
-                args.recheck = args.recheck[0]
-            if args.set_chat_model or args.chat and (args.model_id or args.effort):
-                raise Problem("chat_model_selection", "현재 대화에서 /model로 모델과 추론 강도를 선택한 뒤 복원을 요청하세요. "
-                              "터미널에서 시작할 때만 --model-id와 --effort를 지정할 수 있습니다.", 2)
-            if args.chat and not (args.json and (select_model or args.models)):
-                raise Problem("invalid_chat", "대화별 설정은 복원 스킬에서 --json과 함께 사용하세요.", 2)
-            if args.continue_analysis is not None:
-                if not (args.analyze and args.chat and len(args.continue_analysis) == 1
-                        and args.continue_analysis[0].strip()):
-                    raise Problem("invalid_approval", "현재 대화의 후속 복원에서 확인한 분석 번호 한 개가 필요합니다.", 2)
-                args.continue_analysis = args.continue_analysis[0]
-            if args.analyze and args.summary or args.requirements and args.history is not None:
-                raise Problem("invalid_analysis", "요구사항 단독 분석은 현재 자료만 사용합니다. --summary는 조회에만 쓰세요.", 2)
-            if args.no_history and not (args.full or args.plan):
-                raise Problem("invalid_history", "--no-history는 상세 문서 분석이나 --plan에 사용하세요.", 2)
-            if args.approve_analysis is not None:
-                if not (args.analyze and args.json and len(args.approve_analysis) == 1
-                        and args.approve_analysis[0].strip()):
-                    raise Problem("invalid_approval", "같은 분석 명령의 --json에서 확인한 분석 번호 한 개가 필요합니다.", 2)
-                args.approve_analysis = args.approve_analysis[0]
-            if not (args.preview or check_contents) and (args.summary or args.document or args.max_documents):
-                parser.error("document selection requires preview or inspection")
-            if not (args.preview or args.choices or check_contents) and (args.scope or args.exclude or args.feature):
-                parser.error("source selection requires preview, inspection or choices")
-            if check_contents and not args.scope:
-                if not args.review or args.review_id is None:
-                    raise Problem("scope_required", "본문을 확인할 코드 경로를 --scope로 지정하세요. 현재 폴더는 --scope . 입니다.", 2)
-                if args.exclude or args.feature or args.document:
-                    raise Problem("scope_required", "기록 번호만 쓰면 저장한 범위를 그대로 엽니다. "
-                                  "선택 조건을 직접 지정하려면 원래 --scope와 제외·기능·문서를 함께 입력하세요.", 2)
-            if args.effort and not args.model_id:
-                raise Problem("model_required", "추론 강도와 함께 현재 목록의 --model-id를 지정하세요.", 2)
-            for option in ("model_id", "effort"):
-                values = getattr(args, option)
-                if values is not None:
-                    if not select_model or len(values) != 1 or not values[0].strip():
-                        raise Problem("invalid_model_choice", "계획 또는 분석에서 모델과 추론 강도는 한 번씩만 지정하세요.", 2)
-                    setattr(args, option, values[0])
-            if args.history is not None:
-                if not check_contents or len(args.history) != 1 or not 1 <= args.history[0] <= MAX_HISTORY_LIMIT:
-                    raise Problem("invalid_history", "--history에 점검할 양의 커밋 수를 한 번 지정하세요.", 2)
-                args.history = args.history[0]
-            args.change_limit = None
-            if (args.full or args.plan) and not args.no_history:
-                args.change_limit = args.history or MAX_HISTORY_LIMIT
-            if args.max_documents is not None:
-                if len(args.max_documents) != 1 or args.max_documents[0] < 1:
-                    parser.error("positive limit required")
-                args.max_documents = args.max_documents[0]
-            if not (args.models or select_model or args.commit_notes) and (args.codex or args.forwarded):
-                parser.error("file preview does not run Codex")
     return args

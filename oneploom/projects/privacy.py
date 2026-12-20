@@ -1,45 +1,22 @@
-"""복원에 쓰는 현재 파일과 Git 본문을 같은 기준으로 점검한다. 값이나 일치 문장은 반환하지 않는다."""
+"""Git 제출과 하네스 갱신·해제에서 제외할 개인 경로와 자격증명을 확인한다."""
 
 import base64
-from enum import StrEnum
-import io
-from ipaddress import ip_address
-import keyword
+from pathlib import Path
 import re
-import tokenize
 import unicodedata
 
 
-class Finding(StrEnum):
-    SENSITIVE = "sensitive_content"
-    BINARY = "binary"
-    ENCODING = "unsupported_encoding"
-    LARGE = "split_required"
-    SPECIAL = "special_file"
-    UNAVAILABLE = "unavailable"
-    CONFLICT = "git_conflict"
-    SECTION_MISSING = "section_missing"
-    SECTION_DUPLICATE = "section_duplicate"
-    SECTION_FORMAT = "section_format"
-    SECTION_EMPTY = "section_empty"
+_PRIVATE_NAMES = frozenset({".git", ".oneploom", ".aws", ".ssh", ".gnupg", "secrets", ".secrets"})
+_SECRET_NAMES = frozenset({"credentials", "credentials.json", "auth.json", "id_rsa", "id_ed25519",
+                           ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials", "id_ecdsa", "id_dsa"})
+_SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
 
 
-# 한 번에 메모리에 풀어 검사할 파일 또는 Git 객체의 한도다. 초과분을 잘라 통과시키지 않는다.
-MAX_INPUT_BYTES = 8 * 1024 * 1024
+# 프로필 이름의 순서와 무관하게 비밀 설정 원본은 본문을 열기 전에 제외한다.
+_SECRET_CONFIG = re.compile(r"(?:^|[-_.])(?:secrets?|credentials?)(?:[-_.]|$)")
+_CONFIG_SUFFIXES = frozenset({".yml", ".yaml", ".properties", ".toml", ".json", ".jsonc", ".ini",
+                              ".cfg", ".conf", ".config", ".xml", ".env"})
 
-# URL의 마지막 문자와 ://, 이스케이프된 문자 하나를 로컬 경로로 오인하지 않는다.
-_PERSONAL = re.compile(
-    r"(?<![a-zA-Z0-9])[a-zA-Z]:[\\/]|(?<!\w)~[\\/]"
-    r"|/(?:home|Users|mnt|root)/[^\s/]+"
-    r"|(?i:\bfile://)[^\s/]+/"
-    r"|(?i:\bobsidian://|%USERPROFILE%[\\/])"
-    r"""|(?i:\b[\w.-]{0,128}(?:dir|directory|home))["']?[ \t]*[:=][ \t]*["']?/(?!/)[^\s"'<>]+"""
-    r"|(?<![\w\\])\\{2,}(?!u[0-9a-fA-F]{4})[\w.$-]+\\+[\w.$-]+"
-    # 주소 전체를 추출하지 않고 @ 바로 앞의 일반 문자 또는 닫는 따옴표를 확인한다.
-    r"""|[\w!#$%&'*+/=?^`{|}~."-]@[\w.-]{1,253}\.[^\W\d_]{2,}\b"""
-)
-_ADDRESS = re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)"
-                      r"|(?<!\w)(?:[\da-fA-F]{0,4}:){2,8}[\da-fA-F]{0,4}(?!\w)")
 # 헤더와 설정은 키를 직접 쓰거나 따옴표로 감싸고 대괄호로 접근할 수 있다.
 _FIELD_END = r"""(?:["'](?:[ \t]*\])?)?(?:[*_`~]|</[\w:-]+>)*+\s*+"""
 _CREDENTIALS = re.compile(
@@ -104,6 +81,21 @@ _PROPERTY = re.compile(r"^[ \t\f]*+([^\s:=#!]+)[ \t\f]++(?=[^\s:=])", re.MULTILI
 _PROPERTY_BLOCK = re.compile(
     r"^ {0,3}(`{3,}|~{3,})[ \t]*[\w.-]*properties\b[^\n]*\n(.*?)(?=^ {0,3}\1|\Z)", re.I | re.M | re.S,
 )
+
+
+def _sensitive_name(name):
+    return (name in _SECRET_NAMES or name.endswith(_SECRET_SUFFIXES) or name.startswith(".env.")
+            or name in {"secret", "secrets"}
+            or bool(_SECRET_CONFIG.search(name) and _CONFIG_SUFFIXES.intersection(Path(name).suffixes)))
+
+
+def private_source_reason(relative):
+    parts = tuple(part.casefold() for part in relative.parts)
+    if any(part in _PRIVATE_NAMES for part in parts) or any(_sensitive_name(p) for p in parts[:-1]):
+        return "private_directory"
+    if parts and _sensitive_name(parts[-1]):
+        return "sensitive_filename"
+    return None
 
 
 def _named_credential(text):
@@ -200,123 +192,3 @@ def credentials_present(text):
             continue
         return True
     return False
-
-
-# .NET의 따옴표 안 전체 어셈블리 이름에서만 버전과 공개 키 식별자를 구분한다.
-_ASSEMBLY = re.compile(
-    r'"([A-Za-z_][\w.-]*), Version=\d{1,5}(?:\.\d{1,5}){3}, '
-    r'Culture=[a-zA-Z-]+, PublicKeyToken=[0-9a-fA-F]{16}"'
-)
-
-
-def _sensitive(text):
-    if "PublicKeyToken=" in text:
-        text = _ASSEMBLY.sub(r'"\1"', text)
-    if credentials_present(text) or _PERSONAL.search(text):
-        return True
-    for match in _ADDRESS.finditer(text):
-        value = match[0]
-        if value == "::":  # 이름 공간 구분 기호
-            continue
-        try:
-            ip_address(value)
-        except ValueError:
-            continue
-        return True
-    return False
-
-
-_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})|(?:\\x|%)([0-9a-fA-F]{2})")
-_QUOTED = re.compile(r"""(?<!\\)\\++(?=["'/])""")
-
-
-def suspect_text(text):
-    """전송할 원문과 JSON 등에서 문자를 이스케이프한 표기를 모두 검사한다."""
-    if _sensitive(text):
-        return True
-    if "\\" not in text and "%" not in text:
-        return False
-    decoded = text
-    if "\\u" in decoded or "\\x" in decoded or "%" in decoded:
-        decoded = _ESCAPE.sub(lambda m: chr(int(m[1] or m[2], 16)), decoded)
-    if "\\" in decoded:
-        decoded = _QUOTED.sub("", decoded)
-    return decoded != text and _sensitive(decoded)
-
-
-_LEADING_AT = re.compile(r"""[rRbBuU]{0,2}(?:"{3}|'{3}|["'])(?=@)""")
-
-
-def _python_syntax(text):
-    """주소로 오인하는 첨자 연산자와 문자열 시작 기호만 검사 사본에서 구별한다."""
-    if ("::" not in text or "[" not in text) and '"@' not in text and "'@" not in text:
-        return text
-    subscript, previous = [], None
-    colons, openings = set(), set()
-    row, offset = 1, 0
-
-    def position(line, column):
-        nonlocal row, offset
-        while row < line:
-            offset = text.index("\n", offset) + 1
-            row += 1
-        return offset + column
-
-    try:
-        for token in tokenize.generate_tokens(io.StringIO(text).readline):
-            if token.type == tokenize.ERRORTOKEN:
-                return text
-            if token.type in (tokenize.NL, tokenize.COMMENT):
-                continue
-            if token.type == tokenize.STRING:
-                # 괄호 안에서 앞 문자열과 이어지거나 연산자가 붙은 값은 주소 일부일 수 있다.
-                independent = (not previous or previous.type in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
-                               or previous.string in ("(", "[", "{", ",", ":", "="))
-                if independent and (start := _LEADING_AT.match(token.string)):
-                    openings.add(position(*token.start) + start.end() - 1)
-            if token.type == tokenize.OP:
-                if token.string in ("[", "(", "{"):
-                    target = previous and previous.end == token.start and (
-                        previous.type == tokenize.NAME and not keyword.iskeyword(previous.string)
-                        or previous.string in ("]", ")"))
-                    subscript.append(token.string == "[" and target)
-                elif token.string in ("]", ")", "}"):
-                    if not subscript:
-                        return text
-                    subscript.pop()
-                elif subscript and subscript[-1] and token.string == previous.string == ":":
-                    colons.add(position(*previous.start))
-            previous = token
-    except (SyntaxError, tokenize.TokenError, ValueError):
-        return text
-    if subscript:
-        return text
-    if openings:
-        text = re.sub(r"""["'](?=@)""", lambda m: " " if m.start() in openings else m[0], text)
-    if not colons:
-        return text
-
-    def hide(match):
-        value = match[0]
-        if value.count(":") == 2 and "::" in value and match.start() + value.index("::") in colons:
-            return value.replace("::", "  ")
-        return value
-
-    return _ADDRESS.sub(hide, text)
-
-
-def check_content(content, *, local_only=False, code_path=""):
-    if len(content) > MAX_INPUT_BYTES:
-        return Finding.LARGE
-    if b"\0" in content:
-        return Finding.BINARY
-    try:
-        text = content.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return Finding.ENCODING
-    if not local_only and code_path.endswith((".py", ".pyi")):
-        text = _python_syntax(text)
-    screen = credentials_present if local_only else suspect_text
-    if screen(text) or code_path.lower().endswith(".properties") and screen(_properties(text)):
-        return Finding.SENSITIVE
-    return None
