@@ -45,7 +45,7 @@ class Preview:
             self.created = {PureWindowsPath(source.edit.intent["path"]) for source in interrupted.entries.values()
                             if not source.edit.intent["before"]}
         has_map = any(e.root == "wiki" and e.path.casefold() == MAP_PATH for e in inputs.inventory.entries)
-        choices = inputs.choices or Choices((), (), (), 0, ())
+        choices = inputs.choices or Choices((), (), 0, ())
         if not inputs.choices and has_map and PureWindowsPath(MAP_PATH) not in self.created:
             choices = document_choices(wiki, inputs.inventory, ())
         # 위치표를 쓴 직후 결과 기록이 끊겨도 승인 시점의 원래 소유 위치로 대조한다.

@@ -28,14 +28,15 @@ class DocumentChoice:
 class Choices:
     features: tuple[str, ...]
     documents: tuple[DocumentChoice, ...]
-    code_hints: tuple[str, ...]
     unavailable: int
     unknown_features: tuple[str, ...]
     maps: frozenset[PureWindowsPath] = frozenset()
 
 
-def _code_hints(inventory, features):
-    """파일 이름 또는 폴더 이름 전체가 일치하는 경로만 제안한다."""
+def code_hints(inventory, features, *, include_files):
+    """본문 확인 전이므로 개별 파일 후보는 로컬 터미널에서만 보여 준다."""
+    if not features:
+        return ()
     names = {name.casefold() for name in features}
     includes = tuple(PureWindowsPath(path) for path in inventory.includes)
     found = set()
@@ -48,7 +49,7 @@ def _code_hints(inventory, features):
                 found.add(directory.as_posix())
                 break
         else:
-            if path.stem.casefold() in names:
+            if include_files and path.stem.casefold() in names:
                 found.add(path.as_posix())
     return tuple(sorted(found))
 
@@ -85,8 +86,7 @@ def document_choices(wiki, inventory, features):
         DocumentChoice(path, tuple(sorted(refs)), frozenset(excluded.get(PureWindowsPath(path), ())))
         for path, refs in sorted(grouped.items())
     )
-    hints = _code_hints(inventory, requested) if requested else ()
-    return Choices(tuple(sorted(known)), documents, hints, len(missing), unknown, frozenset(maps))
+    return Choices(tuple(sorted(known)), documents, len(missing), unknown, frozenset(maps))
 
 
 def select_documents(choices, paths):

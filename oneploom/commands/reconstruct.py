@@ -25,7 +25,7 @@ from ..wiki.requirements import Materials, current_source
 from ..wiki.registration import MAP_PATH
 from ..wiki.resumption import ReviewScope, workspace_key
 from ..wiki.screening import Finding, suspect_text
-from ..wiki.selection import checked_roles, document_choices, select_documents
+from ..wiki.selection import checked_roles, code_hints, document_choices, select_documents
 from ..wiki.sources import SourceStatus, collect_sources
 from . import commit_notes, document_drafts, publication, reconstruction_plan, requirements
 
@@ -60,7 +60,7 @@ def _preview(inventory, *, summary):
     return result
 
 
-def _choices(choices, features):
+def _choices(choices, features, hints):
     unknown = bool(choices.unknown_features)
     message = ("미등록 기능이 있습니다. 목록의 이름을 확인하거나 --scope로 코드 경로를 지정하세요."
                if unknown else "등록 문서와 경로 후보입니다. 코드 범위는 --scope로 지정하세요.")
@@ -68,7 +68,7 @@ def _choices(choices, features):
             "status": "needs_input" if unknown else "ready", "message": message,
             "notice": _NOTICE, "features": [_display_name(name) for name in choices.features],
             "unknown_features": [_display_name(name) for name in choices.unknown_features],
-            "code_hints": [_display_path(path) for path in choices.code_hints], "unavailable": choices.unavailable,
+            "code_hints": [_display_path(path) for path in hints], "unavailable": choices.unavailable,
             "documents": [_document_summary(doc, features) for doc in choices.documents]}, 3 if unknown else 0
 
 
@@ -81,6 +81,8 @@ def _display_name(value):
 
 
 def _document_summary(doc, features):
+    # 기존 검토 기록은 직접 선택하지 않은 참고 요구까지 이 모양으로 식별한다.
+    # 이번 요청의 실제 쓰기 범위는 입력 대조 후 표시할 때만 적용한다.
     references = []
     for ref in doc.references:
         item = {"role": ref.role, "scope": _display_name(ref.scope), "section": _display_name(ref.section)}
@@ -90,11 +92,11 @@ def _document_summary(doc, features):
     return {"path": _display_path(doc.path), "references": references}
 
 
-def _targets(args, choices, selected):
+def _targets(args, choices, selected, *, blocked=False):
     targets = {"goal": "selected" if selected else "all_core", "max_documents": args.max_documents,
                "selected_count": len(selected), "feature_count": len(set(args.feature or ())),
                "unavailable": choices.unavailable if choices else None}
-    if not args.summary and not args.inspect:
+    if not args.summary and not args.inspect and not blocked:
         features = sorted(set(args.feature or ()))
         targets.update(features=[_display_name(name) for name in features],
                        documents=[_document_summary(doc, features) for doc in selected])
@@ -155,8 +157,10 @@ def _inspection(args, inventory, checks, unavailable, analysis, *, collecting=Fa
         result["history"] = "not_selected"
     if any(item.sections for item in checks.files):
         result["sections"] = sum(item.sections.count for item in checks.files if item.sections)
-    if not args.summary:
-        result["files"] = [_file_summary(item) for item in checks.files]
+    # 로컬 점검 목록은 제외 사유를 찾는 용도다. 대화의 동의 목록은 실제로 열 수 있는 구간만 쓴다.
+    if not args.summary and not collecting and not args.chat:
+        result["files"] = [_file_summary(item) for item in checks.files
+                           if not args.json or item.observation is not None]
     result["findings"] = dict(findings)
     result["guidance"] = [_GUIDANCE[reason] for reason in findings]
     if unavailable:
@@ -167,12 +171,12 @@ def _inspection(args, inventory, checks, unavailable, analysis, *, collecting=Fa
     if collecting and has_code and not unavailable and (withheld := checks.withheld):
         result["withheld"] = withheld
     if analysis is not None:
-        result.update(stage="plan", analysis=analysis, tokens="unknown", head=inventory.head,
+        result.update(stage="plan", analysis=analysis, tokens="unknown",
                       bytes=sum(item.entry.size for item in checks.files if item.observation is not None),
                       conditions="현재 Codex 설정과 권한을 유지합니다. 분석은 별도 동의가 필요합니다. "
                                  "Codex가 요구사항부터 대조하고 선택 범위의 문서를 함께 검토합니다. "
                                  "문서 목표와 착수 한도는 AI 호출 수나 토큰 예산이 아닙니다.")
-        if not args.summary:
+        if not (args.summary or args.json or args.chat):
             result.update(scope=[_display_path(value) for value in inventory.includes],
                           exclude=[_display_path(value) for value in inventory.excludes],
                           wiki_exclude=[_display_path(value) for value in inventory.wiki_excludes])
@@ -196,7 +200,7 @@ def _from_record(root, connection, args):
     if args.review_id is None:
         # 1건이어도 조회를 저장 동의나 사용자의 답변으로 취급하지 않는다.
         records = [{"id": task.record.id, "recheck_of": task.record.recheck_of,
-                    "features": task.scope.features, "scope": task.scope.includes,
+                    "features": task.scope.features, **({} if args.json else {"scope": task.scope.includes}),
                     "documents": task.scope.documents, "remaining": task.remaining,
                     "write_pending": task.write_pending, "analysis_pending": task.analysis_pending,
                     **({"first_pending": True} if not task.record.received else {})}
@@ -251,11 +255,15 @@ def _from_record(root, connection, args):
 
 def run(root, args):
     try:
-        return _run(root, args)
+        result, code = _run(root, args)
     except Problem as error:
         if error.reason != "wiki_backup_access_denied" or not profile_mismatch():
             raise
         return reconstruction_plan.user_context_required(args, error)
+    if args.choices or args.preview or args.plan or args.analyze:
+        targets = result if args.choices else result.get("targets", {})
+        publication.mark_read_only(targets.get("documents", ()), args.feature, not args.requirements)
+    return result, code
 
 
 def _run(root, args):
@@ -381,7 +389,7 @@ def _collect(root, connection, args, *, store, analysis=None, chat=None, context
                 for e in inventory.entries):
             choices = document_choices(wiki, inventory, args.feature or ())
         if args.choices:
-            return _choices(choices, args.feature)
+            return _choices(choices, args.feature, code_hints(inventory, args.feature, include_files=not args.json))
         selected = select_documents(choices, args.document or ()) if choices else ()
         if args.inspect or selecting or collecting:
             documents = (selected or choices.documents) if choices else None
@@ -439,7 +447,7 @@ def _collect(root, connection, args, *, store, analysis=None, chat=None, context
         else:
             result, code = _preview(inventory, summary=args.summary), 0
     if selecting or collecting or args.feature or args.document or args.max_documents:
-        result["targets"] = _targets(args, choices, selected)
+        result["targets"] = _targets(args, choices, selected, blocked=bool(code and (args.json or args.chat)))
     if collecting and code == 0:
         inputs = requirements.Inputs(inventory, checks, choices, materials, changes, tuple(published))
         store = store or AnalysisStore.open(root, connection)

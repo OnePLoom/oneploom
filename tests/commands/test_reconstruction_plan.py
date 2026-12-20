@@ -260,7 +260,11 @@ class PlanTests(ConnectionFixture, unittest.TestCase):
         path.write_bytes(b"print(1)")
         result = self.query("--json", *self.options, "--scope", str(path), code=3)
         self.assertIn("sensitive_content", result["findings"])
-        self.assertIn("(경로 생략)", result["scope"])
+        self.assertNotIn(path.name, str(result))
+        self.assertNotIn("scope", result)
+        local = self.query(*self.options, "--scope", str(path), code=3)
+        self.assertIn("(경로 생략)", local)
+        self.assertNotIn(path.name, local)
 
     def test_changed_connection_does_not_use_a_different_wiki(self):
         with patch("oneploom.commands.reconstruct.load_connection",
