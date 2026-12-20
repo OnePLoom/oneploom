@@ -84,6 +84,35 @@ class RequirementsCommandTests(RequirementsFixture, unittest.TestCase):
         self.catalog.return_value = replace(CATALOG, context=context)
         return self.catalog.return_value
 
+    def test_chat_does_not_repeat_private_paths_from_diagnostics_or_saved_scope(self):
+        self.chat_catalog()
+        self.args.remove("--requirements")
+        held = self.code.parent / "local_settings.py"
+        held.write_bytes(b"token=EXCLUDED_VALUE\n")
+        self.args[self.args.index("--scope") + 1] = str(held)
+        blocked = self.query()
+        self.assertNotIn("analysis_ref", blocked)
+        self.assertEqual(blocked["findings"], {"sensitive_content": 1})
+
+        self.args.extend(["--scope", str(self.code)])
+        plan = self.query("--plan")
+        notice = self.query()
+        self.assertEqual(notice["withheld"], blocked["findings"])
+        review = self.open_review(notice=notice)
+        pending = self.local("--resume", code=0)
+        self.assertEqual(pending["records"][0]["id"], review["record"]["id"])
+        resumed = self.local("--resume", str(review["record"]["id"]), code=0)
+        self.assertEqual(resumed["sources"], review["sources"])
+        self.assertIn("primary/rules.py", str(review["sources"]))
+        for reply in (blocked, plan, notice, review, pending, resumed):
+            for hidden in (held.name, "skip.py"):
+                self.assertNotIn(hidden, str(reply))
+
+        # 표시에서 뺀 경로도 로컬에서 다시 대조한다. 보류가 풀렸다고 예전 동의로 열지 않는다.
+        held.write_bytes(b"public = True\n")
+        changed = self.local("--review", str(review["record"]["id"]))
+        self.assertEqual(changed["reason"], "resume_source_changed")
+
     def test_consent_authorizes_reading_only_and_never_launches_a_second_chat(self):
         self.chat_catalog()
         before = self.document.read_bytes()

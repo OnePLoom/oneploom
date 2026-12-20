@@ -37,9 +37,17 @@ def _blocked():
                    "--choices로 기존 위치를 확인하고 Codex에서 변경안을 고쳐 주세요. 파일은 그대로입니다.", 3)
 
 
-def editable_reference(ref, scope, full):
+def editable_reference(ref, features, full):
     return ((ref["role"] in manuscript.ROLES if full else ref["role"] == Role.REQUIREMENTS)
-            and (not scope.features or ref["scope"] in scope.features))
+            and (not features or ref["scope"] in features))
+
+
+def mark_read_only(documents, features, full):
+    """표시용 복사본에만 저장과 같은 기준을 적용한다. 원문과 검토 기록의 식별값은 유지한다."""
+    for document in documents:
+        if document.get("references"):
+            document["references"] = [ref if editable_reference(ref, features, full) else dict(ref, read_only=True)
+                                      for ref in document["references"]]
 
 
 def review_context(result, sources, scope, full):
@@ -58,9 +66,9 @@ def review_context(result, sources, scope, full):
             edit = source["first"] - 1, source["text"], proposed[source["source"]]
             changes.append({"path": source["path"], "diff": _section_diff(source["path"], [edit])})
             continue
-        refs = [dict(ref, read_only=not editable_reference(ref, scope, full)) for ref in source["references"]]
         unchanged.append({"source": source["source"], "path": source["path"], "first": source["first"],
-                          "references": refs, "markdown": source["text"]})
+                          "references": source["references"], "markdown": source["text"]})
+    mark_read_only(unchanged, scope.features, full)
     return {"unchanged_wiki": unchanged, "removed_lines": removed_lines(changes), **result}
 
 
@@ -97,7 +105,7 @@ def previous_removed_lines(before, after):
 
 def _destination(page, sources, scope, full):
     number, role, name = page["source"], Role(page["role"]), page["scope"]
-    if not editable_reference(page, scope, full):
+    if not editable_reference(page, scope.features, full):
         raise _blocked()
     if number:
         if not 1 <= number <= len(sources) or page["parent"]:

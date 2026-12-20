@@ -190,11 +190,11 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         notice = self.query()
         self.assertEqual(notice["stage"], "analysis_consent")
         self.assertEqual(notice["withheld"], counts)
-        self.assertNotIn(older, notice["changes"]["commits"])
-        self.assertNotIn(recent, notice["changes"]["commits"])
+        self.assertIn("primary/rules.py", str(notice["sources"]))
+        for reply in (self.query("--plan"), notice):
+            for private in (older, recent, held.name, "image.bin", "skip.py"):
+                self.assertNotIn(private, str(reply))
         record = self.approve()
-        self.assertNotIn("private.py", str(record["sources"]))
-        self.assertNotIn("image.bin", str(record["sources"]))
         contract = self.page("# 계약\n공개된 기본값\n", source=0, role="contract")
         self.correct(record, self.result([self.page(), contract], remaining=["비공개 설정 확인"]))
         plan = self.local("--draft", "1", code=0)
@@ -202,6 +202,8 @@ class HistoryAnalysisTests(RequirementsFixture, unittest.TestCase):
         self.assertTrue((self.wiki / "contracts/primary.md").is_file())
         for result in (record, plan, applied, self.local("--review", "1", code=0)):
             self.assertEqual(result["withheld"], counts)
+            for private in (held.name, "image.bin", "skip.py"):
+                self.assertNotIn(private, str(result))
         self.assertEqual(held.read_bytes(), b"token=EXCLUDED_VALUE\n")
 
     def test_long_line_is_available_on_request_without_an_arbitrary_model_budget(self):

@@ -28,6 +28,32 @@ class DraftArgumentsTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows 기존 WIKI 문서와 실제 검토 명령")
 class DraftCommandTests(RequirementsFixture, unittest.TestCase):
+    def test_first_review_marks_shared_text_and_preserves_it_when_only_one_feature_is_selected(self):
+        shared = self.wiki / "common.md"
+        original = b"# Shared\nShared rule\n"
+        shared.write_bytes(original)
+        entries = json.loads(self.mapping.read_bytes())["entries"]
+        entries.append(dict(root="wiki", role="requirements", scope="common", path=shared.name, section="Shared"))
+        self.write_json(self.mapping, {"entries": entries})
+        self.args.extend(["--document", shared.name, "--document", self.document.name])
+        notice = self.query()
+        review = self.open_review(notice=notice)
+        refs = {s["path"]: s for s in review["sources"] if s["root"] == "wiki"}
+        common = refs[shared.name]["source"]
+        direct = refs[self.document.name]["source"]
+        pages = self.local("--review", "1", "--source", str(common), "--source", str(direct), code=0)
+        for docs in (notice["targets"]["documents"], refs.values(), pages["sources"]):
+            access = {doc["path"]: doc["references"][0].get("read_only", False) for doc in docs}
+            self.assertEqual(access, {shared.name: True, self.document.name: False})
+        wrong = self.page("# Shared\nchanged\n", scope="common", source=common)
+        self.assertEqual(self.correct(review, self.result([wrong]), code=3)["reason"], "manuscript_target")
+        self.correct(review, self.result([self.page(source=direct)]))
+        preview = self.local("--draft", "1", code=0)
+        self.assertEqual([p["path"] for p in preview["documents"]], [self.document.name])
+        self.approve_plan(preview)
+        self.assertEqual(shared.read_bytes(), original)
+        self.assertIn("기본 조건", self.document.read_text(encoding="utf-8"))
+
     def prepare(self):
         page = self.page("# Api\n지연 시간은 사용자가 정한 값을 유지합니다.\n")
         page["evidence"].append({"source": 2, "line": 2})

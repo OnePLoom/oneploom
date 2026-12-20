@@ -26,8 +26,8 @@ description: 코드와 변경 이력에서 WIKI를 복원하거나 보류한 질
 ## 새 복원의 범위와 동의
 
 - 요청한 파일·폴더·기능·문서를 유지한다. 프로젝트 전체는 루트에서, 상대 경로는 호출 위치에서 확인한다. 모호할 때만 범위를 묻는다.
-- 새 복원 전 자료를 살펴보려면 `oneploom reconstruct --preview --summary --json`에 경로별 `--scope PATH`, 제외별 `--exclude PATH`를 붙인다. 문서 목록은 `--choices`, 본문 점검은 `--inspect`, 모델과 규모는 `--plan --chat`으로 조회한다. 보기만 요청했으면 여기서 끝낸다.
-- 복원은 `oneploom reconstruct --scope PATH --chat --json`으로 시작한다. 경로는 각자 한 인자로 넘긴다. 기능은 `--choices`로 연결과 코드 후보를 확인한다. 등록된 기능은 `--feature`와 확인한 경로를 함께 쓴다. 새 기능은 요청받은 경로에서만 찾는다. 특정 문서만 원하면 `--document`에 목록의 WIKI 상대 경로를 쓴다. 요구사항만은 `--requirements`, 이번 상세 문서 수 제한은 `--max-documents`다. 기본은 범위 안의 근거 있는 핵심 문서 전체다.
+- 새 복원 전 자료를 살펴보려면 `oneploom reconstruct --preview --summary --json`에 경로별 `--scope PATH`, 제외별 `--exclude PATH`를 붙인다. 문서와 폴더 후보는 `--choices --json`, 본문 점검은 `--inspect --summary --json`, 모델과 규모는 `--plan --chat --json`으로 본다. 보류된 파일은 사유와 건수만 알린다. 보기만 요청했으면 여기서 끝낸다.
+- 복원은 `oneploom reconstruct --scope PATH --chat --json`으로 시작한다. 경로는 각자 한 인자로 넘긴다. 위 목록에서 확인한 등록 기능은 `--feature`와 해당 코드 경로를 함께 쓴다. 새 기능은 요청받은 경로에서만 찾는다. 특정 문서만 원하면 `--document`에 목록의 WIKI 상대 경로를 쓴다. 요구사항만은 `--requirements`, 이번 상세 문서 수 제한은 `--max-documents`다. 기본은 범위 안의 근거 있는 핵심 문서 전체다.
 - 첫 동의 전에 모델·강도와 출처, 보낼 범위와 빠진 자료, 토큰 사용과 한도 중단, 나눠 진행할 수 있음을 설명한다. 모델 변경은 이 대화에서 `/model`로 선택한 뒤 다시 요청한다. 목록은 `--models --chat --json`이다. 현재 자료만 원하면 `--no-history`, 이력 상한은 `--history N`이다. 요구사항 단독은 현재 자료만 쓴다. 실제 이력은 `changes`와 `history_notice`로 확인한다.
 - `analysis_consent`이면 같은 대화에서 직접 요청한 후속 범위까지 동의가 적용됨을 알린다. 현 공급자에 허용한 자료와 이번 초안을 보여도 되는지 묻는다. 명시적 동의 뒤에만 같은 명령에 `--approve-analysis REF`를 붙인다. `continue_analysis`는 직접 요청한 대상과 모델만 알리고 `--continue-analysis REF`로 잇는다. REF는 이번 `analysis_ref`다. 셸 승인은 분석이나 저장 동의가 아니다.
 
@@ -61,7 +61,7 @@ description: 코드와 변경 이력에서 WIKI를 복원하거나 보류한 질
 - 기존 절은 원문 번호와 연결의 `role`, `scope`를 쓰고 제목부터 끝까지 온전히 담는다. 읽기 전용 참조는 바꾸지 않는다. 근거는 실제로 확인한 자료 번호와 줄이다. 새 문서만 `source` 0을 쓴다. 새 공통 문서와 선택 기능의 상세 문서는 `targets`에서 가능한 역할을 확인한다.
 - 새 독립 기능은 `scope`에 짧은 영문 소문자 이름을 쓰고 `role`은 `requirements`, 본문에 `## 요구사항`을 둔다. 기본 경로는 `features/<이름>/README.md`다. 하위 흐름만 `parent`에 상위 이름을 써서 `features/<상위>/<이름>.md`에 둔다. 짧은 상세는 `## 구현과 검증`에 모으고 해당 역할만 `detail_roles`에 넣는다. 가능한 값은 `architecture`, `contract`, `development`, `evidence`다. 나머지는 빈 배열이다.
 - 사용자가 정할 사항은 `questions`, 더 살필 자료와 영향만 `remaining`, 확인 한계는 `limitations`, 범위 밖은 `outside`에 둔다. 저장과 승인 상태는 도구가 관리하므로 원고에 넣지 않는다. 질문을 기록하고 선택지와 영향을 간단히 묻는다. 지원되면 질문 도구를 쓴다.
-- 번호 없이 재개하면 `oneploom reconstruct --resume --json`에서 주제와 범위를 찾는다. 여러 후보가 맞으면 구별할 점만 묻는다. `--resume N --json` 또는 `--review N --json`으로 최신 원고를 열고 자연어 답이나 번호별 답을 관련 문서와 보류한 작업까지 반영한다. 새 정책은 시행 시점을 구분한다. 답하지 않은 질문과 기존 답을 보존한다.
+- 번호 없이 재개할 때는 `oneploom reconstruct --resume --json`에서 기능과 문서를 확인한다. 목록에 원래 경로는 나오지 않는다. 경로를 알면 위의 범위 조회로 찾고, 후보를 구별할 수 없을 때만 묻는다. `--resume N --json` 또는 `--review N --json`으로 최신 원고를 열고 자연어 답이나 번호별 답을 관련 문서와 보류한 작업까지 반영한다. 새 정책은 시행 시점을 구분한다. 답하지 않은 질문과 기존 답을 보존한다.
 - `sensitive_manuscript`가 오면 표시된 항목과 줄에서 민감한 값을 빼고 공개할 사실만 설명한다. 값을 변형해 우회하지 않는다. 안전하게 고칠 수 없으면 그 부분만 보류한다.
 - 변경이 있으면 전체 원고와 최신 참조를 같은 번호로 제출한다. 직전 페이지를 합치거나 철회할 때만 맨 위에 `withdraw_pages`로 빠진 직전 순번(1부터)을 적는다. `review_saved`, `removed_lines`, `previous_removed_lines`, `unchanged_wiki`에서 같은 줄의 다른 규칙과 앞서 받은 답도 확인한다. 바뀐 참조로 이전 원고를 덮지 않는다.
 

@@ -195,8 +195,11 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
         return publication.terminal(store.root, connection, args, entry.id)
     visible = inputs.detail_sources if entry.documents_requested else inputs.materials.sources
     if args.source or args.notes is not None:
-        parts = (_selected_sources(visible, args.source, args.lines) if args.source
-                 else commit_notes.read(store, entry, inputs, args.notes))
+        if args.source:
+            parts = _selected_sources(visible, args.source, args.lines)
+            publication.mark_read_only(parts, pending.scope.features, entry.documents_requested)
+        else:
+            parts = commit_notes.read(store, entry, inputs, args.notes)
         return {"operation": "wiki.reconstruct", "stage": "sources", "status": "ready",
                 "record": entry.id, "sources": parts}, 0
     if entry.received:
@@ -242,11 +245,14 @@ def reopen(connection, args, plan, inputs, store, *, pending=None):
     else:
         result.update(stage="materials", status="ready", message="선택한 자료를 읽고 이 대화에서 원고를 작성하세요.")
     if (args.review or args.resume) and not args.input:
-        result["scope"] = asdict(pending.scope)
+        # 경로와 제외 조건은 원문 재확인에만 쓴다. 대화에는 아래 자료 목록으로 실제 범위를 알린다.
+        result["scope"] = {"features": pending.scope.features, "documents": pending.scope.documents,
+                           "max_documents": pending.scope.max_documents, "change_limit": pending.scope.change_limit}
         result["targets"] = manuscript.destinations(inputs.materials.sources, vars(pending.scope),
                                                     entry.documents_requested)
         result["sources"] = [{**{k: v for k, v in s.items() if k != "text"}, "last": source_lines(s).stop - 1}
                              for s in visible]
+        publication.mark_read_only(result["sources"], pending.scope.features, entry.documents_requested)
     if edition and (args.review or args.resume):
         result = publication.review_context(result, inputs.review_sources, pending.scope, entry.documents_requested)
     return result, 0

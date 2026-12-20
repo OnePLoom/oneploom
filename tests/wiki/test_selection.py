@@ -58,12 +58,19 @@ class SelectionTests(ConnectionFixture, unittest.TestCase):
         self.assertEqual(common["path"], "period.md")
         self.assertEqual([(item["scope"], item["section"]) for item in common["references"]],
                          [("common", ""), ("primary", "승인"), ("second", "반환")])
+        self.assertEqual([item.get("read_only", False) for item in common["references"]], [True, False, False])
         self.assertEqual(first["code_hints"], ["src/primary", "src/second", "tests/primary"])
         self.assertNotIn("README.md", str(first))
 
     def test_exact_feature_scoped_hints_do_not_select_files_or_other_features(self):
+        # 목록을 만드는 동안 본문을 읽지 않으므로 파일 하나의 이름을 대화에 미리 노출하지 않는다.
+        (self.root / "src/primary.py").write_bytes(b"token=EXCLUDED_VALUE\n")
         result = self.query("--choices", "--feature", "primary", "--exclude", "tests")
         self.assertEqual(result["code_hints"], ["src/primary"])
+        with contextlib.chdir(self.root), contextlib.redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(cli.main(["reconstruct", "--choices", "--feature", "primary"]), 0)
+        self.assertIn("src/primary.py", stream.getvalue())
+        self.assertNotIn("EXCLUDED_VALUE", stream.getvalue())
         self.assertEqual([doc["path"] for doc in result["documents"]], ["period.md", "실행 계약.md"])
         self.assertNotIn("반환", str(result))
         subdir = self.query("--choices", "--feature", "primary", cwd=self.root / "tests")
