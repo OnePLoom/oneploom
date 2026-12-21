@@ -4,13 +4,10 @@ import contextlib
 import io
 import json
 import os
-from pathlib import Path
-import sys
 import unittest
 from unittest.mock import patch
 
 from oneploom import cli
-from oneploom.codex.discovery import CodexInstallation, InstallationKind
 from tests.projects.fixtures import ConnectionFixture
 from tests.test_cli import Terminal
 
@@ -33,11 +30,10 @@ class ReconstructionCommandTests(ConnectionFixture, unittest.TestCase):
         (self.root / ".gitignore").write_text("/.oneploom/\n")
         (self.root / "PRIVATE_FILE").write_text("PRIVATE_VALUE")
         self.connect_wiki(self.wiki, clear_codex=True)
-        self.args = ["reconstruct", "--project", str(self.root)]
-        installation = CodexInstallation(InstallationKind.NATIVE, Path(sys.executable), (sys.executable,))
-        discovery = patch("oneploom.codex.runtime.discover_codex", return_value=installation)
-        discovery.start()
-        self.addCleanup(discovery.stop)
+        # 실제 파일 탐색과 인계 직전의 재확인까지 거치고 프로세스 실행만 대체한다.
+        self.codex = self.base / "codex.exe"
+        self.codex.touch()
+        self.args = ["reconstruct", "--project", str(self.root), "--codex", str(self.codex)]
 
     def test_preview_and_handoff_never_read_recovery_material_or_change_state(self):
         before = self.files()
@@ -45,13 +41,16 @@ class ReconstructionCommandTests(ConnectionFixture, unittest.TestCase):
                 patch("oneploom.cli.initialize.ensure_harness") as setup, \
                 patch("sys.stdin", Terminal()), contextlib.redirect_stdout(Terminal()) as output:
             self.assertEqual(cli.main([*self.args, "--preview", "--json"]), 0)
-            self.assertEqual(json.loads(output.getvalue())["status"], "ready")
+            preview = json.loads(output.getvalue())
+            self.assertEqual(preview["status"], "ready")
+            self.assertEqual(preview["codex_path"], str(self.codex))
             child.assert_not_called()
             self.assertEqual(cli.main([*self.args, "--", "--model=selected"]), 12)
             setup.assert_not_called()
             child.assert_called_once()
             command, root = child.call_args.args
             self.assertEqual(root, self.root)
+            self.assertEqual(command[0], str(self.codex))
             self.assertIn("--model=selected", command)
             self.assertIn(str(self.wiki), command)
             self.assertTrue(command[-1].startswith("$oneploom-reconstruct "))
