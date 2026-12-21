@@ -207,7 +207,8 @@ def prepare(root, *, reviewed=None, explainers=False, git=False, register_projec
                                     "after_sha256": hashlib.sha256(content).hexdigest(), "after_size": len(content)})
                         for i, (name, content) in enumerate(candidates.items()))
         context = {"version": __version__, "candidates": {name: base64.b64encode(body).decode("ascii") for name, body in candidates.items()},
-                   "distribution": bundle.distribution(before, candidates, instructions_path),
+                   "distribution": bundle.distribution(before, candidates, instructions_path,
+                                                       git_preserved=preserved if git else None),
                    "preserved": preserved, "instructions_path": instructions_path, "analysis": reviewed.review if reviewed else None,
                    "analysis_settings_key": reviewed.settings_key if reviewed else None}
         with inspect_database(path) as db:
@@ -386,27 +387,39 @@ def read_release(db):
     return task, version, json.loads(source)
 
 
-def available_git_skills(root, plan):
+def generated_assets(context):
+    """현재 명령의 템플릿과 무관하게 당시 설치한 파일만 복원한다."""
+    assets = {}
+    for name in context["distribution"]["files"]:
+        if name in assets:
+            raise ValueError("duplicate installation path")
+        assets[name] = base64.b64decode(context["candidates"][name], validate=True)
+    return assets
+
+
+def available_git_skills(root, plan, *, requested=None):
     """사용자가 같은 이름의 스킬을 두거나 편집한 경우 그 역할만 팀에 맡긴다."""
     if not plan or not plan.completed:
         return []
-    scope = plan.scope()
-    names = set(scope["change"]["context"]["preserved"])
-    names.update(item["details"]["path"] for item in scope["changes"])
-    templates = bundle.git_assets()
+    context = plan.scope()["change"]["context"]
     with inspect_database(plan.state_path) as db:
         current = read_release(db)
-    if current and plan.reference()["task_id"] in current[2]["installations"]:
-        # 기기에 등록된 명령과 현재 프로젝트에서 승인한 배포본의 버전이 다를 수 있다.
-        for name in templates:
-            if name in current[2]["assets"]:
-                templates[name] = current[2]["assets"][name].encode()
+    try:
+        distribution = context["distribution"]
+        if current and plan.reference()["task_id"] in current[2]["installations"]:
+            templates = {name: current[2]["assets"][name].encode() for name in distribution["files"]}
+        else:
+            templates = generated_assets(context)
+        approved = {name: bundle.skill_hashes(body) for name, body in templates.items()}
+        shared = distribution.get("shared_git")
+        approved.update(shared if shared is not None else bundle.shared_git_skills(context["preserved"]))
+    except (ValueError, KeyError, AttributeError, TypeError) as error:
+        raise Problem("git_skills_unavailable", "설치한 Git 스킬의 기준을 확인할 수 없습니다. "
+                      "기존 파일을 유지하고 프로젝트의 설치 기록을 확인하세요.", 3) from error
     roles = []
     for role, name in bundle.GIT_SKILLS.items():
-        if name in names:
+        if name in approved and (requested is None or requested == role):
             observed, _ = _read(root / name, reference=True)
-            body = templates[name].replace(b"\r\n", b"\n")
-            formats = (body, body.replace(b"\n", b"\r\n"))
-            if observed and any(observed.sha256 == hashlib.sha256(value).hexdigest() for value in formats):
+            if observed and observed.sha256 in approved[name]:
                 roles.append(role)
     return roles

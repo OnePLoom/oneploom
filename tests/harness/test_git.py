@@ -77,7 +77,61 @@ class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(set(plan["changes"]), set(bundle.GIT_SKILLS.values()) - {bundle.GIT_SKILLS["pr"]})
         self.invoke("git", "on", "--apply", plan["plan"])
         self.assertEqual(before, ((self.root / "AGENTS.md").read_bytes(), path.read_bytes()))
-        self.assertTrue(self.invoke("git", "status")["enabled"])
+        self.assertCountEqual(self.invoke("git", "status")["available"], bundle.GIT_SKILLS)
+        newer = {key: body + b"\nnew release\n" for key, body in bundle.git_assets().items()}
+        with patch.object(bundle, "git_assets", return_value=newer):
+            self.assertCountEqual(self.invoke("git", "status")["available"], bundle.GIT_SKILLS)
+            self.invoke("git", "off")
+            self.assertIn("Git 자동화 사용 중", self.invoke("git", "on", terminal="y\n"))
+            path.write_bytes(newer[bundle.GIT_SKILLS["pr"]])
+            self.assertCountEqual(self.invoke("git", "status")["available"], ("issue", "commit"))
+
+    def test_missing_remote_support_leaves_local_features_usable(self):
+        with patch.dict("sys.modules", {"oneploom.github": None, "oneploom.github.issues": None,
+                                        "oneploom.github.sync": None, "oneploom.github.records": None}):
+            with patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed):
+                self.invoke("init", terminal="y\ny\n")
+            self.assertTrue(self.invoke("git", "status")["enabled"])
+            for args in (("issue", "--input", "-"), ("pr", "--input", "-"), ("status", "--recent")):
+                self.assertEqual(self.invoke("git", *args, code=3)["reason"], "github_unavailable")
+            self.assertEqual(self.invoke("git", "commit", "--input", "-", code=2)["reason"], "commit_input")
+            self.invoke("git", "off")
+            self.assertFalse(self.invoke("git", "status")["enabled"])
+
+    def test_shared_roles_need_no_write_or_access_to_other_roles(self):
+        for name, data in bundle.git_assets().items():
+            path = self.root / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(data)
+        base = prepare(self.root)
+        installation.apply(self.root, base.reference(), evidence={"channel": "terminal", "response": "y"})
+        plan = self.invoke("git", "on", code=3)
+        self.assertEqual(plan["changes"], [])
+        status = self.invoke("git", "on", "--apply", plan["plan"])
+        self.assertCountEqual(status["available"], bundle.GIT_SKILLS)
+        read = installation._read
+
+        def only_commit(path, **options):
+            self.assertEqual(path, self.root / bundle.GIT_SKILLS["commit"])
+            return read(path, **options)
+
+        with patch.object(installation, "_read", side_effect=only_commit):
+            self.assertEqual(self.invoke("git", "commit", "--input", "-", code=2)["reason"], "commit_input")
+
+    def test_earlier_shared_files_need_both_observed_and_official_content(self):
+        for name, body in bundle.git_assets().items():
+            path = self.root / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(body if name != bundle.GIT_SKILLS["issue"] else b"team")
+        base = prepare(self.root)
+        installation.apply(self.root, base.reference(), evidence={"channel": "terminal", "response": "y"})
+        # 이전 설치는 팀 파일을 처음 확인한 지문만 보존했다.
+        with patch.object(bundle, "distribution", return_value={"files": []}):
+            plan = self.invoke("git", "on", code=3)
+        self.invoke("git", "on", "--apply", plan["plan"])
+        name = bundle.GIT_SKILLS["issue"]
+        (self.root / name).write_bytes(bundle.git_assets()[name])
+        self.assertCountEqual(self.invoke("git", "status")["available"], ("pr", "commit"))
 
     def test_user_edit_between_plan_and_apply_is_preserved(self):
         base = prepare(self.root)
