@@ -31,7 +31,7 @@ class Entry:
     role: Role
     scope: str
     root: str
-    path: str
+    path: str | None
     section: str | None
     source: str
     position: int
@@ -50,11 +50,13 @@ def _scope(value):
     return True
 
 
-def _relative_path(value):
+def _relative_path(value, *, required=True):
     parsed = windows_path(value, relative=True)
     value.encode("utf-8")
     if private_source_reason(parsed):
-        raise ValueError("private path")
+        if required:
+            raise ValueError("private path")
+        return None
     return parsed
 
 
@@ -100,7 +102,6 @@ def _entries(data, source, issues):
             role = Role(value["role"])
             if not _scope(value["scope"]) or value["root"] not in ("code", "wiki"):
                 raise ValueError("scope or root")
-            _relative_path(value["path"])
             section = value.get("section")
             if "section" in value and not _scope(section):
                 raise ValueError("section")
@@ -114,7 +115,9 @@ def _entries(data, source, issues):
                                      "context에는 기능별 WIKI 요구에서 함께 읽을 다른 기능 이름만 한 번씩 적으세요.",
                                      position=position))
                 continue
-            result.append(Entry(role, value["scope"], value["root"], value["path"],
+            # 보호 경로는 남기지 않는다. 다른 표의 요구가 이 항목을 참조하는지는 모두 읽은 뒤 알 수 있다.
+            path = value["path"] if _relative_path(value["path"], required=False) is not None else None
+            result.append(Entry(role, value["scope"], value["root"], path,
                                 section, source, position, tuple(context)))
         except (ValueError, TypeError):
             issues.append(_issue("invalid_entry", source,
@@ -167,12 +170,6 @@ def _load(wiki):
         except OSError:
             issues.append(_issue("map_read_failed", source,
                                  "위치표를 읽지 못했습니다. 파일 종류와 사용 중인 프로그램을 확인하세요."))
-    requirements = {e.scope for e in entries if e.root == "wiki" and e.role == Role.REQUIREMENTS}
-    for entry in entries:
-        if any(name not in requirements for name in entry.context):
-            issues.append(_issue("unknown_context", entry.source,
-                                 "함께 읽을 요구사항 범위가 없습니다. 위치표의 context를 확인하세요.",
-                                 position=entry.position))
     if not entries and not issues:
         issues.append(_issue("map_unconfigured", "map.json",
                              "등록된 문서가 없습니다. 기존 문서 또는 새로 작성한 실제 문서를 먼저 연결하세요."))
@@ -191,9 +188,24 @@ def _check_maps(wiki, observations, issues):
                              "조회 중 위치표가 달라졌습니다. 반환 위치를 사용하지 말고 다시 조회하세요."))
 
 
-def related_requirements(entries, scopes):
-    """직접 지정한 관계만 한 번 읽는다. 참고한 상위 범위에서 다른 연결을 따라가지 않는다."""
-    return {name for entry in entries if entry.scope in scopes for name in entry.context}
+def _select(entries, roles, scopes, listing, issues):
+    """목록은 전체를, 일반 조회는 해당 역할과 직접 연결한 참고 요구만 검사한다."""
+    requirements = {e.scope for e in entries if e.root == "wiki" and e.role == Role.REQUIREMENTS}
+    context = {name for entry in entries if entry.scope in scopes for name in entry.context}
+    for entry in entries:
+        shared = entry.root == "wiki" and entry.role == Role.REQUIREMENTS and entry.scope in context
+        if not listing and (entry.role not in roles or (entry.scope not in scopes and not shared)):
+            continue
+        if (listing or entry.scope in scopes) and any(name not in requirements for name in entry.context):
+            issues.append(_issue("unknown_context", entry.source,
+                                 "함께 읽을 요구사항 범위가 없습니다. 위치표의 context를 확인하세요.",
+                                 position=entry.position))
+        if entry.path is None:
+            issues.append(_issue("invalid_entry", entry.source,
+                                 "보호 대상은 연결할 수 없습니다. 공개 가능한 원문을 확인하세요.",
+                                 position=entry.position))
+            continue
+        yield entry
 
 
 def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=False):
@@ -212,23 +224,21 @@ def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=Fal
         raise Problem("invalid_document_role", "지원하는 문서 역할은 docs --help에서 확인하세요.", 2) from error
     roots = {"code": code.resolve(strict=True), "wiki": wiki.resolve(strict=True)}
     entries, issues, observations, sources = _load(roots["wiki"])
-    known_scopes = sorted({entry.scope for entry in entries})
+    selected_scopes = {"common", *scopes}
+    selected = _select(entries, selected_roles, selected_scopes, listing, issues)
     if listing:
-        result = {"roles": [role.value for role in Role], "scopes": known_scopes,
-                  "registered_roles": sorted({entry.role.value for entry in entries}), "issues": issues}
+        registered = list(selected)
+        result = {"roles": [role.value for role in Role], "scopes": sorted({e.scope for e in registered}),
+                  "registered_roles": sorted({e.role.value for e in registered}), "issues": issues}
     else:
-        selected_scopes = {"common", *scopes}
+        known_scopes = {entry.scope for entry in entries}
         for scope in dict.fromkeys(scopes):
             if scope not in known_scopes:
                 issues.append(_issue("scope_not_registered", "map.json",
                                      "요청한 범위가 등록되지 않았습니다. --list에서 범위를 확인하세요."))
-        context = related_requirements(entries, selected_scopes)
         documents = {}
         matched_roles = set()
-        for entry in entries:
-            shared = entry.root == "wiki" and entry.role == Role.REQUIREMENTS and entry.scope in context
-            if entry.role not in selected_roles or (entry.scope not in selected_scopes and not shared):
-                continue
+        for entry in selected:
             matched_roles.add(entry.role)
             try:
                 path = _target(roots[entry.root], entry.path)
@@ -264,9 +274,9 @@ def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=Fal
         result = {"entries": list(documents.values()), "issues": issues}
     _check_maps(roots["wiki"], observations, result["issues"])
     # 선택한 원문으로 연결되지 않은 하위 표는 이름 대신 부모 표의 등록 순서로 찾는다.
-    selected = {ref["source"] for entry in result.get("entries", ()) for ref in entry["references"]}
+    selected_sources = {ref["source"] for entry in result.get("entries", ()) for ref in entry["references"]}
     for issue in issues:
         source = issue["source"]
-        if source in sources and source not in selected:
+        if source in sources and source not in selected_sources:
             issue.update(source="map.json", map_position=sources[source])
     return result
