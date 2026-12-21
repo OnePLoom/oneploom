@@ -125,6 +125,41 @@ class UpdateTests(UpdateFixture, unittest.TestCase):
         (self.root / name).write_bytes(self.changed[name] + b"\nTeam edit\n")
         self.assertNotIn("pr", installation.available_git_skills(self.root, git))
 
+    def test_adding_newer_git_skills_does_not_skip_the_base_update_or_allow_downgrade(self):
+        with patch.object(installation, "__version__", self.release.version):
+            git = installation.prepare(self.root, git=True)
+            installation.apply(self.root, git.reference(), git=True, evidence=EVIDENCE)
+        before = self.files()
+        with self.assertRaises(Problem) as older:
+            execution.inspect(self.root, replace(self.release, version="1.0.0.dev0"))
+        self.assertEqual(older.exception.reason, "update_older_release")
+        role = bundle.GIT_SKILLS["pr"]
+        self.changed[role] = self.original[role] + b"\nOther source\n"
+        with self.assertRaises(Problem) as other:
+            execution.inspect(self.root, self.release)
+        self.assertEqual(other.exception.reason, "update_source_mismatch")
+        del self.changed[role]
+        review = execution.inspect(self.root, self.release)
+        self.assertEqual(review.actions(), ("apply",))
+        self.assertEqual(set(review.plan.after), set(self.changed))
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.apply(review=review), "applied")
+        self.assertFalse(execution.inspect(self.root, self.release).actions())
+        self.assertEqual((self.root / role).read_bytes(), self.original[role])
+
+    def test_older_extension_added_after_update_can_catch_up_independently(self):
+        self.assertEqual(self.apply(), "applied")
+        git = installation.prepare(self.root, git=True)
+        installation.apply(self.root, git.reference(), git=True, evidence=EVIDENCE)
+        role = bundle.GIT_SKILLS["issue"]
+        self.changed[role] = self.original[role] + b"\nNew version\n"
+        review = execution.inspect(self.root, self.release)
+        self.assertEqual(review.actions(), ("apply",))
+        self.assertEqual(set(review.plan.after), {role})
+        self.assertEqual(self.apply(review=review), "applied")
+        self.assertEqual((self.root / role).read_bytes(), self.changed[role])
+        self.assertFalse(execution.inspect(self.root, self.release).actions())
+
     def test_failed_unit_undo_and_retry(self):
         write = execution.write_verified
 

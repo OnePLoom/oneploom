@@ -32,7 +32,8 @@ class UpdateCommands(unittest.TestCase):
         self.manager.return_value = 0
         self.root = Path.cwd()
         self.project = self.enterContext(patch.object(self_update, "_project", return_value=(self.root, None)))
-        self.origin = self.enterContext(patch.object(self_update, "origin", return_value=SimpleNamespace(version="1.0.0")))
+        self.origin = self.enterContext(patch.object(self_update, "origin",
+                                                     return_value=SimpleNamespace(versions={"harness": "1.0.0"})))
 
     def invoke(self, *args):
         with patch("sys.stdin", Terminal()), redirect_stdout(Terminal()) as output:
@@ -77,6 +78,16 @@ class UpdateCommands(unittest.TestCase):
         self.open.assert_not_called()
         self.cleanup.assert_called_once()
         self.assertTrue(self.cleanup.call_args.kwargs["pending_only"])
+
+    def test_project_offer_checks_each_installed_component_after_account_update(self):
+        self.select.return_value = Asset("1.1.0", 1, 100, "a" * 64, False)
+        for base, git, offer in (("1.0.0", "1.1.0", True), ("1.1.0", "1.0.0", True),
+                                 ("1.0.0", "1.2.0", False), ("1.1.0", "1.1.0", False)):
+            with self.subTest(base=base, git=git):
+                self.manager.reset_mock()
+                self.origin.return_value.versions = {"harness": base, "git": git}
+                self.assertEqual(self.invoke()[0], 0)
+                self.assertEqual(self.manager.call_args_list, [call("update", "--project", str(self.root))] if offer else [])
 
     def test_project_can_catch_up_after_account_and_resume_without_switching_version(self):
         self.select.return_value = Asset("1.1.0", 1, 100, "a" * 64, False)

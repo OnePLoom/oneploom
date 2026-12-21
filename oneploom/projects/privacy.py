@@ -58,16 +58,18 @@ _DIVIDER = re.compile(r"\|?[ \t]*+:?-++:?[ \t]*+(?:\|[ \t]*+:?-++:?[ \t]*+)*+\|?
 _ASSIGNMENT = re.compile(
     rf"""(?:--(?:[a-z0-9]+[._-])*{_KEY}[ \t]+|(?-i:-D){_KEY}=|<{_KEY}>\s*+(?!<)|"""
     rf"""(?:^|[^a-z0-9]|{_KEY_START})(?P<key>{_KEY}){_FIELD_END}[:=]\s*+)"""
-    r"""(?:(?:["]{3}|'{3})\s*+|["'][ \t]*)?(?=[^\s"'])""",
+    r"""(?P<quoted>(?:["]{3}|'{3})\s*+|["'][ \t]*)?(?=[^\s"'])""",
     re.IGNORECASE,
 )
 _NAME = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"
 _CALL = re.compile(rf"token[ \t]*=[ \t]*[A-Za-z_]\w*\.{_NAME}\((?:[ \t]*{_NAME}(?:,[ \t]*{_NAME})*)?[ \t]*\)"
                    r"[ \t]*(?=;|\r?$)", re.MULTILINE)
-_ENVIRONMENT = re.compile(r"""\$\{[a-zA-Z_][a-zA-Z_0-9]*\}(?:["'](?=\s*+(?:/?>|[,;)}\]]|$))|"""
+_VARIABLE = r"\$\{[a-zA-Z_][a-zA-Z_0-9]*\}"
+_ENVIRONMENT = re.compile(_VARIABLE + r"""(?:["'](?=\s*+(?:/?>|[,;)}\]]|$))|"""
                           r"""(?=[ \t]*\r?$|[ \t]+(?:#|//)|</))"""
                           r"""|(?:os\.getenv\(\s*(['"])\w+\1\s*\)|os\.environ\[(['"])\w+\2\]|process\.env\.\w+)"""
                           r"[ \t]*(?=[,;)}]|\r?$)", re.MULTILINE)
+_INLINE_VARIABLE = re.compile(_VARIABLE + r"(?=\s|`|$)")
 _NULL_CHECK = re.compile(r"token[ \t]*==[ \t]*null\b")
 _LOOP = re.compile(rf"token[ \t]*:[ \t]*{_NAME}[ \t]*\)")
 # 설정의 필드 이름과 실제 값이 따로 놓인 경우를 속성 순서와 무관하게 읽는다.
@@ -166,7 +168,7 @@ def _private_table(text):
     return False
 
 
-def credentials_present(text):
+def credentials_present(text, *, markdown=False):
     if not text.isascii():
         text = unicodedata.normalize("NFKC", text)
     if _SECRET_RESOURCE.search(text) or any(_PRIVATE_COLUMN.search(row[1]) for row in _HEADER.finditer(text)):
@@ -189,6 +191,9 @@ def credentials_present(text):
         if _token_expression(text, match):
             continue
         if _ENVIRONMENT.match(text, match.end()):
+            continue
+        # 로컬 지침의 문장 안에서는 따옴표 없는 변수 참조가 줄 중간에 끝날 수 있다.
+        if markdown and not match["quoted"] and _INLINE_VARIABLE.match(text, match.end()):
             continue
         return True
     return False

@@ -41,6 +41,18 @@ class DetachPlanTests(UpdateFixture, unittest.TestCase):
         self.assertIsNone(plan.after[HANDLER])
         self.assertIn(bundle.BEGIN.encode(), instructions.read_bytes())
 
+    def test_unsafe_team_content_is_not_an_ownership_conflict(self):
+        self.install()
+        source = self.root / "AGENTS.md"
+        content = source.read_bytes() + b"password=PRIVATE_VALUE\r\n"
+        source.write_bytes(content)
+        before = self.path.read_bytes()
+        with self.assertRaises(Problem) as blocked:
+            compare_detach(self.root)
+        self.assertEqual(blocked.exception.reason, "detach_content_unsafe")
+        self.assertNotIn("PRIVATE_VALUE", str(blocked.exception))
+        self.assertEqual((source.read_bytes(), self.path.read_bytes()), (content, before))
+
     def test_reused_team_assets_are_not_owned(self):
         for name, body in bundle.assets().items():
             path = self.root / name

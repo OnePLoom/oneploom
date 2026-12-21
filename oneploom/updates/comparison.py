@@ -39,12 +39,17 @@ class Comparison:
     before: dict
     after: dict
     operation: str = OPERATION
+    instruction_review: tuple[str, str] | None = None
 
     def details(self):
-        return {"binding": self.origin.binding, "previous": self.origin.version, "release": self.release,
-                "inputs": self.observed, "source_sha256": sha256(json_object(self.source).encode()).hexdigest(),
-                "outputs": {name: sha256(body).hexdigest() if body is not None else None
-                            for name, body in self.after.items()}}
+        # 중단된 요청도 같은 비교 기록을 사용한다. 각 설치의 원본은 binding에서 확인한다.
+        scope = {"binding": self.origin.binding, "previous": self.origin.newest_version, "release": self.release,
+                 "inputs": self.observed, "source_sha256": sha256(json_object(self.source).encode()).hexdigest(),
+                 "outputs": {name: sha256(body).hexdigest() if body is not None else None
+                             for name, body in self.after.items()}}
+        if self.instruction_review:
+            scope["reviewed_template_sha256"] = sha256(self.origin.template).hexdigest()
+        return scope
 
 
 def _hooks(basis, body, config):
@@ -94,9 +99,11 @@ def validate_asset(name, body):
 
 def compare(root, release, *, pending=None):
     basis = origin(root)
-    if version_key(release.version) < version_key(basis.version):
-        raise Problem("update_older_release", "설치 기준보다 오래된 배포본입니다. 같은 버전 또는 이후 릴리스를 선택하세요.", 3)
-    selected = bundle.assets(explainers=True, git=True)
+    if version_key(release.version) < version_key(basis.newest_version):
+        raise Problem("update_older_release", f"이미 설치한 구성 중 {basis.newest_version} 버전이 있습니다. "
+                      "같은 버전 또는 이후 릴리스를 선택하세요.", 3)
+    selected = bundle.assets(explainers=bundle.EXPLAINER in basis.assets,
+                             git=any(name in basis.assets for name in bundle.GIT_SKILLS.values()))
     template = bundle.instructions().replace(b"\r\n", b"\n").strip()
     observed, bodies = {}, {}
     for name in (*basis.assets, HOOKS, CONFIG, "AGENTS.override.md", "AGENTS.md"):
@@ -111,7 +118,7 @@ def compare(root, release, *, pending=None):
     active = "AGENTS.override.md" if bodies["AGENTS.override.md"] is not None else "AGENTS.md"
     if active != basis.instructions:
         raise conflict(active, "우선 지침이 달라졌습니다. 실제 사용할 지침을 확인하세요.")
-    instructions = merge_instructions(active, basis.template, bodies[active], template, managed=basis.managed_block)
+    instructions, rules = merge_instructions(active, basis.template, bodies[active], template, managed=basis.managed_block)
     proposed = {active: instructions}
     proposed[HOOKS], hooks = _hooks(basis, bodies[HOOKS], bodies[CONFIG])
     for name, previous in basis.assets.items():
@@ -127,6 +134,10 @@ def compare(root, release, *, pending=None):
     source = {"assets": {k: selected[k].decode() for k in basis.assets}, "hooks": hooks,
               "template": template.decode(), "managed_block": basis.managed_block,
               "installations": sorted(basis.binding["installations"])}
-    if release.version == basis.version and (changes or any(selected[k] != v for k, v in basis.assets.items())):
+    base_version = basis.versions["harness"]
+    changed_source = any(basis.versions.get(unit(name), base_version) == release.version and selected[name] != previous
+                         for name, previous in basis.assets.items())
+    if changed_source or (release.version == base_version and (rules or active in changes or HOOKS in changes)):
         raise Problem("update_source_mismatch", "같은 버전의 배포 원본이 다릅니다. 설치 출처와 선택한 ZIP을 확인해 주세요.", 3)
-    return Comparison(basis, release.options, source, observed, {k: bodies[k] for k in changes}, changes)
+    return Comparison(basis, release.options, source, observed, {k: bodies[k] for k in changes}, changes,
+                      instruction_review=rules)
