@@ -12,19 +12,16 @@ def conflict(name, reason):
                    "팀 변경과 배포본을 비교해 조정한 뒤 update --check로 다시 확인해 주세요.", 3)
 
 
-def unsafe_content(body):
-    if len(body) > 8 * 1024 * 1024 or b"\0" in body:
-        return True
-    try:
-        return credentials_present(body.decode("utf-8-sig"))
-    except UnicodeDecodeError:
-        return True
-
-
-def text(name, body):
-    if unsafe_content(body):
-        raise conflict(name, "원문에 민감한 값이 의심되거나 안전하게 비교할 수 없는 형식입니다.")
-    return body.decode("utf-8-sig").replace("\r\n", "\n")
+def text(name, body, *, operation="update"):
+    if len(body) <= 8 * 1024 * 1024 and b"\0" not in body:
+        try:
+            content = body.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            content = None
+        if content is not None and not credentials_present(content, markdown=name.endswith(".md")):
+            return content.replace("\r\n", "\n")
+    raise Problem(f"{operation}_content_unsafe", f"{name} 원문을 안전하게 비교하거나 보관할 수 없습니다. "
+                  f"민감한 값과 파일 형식, 크기를 확인한 뒤 oneploom {operation} --check로 다시 확인하세요.", 3)
 
 
 def _edits(original, changed):
@@ -34,14 +31,16 @@ def _edits(original, changed):
 
 
 def merge_instructions(name, previous, current, incoming, *, managed):
+    """저장할 본문과 별도로 팀이 검토할 두 공식본을 돌려준다."""
     if not current or not current.strip():
         raise conflict(name, "활성 지침을 확인할 수 없습니다.")
     old, previous_rules = bundle.split_writing(previous)
     new, incoming_rules = bundle.split_writing(incoming)
     if not managed:
-        if previous_rules != incoming_rules:
-            raise conflict(name, "기존 규칙에 맞춰 통합한 지침입니다. 새 필수 동작과 의미를 대조해야 합니다.")
-        return current
+        if previous_rules == incoming_rules:
+            return current, None
+        # 팀의 통합 지침은 비교 화면이나 저장 후보에 섞지 않는다.
+        return current, (text(name, previous_rules), text(name, incoming_rules))
     begin, end = bundle.BEGIN.encode(), bundle.END.encode()
     if current.count(begin) != 1 or current.count(end) != 1 or current.index(begin) >= current.index(end):
         raise conflict(name, "설치한 지침 구간이 이동했거나 누락됐습니다.")
@@ -53,7 +52,7 @@ def merge_instructions(name, previous, current, incoming, *, managed):
             incoming = incoming.replace(b"\n" + new + b"\n", b"\n" + old + b"\n")
         else:
             previous, incoming = previous_rules, incoming_rules
-    return current[:start] + merge(name, previous, block, incoming) + current[stop:]
+    return current[:start] + merge(name, previous, block, incoming) + current[stop:], None
 
 
 def merge(name, previous, current, incoming):

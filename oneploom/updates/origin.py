@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-import base64
 
 from ..errors import Problem
 from ..harness import bundle, installation
@@ -17,13 +16,24 @@ from ..state.database import inspect_database
 class Origin:
     database: Path
     binding: dict
-    version: str
+    versions: dict
     assets: dict
     instructions: str
     template: bytes
     managed_block: bool
     hook_entries: dict
     plans: dict
+
+    @property
+    def newest_version(self):
+        return max(self.versions.values(), key=version_key)
+
+
+def upgrade_available(versions, selected):
+    """모든 구성을 유지하거나 올릴 수 있고, 그중 올릴 것이 있을 때만 제안한다."""
+    installed = [version_key(value) for value in versions.values()]
+    target = version_key(selected)
+    return min(installed) < target and max(installed) <= target
 
 
 def _unknown():
@@ -70,20 +80,22 @@ def origin(root, *, detaching=False):
             source = context["distribution"]
             version = context["version"]
             assets = {}
+        versions = {"harness": version}
         for key, plan in plans.items():
             if latest and key in source["installations"]:
                 continue
-            part = plan.scope()["change"]["context"]
-            for path in part["distribution"]["files"]:
-                if path in assets:
-                    raise _unknown()
-                assets[path] = base64.b64decode(part["candidates"][path], validate=True)
-            if version_key(part["version"]) > version_key(version):
-                version = part["version"]
-        if ((not detaching and not set(bundle.assets()) <= set(assets))
-                or set(assets) - set(bundle.assets(explainers=True, git=True))):
+            scope = plan.scope()
+            part = scope["change"]["context"]
+            generated = installation.generated_assets(part)
+            if assets.keys() & generated.keys():
+                raise _unknown()
+            assets.update(generated)
+            # 추가 설치는 해당 기능의 기준만 바꾼다. 팀이 소유한 파일은 제외한다.
+            if generated and part["version"] != version:
+                versions[scope["request"]["extension"]] = part["version"]
+        if (not detaching and not bundle.BASE_FILES <= assets.keys()) or assets.keys() - bundle.ALL_FILES:
             raise _unknown()
-        return Origin(base.state_path, binding, version, assets, name, source["template"].encode(),
+        return Origin(base.state_path, binding, versions, assets, name, source["template"].encode(),
                       source["managed_block"], source["hooks"], plans)
     except (ValueError, KeyError, AttributeError, TypeError) as error:
         raise _unknown() from error

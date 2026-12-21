@@ -16,6 +16,7 @@ from . import removal
 from .comparison import Comparison, DETACH, compare, unit
 from .detach import compare_detach, conflict
 from .host import verify_host
+from .origin import upgrade_available
 from .records import Pending, UNITS, begin, read_pending
 
 
@@ -31,6 +32,11 @@ class Review:
     pending: Pending | None
     applied: frozenset
 
+    @property
+    def instruction_review(self):
+        # 중단된 요청은 최초 동의에 묶인 원문과 실제 파일을 대조한 뒤 선택만 다시 받는다.
+        return None if self.pending else self.plan.instruction_review
+
     def reference(self, action):
         intent = {"scope": self.plan.details(), "action": action, "applied": sorted(self.applied),
                   "task": self.pending.task if self.pending else None,
@@ -43,7 +49,7 @@ class Review:
         if not self.pending and self.plan.operation == DETACH:
             return ("apply",)
         if not self.pending:
-            return () if self.plan.origin.version == self.plan.release["version"] else ("apply",)
+            return ("apply",) if upgrade_available(self.plan.origin.versions, self.plan.release["version"]) else ()
         return ("restore",) if self.pending.restoring else ("retry", "restore")
 
 
@@ -194,6 +200,8 @@ def _execute(root, inspect_current, action, reference, evidence, notify):
                 raise conflict("해제 대상 또는 진행 상태")
             raise Problem("update_review_changed", "갱신 대상이나 선택이 달라졌습니다. update --check로 다시 확인하세요.", 3)
         plan = review.plan
+        if review.instruction_review and evidence.get("input_ref") != reference:
+            raise Problem("update_review_required", "팀 지침이 새 필수 동작을 지원하는지 먼저 확인해 주세요.", 3)
         applied = set(review.applied)
         restore = action == "restore"
         if not review.pending:

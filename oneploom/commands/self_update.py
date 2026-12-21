@@ -14,7 +14,7 @@ from ..projects.loading import find_state_database
 from ..releases.archive import open_manager
 from ..releases.catalog import select_release
 from ..releases.versions import version_key
-from ..updates.origin import origin
+from ..updates.origin import origin, upgrade_available
 from ..updates.records import read_pending
 from .progress import Progress
 from .prompts import cleanup_notice
@@ -111,7 +111,7 @@ def run(args, stream, output):
         if pending:
             raise Problem("update_pending", "현재 하네스 갱신이 중단됐습니다. oneploom update --retry로 이어가거나 "
                           "oneploom update --restore로 직전 상태를 복원하세요.", 3)
-        if root and version_key(origin(root).version) < version_key(asset.version):
+        if root and upgrade_available(origin(root).versions, asset.version):
             if manager is None:
                 manager = stack.enter_context(open_manager(asset))
             return None, manager("update", "--project", str(root))

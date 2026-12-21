@@ -16,7 +16,7 @@ from ..platforms.windows.metadata import check_data_streams
 from ..projects.config import parse_json
 from ..state.database import inspect_database
 from .comparison import Comparison, CONFIG, DETACH, HANDLER, HOOKS
-from .merge import merge, unsafe_content
+from .merge import merge, text
 from .origin import origin
 
 
@@ -124,12 +124,14 @@ def compare_detach(root, *, pending=None):
         if not actual or any(actual[key] != saved[key] for key in ("identity", "file_id")):
             raise conflict(name)
         observed[name], bodies[name] = actual, current
+        if name not in basis.assets:
+            text(name, current, operation="detach")
+            if original is not None:
+                text(name, original, operation="detach")
         if name in basis.assets:
             if original is not None or current != basis.assets[name]:
                 raise conflict(name)
             target = None
-        elif unsafe_content(current) or (original is not None and unsafe_content(original)):
-            raise conflict(name)
         elif name == HOOKS:
             target = _hooks(basis, original, candidate, current, bodies[CONFIG])
         else:

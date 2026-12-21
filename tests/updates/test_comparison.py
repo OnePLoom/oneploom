@@ -5,7 +5,7 @@ from unittest.mock import patch
 from oneploom.errors import Problem
 from oneploom.harness import bundle
 from oneploom.updates.comparison import compare
-from oneploom.updates.merge import merge, merge_instructions
+from oneploom.updates.merge import merge, merge_instructions, text
 from .fixtures import DOCS, VERIFY, UpdateFixture
 
 
@@ -20,6 +20,18 @@ class MergeTests(unittest.TestCase):
                 merge("notes", b"base\n", local, b"incoming\n")
             self.assertNotIn("PRIVATE_VALUE", str(caught.exception))
 
+    def test_only_a_complete_variable_reference_in_an_example_can_be_preserved(self):
+        sample = b"Use password=${EXAMPLE_VAR} here.\n"
+        self.assertEqual(text("AGENTS.md", sample), sample.decode())
+        with self.assertRaises(Problem) as blocked:
+            text(".codex/hooks.json", sample)
+        self.assertEqual(blocked.exception.reason, "update_content_unsafe")
+        for value in (b"PRIVATE_VALUE", b"${EXAMPLE_VAR}PRIVATE_VALUE", b'"${EXAMPLE_VAR} PRIVATE_VALUE"',
+                      b"${EXAMPLE_VAR:-PRIVATE_VALUE}", b"${EXAMPLE_VAR} but token=PRIVATE_VALUE"):
+            with self.subTest(value=value), self.assertRaises(Problem) as caught:
+                text("AGENTS.md", b"Use password=" + value)
+            self.assertNotIn("PRIVATE_VALUE", str(caught.exception))
+
     def test_team_controls_writing_during_a_release_update(self):
         previous = bundle.instructions().strip()
         guide, = (line for line in previous.splitlines() if line.startswith("- **글쓰기** ".encode()))
@@ -30,27 +42,36 @@ class MergeTests(unittest.TestCase):
             with self.subTest(local=local):
                 body = installed.replace(guide + b"\n", local + b"\n" if local else b"").replace(b"\n", b"\r\n")
                 expected = body.replace(b"## OnepLoom", b"## Updated OnepLoom").replace(guide, revised)
-                self.assertEqual(merge_instructions("AGENTS.md", previous, body, incoming, managed=True), expected)
+                self.assertEqual(merge_instructions("AGENTS.md", previous, body, incoming, managed=True), (expected, None))
 
     def test_custom_instructions_ignore_only_optional_writing_changes(self):
         previous = bundle.instructions().strip()
         revised = previous.replace("**글쓰기** ".encode(), "**글쓰기** Revised ".encode())
         team = b"# Team instructions\r\n"
         without_guide = previous.split("- **글쓰기** ".encode())[0].rstrip() + b"\n" + bundle.END.encode()
-        self.assertEqual(merge_instructions("AGENTS.override.md", without_guide, team, previous, managed=False), team)
-        self.assertEqual(merge_instructions("AGENTS.override.md", previous, team, revised, managed=False), team)
-        with self.assertRaises(Problem) as blocked:
-            changed = revised.replace(b"oneploom-verify", b"new-verify")
-            merge_instructions("AGENTS.override.md", previous, team, changed, managed=False)
-        self.assertEqual(blocked.exception.reason, "update_conflict")
+        for old, new in ((without_guide, previous), (previous, revised)):
+            self.assertEqual(merge_instructions("AGENTS.override.md", old, team, new, managed=False), (team, None))
+        changed = revised.replace(b"oneploom-verify", b"new-verify")
+        result, rules = merge_instructions("AGENTS.override.md", previous, team, changed, managed=False)
+        self.assertEqual(result, team)
+        self.assertEqual(rules, (without_guide.decode(), without_guide.decode().replace("oneploom-verify", "new-verify")))
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 파일과 DB")
 class ComparisonTests(UpdateFixture, unittest.TestCase):
+    def test_optional_git_files_are_not_needed_by_an_independent_project(self):
+        with patch.object(bundle, "git_assets", side_effect=FileNotFoundError):
+            self.install()
+            plan = compare(self.root, self.release)
+        self.assertFalse(plan.after)
+
     def test_only_selected_owned_assets_and_managed_instructions_have_candidates(self):
         self.install()
         current = self.root / DOCS
         current.write_bytes(current.read_bytes() + b"\nTeam\n")
+        instructions_path = self.root / "AGENTS.md"
+        team = instructions_path.read_bytes() + b"Use `password=${EXAMPLE_VAR}` here.\r\n"
+        instructions_path.write_bytes(team)
         original = self.files()
         targets = self.original | {DOCS: self.original[DOCS].replace(b"\n---\n", b"\nextra: true\n---\n", 1),
                                    bundle.EXPLAINER: b"not selected"}
@@ -60,7 +81,7 @@ class ComparisonTests(UpdateFixture, unittest.TestCase):
         self.assertEqual(set(plan.after), {DOCS, "AGENTS.md"})
         self.assertTrue(plan.after[DOCS].endswith(b"\nTeam\n"))
         self.assertIn(b"extra: true", plan.after[DOCS])
-        self.assertTrue(plan.after["AGENTS.md"].startswith(b"# Team\r\n"))
+        self.assertEqual(plan.after["AGENTS.md"], team.replace(b"## OnepLoom", b"## Updated OnepLoom"))
         self.assertNotIn(bundle.EXPLAINER, plan.source["assets"])
         self.assertEqual(original, self.files())
 

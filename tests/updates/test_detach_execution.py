@@ -32,9 +32,10 @@ class DetachExecutionTests(UpdateFixture, unittest.TestCase):
         with self.tx(write=True) as db:
             db.execute("INSERT INTO git_settings VALUES(1,1)")
         path = self.root / "AGENTS.md"
-        path.write_bytes(b"Team edit\r\n" + path.read_bytes())
+        example = "설정에는 password=${EXAMPLE_VAR} 형식을 사용한다.\r\n".encode()
+        path.write_bytes(b"Team edit\r\n" + path.read_bytes() + example)
         self.assertEqual(self.run_action(), "applied")
-        self.assertEqual(path.read_bytes(), b"Team edit\r\n# Team\r\n")
+        self.assertEqual(path.read_bytes(), b"Team edit\r\n# Team\r\n" + example)
         self.assertEqual(self.mapping.read_bytes(), initial)
         self.assertFalse(any((self.root / name).exists() for name in (*self.original, HOOKS)))
         self.assertIsNone(execution.inspect_detach(self.root))
