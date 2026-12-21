@@ -3,6 +3,7 @@
 from io import StringIO
 import json
 from pathlib import Path
+import shlex
 import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.errors import Problem
+from oneploom.harness import bundle
 from oneploom.projects.commits import commit
 from oneploom.projects.git import GitQuery
 
@@ -116,6 +118,49 @@ class SelectionTests(unittest.TestCase):
             self.invoke()
         self.assertEqual(error.exception.reason, "commit_conflict")
         self.assertNotIn("unrelated", str(error.exception))
+
+    def test_staging_commands_preserve_the_index_when_a_file_changes_kind(self):
+        contributor = Path(__file__).resolve().parents[2] / ".agents/skills/oneploom-dev-commit/SKILL.md"
+        guides = (bundle.git_assets()[bundle.GIT_SKILLS["commit"]].decode(), contributor.read_text(encoding="utf-8"))
+
+        def command(example, name):
+            for guide in guides:
+                self.assertIn(f"`git {example}`", guide)
+            return [part.replace("파일", name).replace("상위", name) for part in shlex.split(example)]
+
+        # 기존 선택이 한쪽에서는 하위에, 다른 쪽에서는 상위에 있다.
+        child = self.root / "[a]" / "more" / "pending"
+        child.parent.mkdir(parents=True)
+        child.write_bytes(b"selected")
+        self.git("--literal-pathspecs", "add", "--", "[a]/more/pending")
+        child.unlink()
+        child.parent.rmdir()
+        child.parent.parent.rmdir()
+        (self.root / "unrelated").unlink()
+        (self.root / "unrelated" / "more").mkdir(parents=True)
+        index = self.git("ls-files", "--stage", "-z")
+        for name in ("[a]", "unrelated/more/new", "ignored", "a"):
+            (self.root / name).write_bytes(b"new")
+        (self.root / ".gitignore").write_bytes(b"ignored\n")
+        children = 'ls-files -z -- ":(literal)파일/"'
+        parent = 'ls-files -z -- ":(literal)상위" ":(exclude,literal)상위/"'
+        self.assertTrue(self.git(*command(children, "[a]")))
+        self.assertFalse(self.git(*command(parent, "[a]")))
+        self.assertTrue(self.git(*command(parent, "unrelated")))
+        self.assertFalse(self.git(*command(children, "a")))
+        eligible = 'ls-files --others --exclude-standard -z -- ":(literal)파일" ":(exclude,literal)파일/"'
+        stage = 'update-index --add -- "파일"'
+        self.assertFalse(self.git(*command(eligible, "ignored")))
+        for name in ("[a]", "unrelated/more/new"):
+            # 조회와 저장 사이에 충돌이 생겨도 Git이 다른 항목을 지워서는 안 된다.
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.git(*command(stage, name))
+            self.assertEqual(self.git("ls-files", "--stage", "-z"), index)
+        self.assertEqual(self.git(*command(eligible, "a")), b"a\0")
+        self.git(*command(stage, "a"))
+        self.assertEqual(self.git("show", ":a"), b"new")
+        self.assertEqual(self.git("show", ":" + self.selected.name), b"selected")
+        self.assertEqual(self.selected.read_bytes(), b"selected\nnot yet\n")
 
     def test_file_and_directory_replacement_cannot_delete_unselected_children(self):
         parent = self.root / "old.txt"

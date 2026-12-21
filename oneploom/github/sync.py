@@ -78,13 +78,14 @@ def _prepare(root, base, request):
         if any(other["id"] == target["id"] for other in targets.values()):
             raise Problem("pr_same_repository", "같은 저장소를 두 번 지정했습니다. 제출 범위와 WIKI 연결을 확인하세요.", 3)
         targets[role] = target
-        pull = branches.find_pull(repo, target)
+        submitted = records.submission(base, target)
+        pull = branches.find_pull(repo, target, recovering=submitted is not None and submitted.number is None)
+        records.check_request(submitted, pull["number"] if pull else None)
         if pull:
             existing[role] = branches.review(target, pull)
             if existing[role]["state"] != "open":
                 raise Problem("pr_changed", "기존 PR과 요청한 버전이 다릅니다. 최신 변경을 먼저 확인하세요.", 3)
         else:
-            records.check_unsubmitted(base, target)
             contents[role] = drafts.draft(items[role], repo)
             templates[role] = repo["pullRequestTemplates"]
     reference = request.get("issue")
@@ -188,8 +189,6 @@ def _publish(root, base, targets, contents, existing, issue):
     results = dict(existing)
     failure = None
     try:
-        for role, pr in existing.items():
-            records.connect(base, work, role, pr["number"])
         for role, data in contents.items():
             target = targets[role]
             # 두 곳을 새로 게시하는 경우 첫 PR 주소는 생성 응답을 받은 뒤에만 알 수 있다.

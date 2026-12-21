@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.cli import main
+from oneploom.projects.git import GitQuery
 from tests.projects.fixtures import ConnectRequestFixture
 
 
@@ -34,11 +35,14 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
                                "-c", "commit.gpgsign=false", *arguments], cwd=self.root, capture_output=True,
                               check=True).stdout
 
-    def query(self, *, token=None, scope="core", path="src", expected=0):
+    def query(self, *, token=None, scope="core", path="src", files=(), expected=0):
         action = [] if token is None else ["--record", token]
+        selection = ["--code-path", path] if path else []
+        for name in files:
+            selection.extend(("--code-file", name))
         with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
             code = main(["docs", "--project", str(self.root), "--role", "requirements", "--scope", scope,
-                         "--code-path", path, "--json", *action])
+                         *selection, "--json", *action])
         result = json.loads(output.getvalue())
         self.assertEqual(code, expected, result)
         self.assertNotIn("기존 원문", output.getvalue())
@@ -106,6 +110,64 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(changed["since"], first["head"])
         self.assertTrue(changed["needs_review"])
         self.assertEqual(self.query(token=same["review_token"], expected=3)["reason"], "document_review_changed")
+
+    def test_file_review_never_collects_former_children_from_git(self):
+        name = "src"
+        self.source.unlink()
+        self.src.rmdir()
+        self.src.write_bytes(b"replacement")
+        self.git("add", "--", name)
+        before = self.git("ls-files", "-s", "-z")
+        run = GitQuery.run
+        output = []
+
+        def exact(git, *args, **options):
+            result = run(git, *args, **options)
+            output.append(result.stdout)
+            return result
+
+        with patch.object(GitQuery, "run", exact):
+            review = self.record()
+            self.assertEqual(review["staged"], [name])
+            self.assertEqual(self.git("ls-files", "-s", "-z"), before)
+            self.git("commit", "-m", "replace folder")
+            changed = self.query()
+            self.assertEqual(changed["committed"], [name])
+            self.assertTrue(changed["needs_review"])
+            self.record()
+        self.assertNotIn(self.source.name.encode(), b"".join(output))
+        self.assertFalse(self.query()["needs_review"])
+
+    def test_pinned_file_and_folder_can_be_reviewed_independently_after_replacement(self):
+        name = "[a]"
+        item = self.src / name
+        item.write_bytes(b"initial")
+        self.git("--literal-pathspecs", "add", "--", "src/" + name)
+        self.git("commit", "-m", "file")
+        name = "src/" + name
+        file_only = {"path": None, "files": [name]}
+        prior = self.record(**file_only)
+        self.assertFalse(prior["staged"])
+        item.unlink()
+        item.mkdir()
+        (item / "child").write_bytes(b"child")
+        (self.src / "a").write_bytes(b"other")
+        child = name + "/child"
+        before = self.query(**file_only)
+        self.assertEqual((before["unstaged"], before["untracked"]), ([name], []))
+        folder = self.query(path=name + "/")
+        self.assertEqual((folder["baseline"], folder["unstaged"], folder["untracked"]), ("missing", [], [child]))
+        self.git("--literal-pathspecs", "add", "--", name)
+        self.assertEqual(self.query(**file_only)["staged"], [name])
+        self.assertEqual(self.query(path=name + "/")["staged"], [child])
+        both = self.query(path=None, files=[name, child])
+        self.assertEqual(both["staged"], [name, child])
+        self.assertEqual(both["untracked"], [])
+        self.assertEqual(self.query(path=name + "/", files=[name])["staged"], [name, child])
+        self.assertEqual(self.query(path="src/", files=[name])["staged"], [name, child])
+        self.assertEqual(self.query(token=both["review_token"], expected=3)["reason"], "document_review_changed")
+        self.git("commit", "-m", "folder")
+        self.assertEqual(self.query(**file_only)["committed"], [name])
 
     def test_edited_wiki_changed_connection_and_lost_ancestry_are_not_accepted(self):
         self.record()
