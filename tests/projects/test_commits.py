@@ -41,8 +41,8 @@ class SelectionTests(unittest.TestCase):
         self.data = dict(role="code", head=self.git("rev-parse", "HEAD").decode(), branch="work",
                          paths=[self.selected.name], message="검토한 부분만 저장")
 
-    def invoke(self, apply=None):
-        result, _ = commit(self.root, self.root / ".git", SimpleNamespace(input="-", apply=apply),
+    def invoke(self, apply=None, *, structured=True):
+        result, _ = commit(self.root, self.root / ".git", SimpleNamespace(input="-", apply=apply, json=structured),
                            StringIO(json.dumps(self.data)))
         return result
 
@@ -51,7 +51,14 @@ class SelectionTests(unittest.TestCase):
         self.git("rm", "old.txt")
         self.data["paths"].append("old.txt")
         index = self.git("ls-files", "--stage", "-z")
-        plan = self.invoke()["plan"]
+        preview = self.invoke()
+        plan = preview["plan"]
+        terminal = self.invoke(structured=False)
+        self.assertEqual(preview["selection"], self.data)
+        self.assertEqual(terminal["plan"], plan)
+        for text in (*self.data["paths"], self.data["message"], plan):
+            self.assertNotIn(text, preview["message"])
+            self.assertEqual(terminal["message"].count(text), 1)
         self.assertEqual(self.git("rev-parse", "HEAD").decode(), self.data["head"])
         result = self.invoke(plan)
         self.assertEqual(self.git("rev-parse", "HEAD").decode(), result["sha"])

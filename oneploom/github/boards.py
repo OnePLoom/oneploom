@@ -46,7 +46,7 @@ def _membership(ids):
     return data, current[0]["id"] if current else None
 
 
-def attach(repo, project_id, approval):
+def attach(repo, project_id, approval, *, structured=False):
     issue = repo["issue"]
     ids = {"issue": issue["id"], "project": project_id}
     data, current = _membership(ids)
@@ -59,7 +59,8 @@ def attach(repo, project_id, approval):
     plan = hashlib.sha256(json.dumps([info, data["viewer"], ids, project, repo["visibility"]],
                                      sort_keys=True).encode()).hexdigest()
     if approval is None:
-        return info | {"status": "preview", "plan": plan, "message": f"{issue['url']} → {project['url']}\n--apply {plan}"}, 0
+        message = "이슈를 등록할 Project를 확인하세요." if structured else f"{issue['url']} → {project['url']}\n--apply {plan}"
+        return info | {"status": "preview", "plan": plan, "message": message}, 0
     if approval != plan:
         raise Problem("project_changed", "Project 또는 이슈의 연결 조건이 달라졌습니다. 다시 확인하세요.", 3)
     try:

@@ -64,8 +64,9 @@ class GitHubTests(unittest.TestCase):
         pair["wiki"]["sha"] = "abcd1234" * 5
         drafts.check_pulls(None, pair, {"code": {"body": "https://github.com/team/code/issues/1", "title": "title"}})
         drafts.check_pulls(None, pair, {"code": {"body": "private-notes.example", "title": "다른 주소"}})
-        for text in ("https://github.com/team/private-notes", "Private%2Dnotes", "Fixes #12",
-                     "https://github.com/team/private-notes.git", "기존 private-notes.", "private-notes에서",
+        for text in ("https://github.com/team/private-notes", "team%2FPrivate%2Dnotes", "Fixes #12",
+                     "https://github.com/team/private-notes.git", "기존 team/private-notes.", "team/private-notes에서",
+                     "private-notes.git", "private-notes#13", "private-notes@1234abc",
                      "ABCD123", "관련 변경 abcd1234", "기준 " + pair["wiki"]["base_sha"],
                      ".oneploom/state/state.db", "file:///local", "password=value"):
             with self.subTest(text=text), self.assertRaises(Problem):
@@ -228,13 +229,58 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
             raise Problem("response_lost", "응답 유실", 3)
         return 3
 
-    def run_request(self, *, apply=None, check=None):
-        args = SimpleNamespace(input="-", apply=apply, check=check)
+    def run_request(self, *, apply=None, check=None, structured=True):
+        args = SimpleNamespace(input="-", apply=apply, check=check, json=structured)
         with patch.object(branches, "prepare", side_effect=self.prepare_branch), \
                 patch.object(branches, "checkout", side_effect=lambda p: (None, "team/code" if p == self.root else "team/wiki")), \
                 patch.object(client, "repository", side_effect=lambda name, **kwargs: self.repository(name.split("/")[1])), \
                 patch.object(client, "create", side_effect=self.create):
             return sync.synchronize(self.root, self.base_plan, args, StringIO(json.dumps(self.request)))
+
+    def test_preview_keeps_the_body_once_and_the_same_plan_in_both_formats(self):
+        self.request["code"]["body"] = "공개한 코드 설명"
+        preview, _ = self.run_request()
+        terminal, _ = self.run_request(structured=False)
+        self.assertEqual(preview["plan"], terminal["plan"])
+        for role in ("code", "wiki"):
+            body = self.request[role]["body"]
+            self.assertEqual(preview["create"][role]["body"], body)
+            self.assertEqual(json.dumps(preview, ensure_ascii=False).count(body), 1)
+            self.assertEqual(terminal["message"].count(body), 1)
+        self.assertFalse(self.created)
+
+    def test_review_an_ordinary_word_without_publishing_or_looking_up_the_text(self):
+        for scope in (self.request["wiki"], "unchanged"):
+            self.request["wiki"] = scope
+            self.request["code"]["body"] = "WIKI 문법 예시를 보완했습니다."
+            with patch.object(client, "graphql") as query:
+                preview, _ = self.run_request()
+                self.assertEqual(preview["create"]["code"]["body"], self.request["code"]["body"])
+                self.assertIn("비공개", preview["message"])
+                query.assert_not_called()
+        self.assertFalse(self.created)
+
+    def test_earlier_database_allows_status_but_never_assumes_a_missing_number_is_unsent(self):
+        targets = {name: target(name) for name in ("code", "wiki")}
+        with self.tx(write=True) as db:
+            db.execute("DROP TABLE pr_requests")
+            db.execute("INSERT INTO pr_work(targets,code_number) VALUES(?,3)", (json.dumps(targets),))
+        self.pulls["code"] = pull(targets["code"])
+        before = self.path.read_bytes()
+        recent, = sync.records.recent(self.base_plan)
+        self.assertEqual((recent["code"], recent["wiki"]), (3, None))
+        self.assertEqual(recent["reason"], "pr_history_unavailable")
+        status, code = self.run_request(check=recent["work"])
+        self.assertEqual((code, status["pulls"]["code"]["number"]), (3, 3))
+        self.assertEqual(status["pulls"]["wiki"]["state"], "unconfirmed")
+        self.assertEqual(status["reason"], "pr_history_unavailable")
+        self.assertNotIn("이어서 요청", status["message"])
+        for apply in (None, "a" * 64):
+            with self.assertRaises(Problem) as blocked:
+                self.run_request(apply=apply)
+            self.assertEqual(blocked.exception.reason, "pr_history_unavailable")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertFalse(self.created)
 
     def test_response_loss_retry_partial_merge_and_history(self):
         preview, _ = self.run_request()

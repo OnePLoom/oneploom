@@ -115,9 +115,11 @@ def commit(root, state_dir, args, stream):
     identity = json.dumps([str(directory), data], sort_keys=True).encode()
     plan = hashlib.sha256(b"\0".join((identity, *selected))).hexdigest()
     if args.apply is None:
+        message = "검토할 스테이징 범위입니다. 원격에 공유하지 않습니다."
+        if not args.json:
+            message += "\n" + "\n".join([*data["paths"], data["message"], "--apply " + plan])
         return {"operation": "git.commit", "status": "preview", "plan": plan, "selection": data,
-                "message": "검토할 스테이징 범위입니다. 원격에 공유하지 않습니다.\n" + "\n".join(data["paths"])
-                           + "\n" + data["message"] + "\n--apply " + plan}, 0
+                "message": message}, 0
     if args.apply != plan:
         raise Problem("commit_changed", "선택한 변경이나 메시지가 달라졌습니다. 다시 검토하세요.", 3)
     try:

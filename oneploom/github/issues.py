@@ -144,7 +144,7 @@ def _result(issue, *, status="existing"):
             "url": issue["url"], "message": "확인한 이슈  " + issue["url"]}, 0
 
 
-def _create(root, base, name, data, approval):
+def _create(root, base, name, data, approval, *, structured=False):
     owner, repo_name = name.split("/")
     info = client.graphql(PREPARE, {"owner": owner, "name": repo_name})
     repo = info["repository"]
@@ -162,13 +162,14 @@ def _create(root, base, name, data, approval):
         return _result(issue)
     if not repo["viewerCanCreateIssues"]:
         raise Problem("issue_forbidden", "현재 계정의 이슈 등록 권한을 확인하세요.", 3)
-    drafts.check_companion(root, data["role"], name, draft)
-    snapshot = [info["viewer"], name, repo["visibility"], draft, template, data["role"]]
+    companion = drafts.check_companion(root, data["role"], name, draft)
+    snapshot = [info["viewer"], name, repo["visibility"], draft, template, data["role"], companion]
     plan = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
     if approval is None:
         return {"operation": "git.issue", "status": "preview", "plan": plan, "repo": name,
                 "draft": draft, "template": template, "visibility": repo["visibility"],
-                "message": f"{name}\n{draft['title']}\n{draft['body']}\n--apply {plan}"}, 0
+                "message": (drafts.REVIEW if structured else
+                            f"{name}\n{draft['title']}\n{draft['body']}\n{drafts.REVIEW}\n--apply {plan}")}, 0
     if approval != plan:
         raise Problem("issue_plan_changed", "대상, 본문 또는 팀 양식이 변경됐습니다. 다시 검토하세요.", 3)
     records.reserve_issue(base, key)
@@ -192,11 +193,11 @@ def run(root, base, args, stream):
     if "number" in data:
         current = lookup(name, data["number"])
         if "project" in data:
-            return boards.attach(current, data["project"], args.apply)
+            return boards.attach(current, data["project"], args.apply, structured=args.json)
         if args.apply is not None:
             raise Problem("issue_read_only", "이슈 번호 조회에는 적용 옵션을 사용하지 않습니다.", 2)
         return _result(current["issue"])
     if args.apply is None:
-        return _create(root, base, name, data, None)
+        return _create(root, base, name, data, None, structured=args.json)
     with directory_ownership(root), protected_state_exclusion(root):
         return _create(root, base, name, data, args.apply)

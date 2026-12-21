@@ -67,6 +67,7 @@ _SENSITIVE = re.compile(r"(?i)(?:file:/{2}|(?<!\w)[a-z]:[\\/]|/(?:home|users|mnt
 
 
 _COMMIT = re.compile(r"\b[a-f0-9]{7,40}\b", re.ASCII)
+REVIEW = "제목과 본문만으로 비공개 작업을 알아볼 수 있거나 공개 여부가 불확실하면 게시하지 마세요."
 
 
 def checked_text(draft):
@@ -83,9 +84,13 @@ def _matches_history(git, revisions):
 
 
 def _references_private_target(text, target):
-    # GitHub의 저장소 이름에는 점이 들어갈 수 있다. 문장 끝과 clone 주소의 .git은 구분한다.
-    name = re.escape(target["repo"].split("/")[1].casefold())
-    if re.search(r"(?<![a-z0-9_.-])" + name + r"(?:\.git)?(?![a-z0-9_-]|\.[a-z0-9_-])", text):
+    # 짧은 이름만으로 문장의 의미를 정하지 않는다. 소유자나 대상이 붙은 참조를 대조한다.
+    repo = target["repo"].casefold()
+    name = re.escape(repo.split("/")[1])
+    end = r"(?![a-z0-9_-]|\.[a-z0-9_-])"
+    if re.search(r"(?<![a-z0-9_.-])" + re.escape(repo) + r"(?:\.git)?" + end, text):
+        return True
+    if re.search(r"(?<![a-z0-9_./-])" + name + r"(?:\.git|#\d+|@[a-f0-9]{7,40})" + end, text):
         return True
     commits = (target.get("sha", ""), target.get("base_sha", ""))
     return any(sha.startswith(short) for short in _COMMIT.findall(text) for sha in commits)
@@ -112,6 +117,7 @@ def check_companion(root, role, name, draft):
     if referenced and not client.is_public(peer):
         raise Problem("pr_private", "연결된 비공개 저장소의 참조를 제목과 본문에서 제거하세요. "
                       "저장소 사이의 연결은 로컬에 보관합니다.", 3)
+    return peer.casefold()
 
 
 def link_issue(targets, contents, issue):

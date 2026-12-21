@@ -21,6 +21,10 @@ def _key(target):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
+def _has_request_log(db):
+    return db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pr_requests'").fetchone() is not None
+
+
 def _submission(db, key):
     """동일한 제출을 처음 기록한 작업에서 이 저장소의 번호를 찾는다."""
     row = db.execute(
@@ -50,6 +54,10 @@ def check_request(previous, number):
 
 def submission(installation, target):
     with transaction(installation.state_path, db_id=installation.review.db_id, schema_version=SCHEMA_VERSION) as db:
+        if not _has_request_log(db):
+            raise Problem("pr_history_unavailable", "이 사본의 DB에서 이전 PR 전송 여부를 확인할 수 없습니다. "
+                          "새 PR을 보내지 않았습니다. 기존 기록을 보존하고 oneploom git status --recent로 찾은 작업의 "
+                          "브랜치를 GitHub의 열린 PR과 닫힌 PR에서 확인하세요.", 3)
         return _submission(db, _key(target))
 
 
@@ -109,6 +117,8 @@ def connect(installation, work, role, number):
 def _numbers(db, targets, code, wiki):
     """작업에 직접 연결되지 않은 쪽도 같은 제출이 따로 끝났다면 확인한 번호로 조회한다."""
     numbers = {"code": code, "wiki": wiki}
+    if db is None:
+        return numbers | {"reason": "pr_history_unavailable"}
     for role, target in targets.items():
         if numbers[role] is None:
             saved = _submission(db, _key(target))
@@ -123,18 +133,20 @@ def read(installation, work):
         if not row:
             raise Problem("pr_work_missing", "이 작업 사본의 PR 작업 번호를 확인하세요.", 3)
         targets = json.loads(row[0])
-        return targets, _numbers(db, targets, row[1], row[2]), json.loads(row[3]) if row[3] else None
+        log = db if _has_request_log(db) else None
+        return targets, _numbers(log, targets, row[1], row[2]), json.loads(row[3]) if row[3] else None
 
 
 def recent(installation):
     """대화가 종료돼도 로컬에 남은 작업을 브랜치와 번호로 찾는다."""
     with inspect_database(installation.state_path) as db:
+        log = db if _has_request_log(db) else None
         rows = db.execute("SELECT id,targets,code_number,wiki_number,issue_ref FROM pr_work ORDER BY id DESC LIMIT 10")
         result = []
         for work, encoded, code, wiki, issue in rows:
             targets = json.loads(encoded)
             result.append({"work": work, "heads": {role: t["head"] for role, t in targets.items()},
-                           **_numbers(db, targets, code, wiki), "issue": json.loads(issue)["url"] if issue else None})
+                           **_numbers(log, targets, code, wiki), "issue": json.loads(issue)["url"] if issue else None})
         return result
 
 
