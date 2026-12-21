@@ -102,11 +102,12 @@ def _prepare(root, base, request):
     for draft in contents.values():
         draft["body"] = _with_related(draft["body"], targets, existing)
     drafts.check_pulls(root, targets, contents)
+    companion = None
     if len(targets) == 1 and contents and request["wiki"] != "same":
         role, draft = next(iter(contents.items()))
-        drafts.check_companion(root, role, targets[role]["repo"], draft)
+        companion = drafts.check_companion(root, role, targets[role]["repo"], draft)
     # 조회 중에 바뀔 수 있는 CI 결과는 게시 승인 범위와 구분한다.
-    snapshot = [targets, contents, templates, issue, item, request.get("resume"),
+    snapshot = [targets, contents, templates, issue, item, request.get("resume"), companion,
                 {k: (pr["number"], pr["state"], pr["merge_sha"]) for k, pr in existing.items()}]
     digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
     return targets, contents, existing, issue, digest
@@ -154,7 +155,7 @@ def _report(work, results, issue, *, interrupted=None):
             lines.append(f"  {label} {_ci_guidance(pr.get('checks'))}")
     if interrupted:
         lines.append(str(interrupted))
-    if "unconfirmed" in states and states.intersection({"merged", "open"}):
+    if not interrupted and "unconfirmed" in states and states.intersection({"merged", "open"}):
         lines.append(f"누락된 PR이 확인되면 기존 작업 {work}에서 해당 저장소만 이어서 요청하세요.")
     lines.append("상태 확인  " + next_step)
     result = {"operation": "git.pr", "status": status, "work": work, "pulls": results, "issue": issue,
@@ -181,6 +182,9 @@ def _check(root, base, work):
                 raise Problem("pr_issue_changed", "원격 이슈 또는 공개 범위가 달라졌습니다. 현재 연결을 확인하세요.", 3)
         except Problem as error:
             failure = error
+    if not failure and numbers.get("reason") and any(r["state"] == "unconfirmed" for r in results.values()):
+        failure = Problem(numbers["reason"], "이 사본의 PR 전송 기록이 불완전합니다. 같은 요청을 반복하지 말고 "
+                          "GitHub에서 해당 브랜치의 열린 PR과 닫힌 PR을 확인하세요.", 3)
     return _report(work, results, issue, interrupted=failure)
 
 
@@ -216,18 +220,21 @@ def synchronize(root, base, args, stream):
     if args.apply is None:
         targets, contents, existing, issue, digest = _prepare(root, base, request)
         lines = ["검토할 PR 범위입니다. 원격 변경은 없습니다."]
-        if issue:
+        if contents:
+            lines.append(drafts.REVIEW)
+        if issue and not args.json:
             lines.append("연결할 이슈  " + issue["url"])
         if "resume" in request:
             lines.append(f"이어서 처리할 작업  {request['resume']}")
         if len(contents) == 2 and all(target["visibility"] == "PUBLIC" for target in targets.values()):
             lines.append("두 번째 PR 본문에는 먼저 생성한 공개 PR 링크를 추가합니다.")
-        for role, target in targets.items():
-            action = "재사용" if role in existing else "생성"
-            lines.append(f"{action}  {target['repo']}  {target['head']} → {target['base']}  {target['sha']}")
-            if role in contents:
-                lines.extend([contents[role]["title"], contents[role]["body"]])
-        lines.append("검토한 요청 그대로 --apply " + digest + " 옵션을 추가하면 반영합니다.")
+        if not args.json:
+            for role, target in targets.items():
+                action = "재사용" if role in existing else "생성"
+                lines.append(f"{action}  {target['repo']}  {target['head']} → {target['base']}  {target['sha']}")
+                if role in contents:
+                    lines.extend([contents[role]["title"], contents[role]["body"]])
+            lines.append("검토한 요청 그대로 --apply " + digest + " 옵션을 추가하면 반영합니다.")
         return {"operation": "git.pr", "status": "preview", "plan": digest, "targets": targets, "issue": issue,
                 "create": contents,
                 "reuse": existing, "message": "\n".join(lines)}, 0

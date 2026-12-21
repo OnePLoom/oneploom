@@ -53,7 +53,12 @@ class TemplateTests(unittest.TestCase):
                     "issue": {"projectItems": {"nodes": list(items), "pageInfo": {"hasNextPage": False}}}}
 
         with patch.object(client, "graphql", return_value=membership()) as query:
-            plan = boards.attach(repo, "p", None)[0]["plan"]
+            terminal = boards.attach(repo, "p", None)[0]
+            preview = boards.attach(repo, "p", None, structured=True)[0]
+            plan = preview["plan"]
+            self.assertEqual(terminal["plan"], plan)
+            self.assertNotIn(plan, preview["message"])
+            self.assertIn(plan, terminal["message"])
             with self.assertRaises(Problem):
                 boards.attach(dict(repo, visibility="PRIVATE"), "p", plan)
             query.side_effect = [membership(), {"addProjectV2ItemById": {"item": item}}, membership(item),
@@ -97,8 +102,24 @@ class IssueTests(ConnectRequestFixture, unittest.TestCase):
                 patch.object(issues.drafts, "load_connection", return_value=SimpleNamespace(wiki_root=self.wiki)), \
                 patch.object(issues.branches, "checkout", side_effect=[(None, "team/code"), (None, "team/notes")]):
             with self.assertRaises(Problem) as error:
-                issues.run(self.root, base, SimpleNamespace(input="-", apply=None), StringIO(json.dumps(data)))
+                issues.run(self.root, base, SimpleNamespace(input="-", apply=None, json=True), StringIO(json.dumps(data)))
             self.assertEqual(error.exception.reason, "pr_private")
+            self.assertNotIn(issues.CREATE, [call.args[0] for call in query.call_args_list])
+        data["body"] = "## Goal\nUpdate the release notes."
+        with patch.object(client, "graphql", return_value=info) as query, \
+                patch.object(issues.drafts, "load_connection", return_value=SimpleNamespace(wiki_root=self.wiki)), \
+                patch.object(issues.branches, "checkout", side_effect=[
+                    (None, "team/code"), (None, "team/notes"), (None, "team/code"), (None, "team/other")]):
+            preview, _ = issues.run(self.root, base, SimpleNamespace(input="-", apply=None, json=True),
+                                    StringIO(json.dumps(data)))
+            self.assertIn("비공개", preview["message"])
+            self.assertEqual(preview["draft"]["body"], data["body"])
+            self.assertEqual(query.call_count, 1)
+            self.assertNotIn("team/notes", json.dumps(preview))
+            with self.assertRaises(Problem) as changed:
+                issues.run(self.root, base, SimpleNamespace(input="-", apply=preview["plan"], json=True),
+                           StringIO(json.dumps(data)))
+            self.assertEqual(changed.exception.reason, "issue_plan_changed")
             self.assertNotIn(issues.CREATE, [call.args[0] for call in query.call_args_list])
 
     def test_real_database_guards_against_delayed_or_lost_response(self):
@@ -109,12 +130,18 @@ class IssueTests(ConnectRequestFixture, unittest.TestCase):
         recent = []
         info = {"viewer": {"login": "author"}, "repository": dict(REPO, issues={"nodes": recent})}
         with patch.object(client, "graphql") as query, patch.object(issues.branches, "checkout", return_value=(None, "team/code")):
-            def run(approval=None):
-                args = SimpleNamespace(input="-", apply=approval)
+            def run(approval=None, *, structured=True):
+                args = SimpleNamespace(input="-", apply=approval, json=structured)
                 return issues.run(self.root, base, args, StringIO(json.dumps(REQUEST)))[0]
 
             query.return_value = info
-            plan = run()["plan"]
+            preview = run()
+            plan = preview["plan"]
+            terminal = run(structured=False)
+            self.assertEqual(terminal["plan"], plan)
+            self.assertEqual(terminal["message"].count(REQUEST["body"]), 1)
+            self.assertNotIn(REQUEST["body"], preview["message"])
+            self.assertEqual(preview["draft"]["body"], REQUEST["body"])
             with self.assertRaises(Problem):
                 run("0"*64)
             query.side_effect = [info, Problem("interrupted", "응답 유실"), info]
