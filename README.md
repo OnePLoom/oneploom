@@ -213,13 +213,16 @@ Codex에 “이 변경은 이슈부터 만들고, 검증한 변경만 커밋해�
 
 처음 하네스를 준비할 때 선택하거나 나중에 켤 수 있다. 기본값은 꺼짐이다. 팀에서 `.agents/skills/` 아래 `oneploom-issue`, `oneploom-commit`, `oneploom-pr`을 공유해도 사용 여부는 작업 사본마다 따로 정한다. 같은 이름의 사용자 스킬은 유지한다.
 
+한 파일의 변경만 맡기면 다른 파일과 이후 편집은 그대로 둔다. 공유할 수 없는 내용이 섞여 있으면 어느 부분을 안전하게 다시 준비해야 하는지 알려 준다. 이미 보낸 PR의 응답을 받지 못했다면 새로 만들기 전에 실제 결과를 확인한다.
+
 ```powershell
 oneploom git on
 oneploom git status
+oneploom git status --recent
 oneploom git off
 ```
 
-끄면 팀 파일과 기존 원격 작업은 보존된다. GitHub 작업에는 해당 저장소에 접근할 수 있는 GitHub CLI와 GitHub.com의 단일 `origin`이 필요하다. 별도 비공개 저장소와의 연결은 로컬에만 보관한다. 검토와 병합은 사람이 맡는다. [지원 범위와 중단 후 확인](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/sync.md#선택한-git-작업)을 참고한다.
+`status`는 현재 사용할 수 있는 역할을 알려 준다. 이전 PR의 작업 번호가 필요할 때만 `--recent`를 붙인다. 끄면 팀 파일과 기존 원격 작업은 보존된다. GitHub 작업에는 해당 저장소에 접근할 수 있는 GitHub CLI와 GitHub.com의 단일 `origin`이 필요하다. 별도 비공개 저장소와의 연결은 로컬에만 보관한다. 검토와 병합은 사람이 맡는다. [지원 범위와 중단 후 확인](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/sync.md#선택한-git-작업)을 참고한다.
 
 ## Codex에서 WIKI 복원하기
 

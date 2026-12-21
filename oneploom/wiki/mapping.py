@@ -9,6 +9,7 @@ from ..errors import Problem
 from ..platforms.windows.files import read_observed_file, observe_file
 from ..platforms.windows.paths import windows_path
 from ..projects.config import parse_json
+from ..projects.privacy import private_source_reason
 
 
 @unique
@@ -52,10 +53,8 @@ def _scope(value):
 def _relative_path(value):
     parsed = windows_path(value, relative=True)
     value.encode("utf-8")
-    if ".git" in (part.lower() for part in parsed.parts):
-        raise ValueError("Git internal path")
-    if ".oneploom" in (part.lower() for part in parsed.parts):
-        raise ValueError("private state path")
+    if private_source_reason(parsed):
+        raise ValueError("private path")
     return parsed
 
 
@@ -127,6 +126,7 @@ def _entries(data, source, issues):
 def _load(wiki):
     issues, entries, observations = [], [], []
     pending = [("map.json", True)]
+    sources = {}
     visited = set()
     for source, top in pending:
         try:
@@ -149,6 +149,7 @@ def _load(wiki):
                 try:
                     _relative_path(name)
                     pending.append((name, False))
+                    sources[name] = position
                 except (TypeError, ValueError):
                     issues.append(_issue("invalid_map_path", source,
                                          "하위 위치표에는 WIKI 안의 상대 파일 경로가 필요합니다.",
@@ -175,7 +176,7 @@ def _load(wiki):
     if not entries and not issues:
         issues.append(_issue("map_unconfigured", "map.json",
                              "등록된 문서가 없습니다. 기존 문서 또는 새로 작성한 실제 문서를 먼저 연결하세요."))
-    return entries, issues, observations
+    return entries, issues, observations, sources
 
 
 def _check_maps(wiki, observations, issues):
@@ -210,7 +211,7 @@ def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=Fal
     except (ValueError, TypeError) as error:
         raise Problem("invalid_document_role", "지원하는 문서 역할은 docs --help에서 확인하세요.", 2) from error
     roots = {"code": code.resolve(strict=True), "wiki": wiki.resolve(strict=True)}
-    entries, issues, observations = _load(roots["wiki"])
+    entries, issues, observations, sources = _load(roots["wiki"])
     known_scopes = sorted({entry.scope for entry in entries})
     if listing:
         result = {"roles": [role.value for role in Role], "scopes": known_scopes,
@@ -262,4 +263,10 @@ def locate_documents(code: Path, wiki: Path, *, roles=(), scopes=(), listing=Fal
                                  f"선택 범위에 {role.value} 연결이 없습니다. 문서 자체가 없다는 판정은 아닙니다."))
         result = {"entries": list(documents.values()), "issues": issues}
     _check_maps(roots["wiki"], observations, result["issues"])
+    # 선택한 원문으로 연결되지 않은 하위 표는 이름 대신 부모 표의 등록 순서로 찾는다.
+    selected = {ref["source"] for entry in result.get("entries", ()) for ref in entry["references"]}
+    for issue in issues:
+        source = issue["source"]
+        if source in sources and source not in selected:
+            issue.update(source="map.json", map_position=sources[source])
     return result

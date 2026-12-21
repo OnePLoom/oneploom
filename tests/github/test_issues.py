@@ -125,4 +125,11 @@ class IssueTests(ConnectRequestFixture, unittest.TestCase):
             recent.append(ISSUE)
             query.side_effect = [info, {"repository": dict(REPO, issue=ISSUE)}]
             self.assertEqual(run()["number"], 3)
+            self.assertTrue(query.call_args.args[1]["content"])
+            query.side_effect = [{"repository": dict(REPO, issue=ISSUE)}]
+            by_number = {"repo": "team/code", "role": "code", "number": 3}
+            current, _ = issues.run(self.root, base, SimpleNamespace(input="-", apply=None),
+                                    StringIO(json.dumps(by_number)))
+            self.assertEqual(current["number"], 3)
+            self.assertFalse(query.call_args.args[1]["content"])
             self.assertEqual(sum(c.args[0] == issues.CREATE for c in query.call_args_list), 1)

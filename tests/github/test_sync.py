@@ -27,6 +27,15 @@ def pull(side, state="OPEN"):
 
 
 class GitHubTests(unittest.TestCase):
+    def test_check_without_number_does_not_request_template_bodies(self):
+        side = target("code")
+        repo = dict(side, nameWithOwner=side["repo"], pulls={"nodes": [pull(side)], "pageInfo": {"hasNextPage": False}})
+        with patch.object(client, "graphql", return_value={"repository": repo}) as query:
+            self.assertEqual(branches.observe(side, None)["state"], "open")
+        document, variables = query.call_args.args
+        self.assertIn("pullRequestTemplates @include(if:$templates)", document)
+        self.assertFalse(variables["templates"])
+
     def test_missing_blank_and_ambiguous_templates(self):
         data = {"title": "변경 요약"}
         form = {"filename": "change.md", "body": "## 근거"}
@@ -237,6 +246,17 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         preview, _ = self.run_request()
         interrupted, code = self.run_request(apply=preview["plan"])
         self.assertEqual((code, interrupted["reason"]), (3, "response_lost"))
+        # GitHub가 요청을 처리했지만 아직 목록에 보이지 않을 수 있다.
+        hidden = self.pulls.pop("wiki")
+        with self.assertRaises(Problem) as pending:
+            self.run_request()
+        self.assertEqual(pending.exception.reason, "pr_pending")
+        self.assertIn(f"--check {interrupted['work']}", str(pending.exception))
+        self.assertEqual(self.run_request(check=interrupted["work"])[0]["status"], "incomplete")
+        with patch.dict(self.request, code="unchanged"), self.assertRaises(Problem) as single:
+            self.run_request()
+        self.assertEqual(single.exception.reason, "pr_pending")
+        self.pulls["wiki"] = hidden
         retry, _ = self.run_request()
         self.assertEqual(set(retry["reuse"]), {"code", "wiki"})
         result, code = self.run_request(apply=retry["plan"])
@@ -308,10 +328,9 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         interrupted = self.run_request(apply=plan)[0]
         self.assertEqual(interrupted["reason"], "response_lost")
         del self.pulls["code"]
-        preview = self.run_request()[0]
         with self.assertRaises(Problem) as error:
-            self.run_request(apply=preview["plan"])
-        self.assertEqual(error.exception.reason, "pr_number_changed")
+            self.run_request()
+        self.assertEqual(error.exception.reason, "pr_pending")
         self.assertEqual(self.created, ["code", "wiki"])
         self.assertEqual(sync.records.read(self.base_plan, interrupted["work"])[1]["code"], 3)
 

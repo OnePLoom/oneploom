@@ -78,9 +78,14 @@ class ContributorBodyTests(unittest.TestCase):
         base, first, head = (digit * 40 for digit in "abc")
         template = (ROOT / ".github/pull_request_template.md").read_text(encoding="utf-8")
         results = {"show": template, "merge-base": base, "rev-list": f"{head}\n{first}\n",
-                   "diff": "D\0old.md\0R100\0before.md\0new.md\0", "ls-tree": "new.md\0"}
+                   "diff": "D\0old.md\0R100\0before.md\0new.md\0"}
 
         def git(root, verb, *args):
+            if verb == "--literal-pathspecs":
+                if args == ("ls-tree", "--full-tree", "-z", head, "--", "old.md"):
+                    return ""
+                self.assertEqual(args, ("ls-tree", "--full-tree", "-z", head, "--", "guide.md"))
+                return f"100644 blob {first}\tguide.md\0"
             return results[verb]
 
         def table(columns, links):
@@ -99,6 +104,11 @@ class ContributorBodyTests(unittest.TestCase):
             "## 💬", "\n\n".join(tables) + "\n\n## 💬")
         with patch.dict(check_body.__globals__, {"_git": git}):
             check_body(ROOT, base, head, body)
+            guide = f"[안내]({CODE}/blob/{head}/guide.md)"
+            check_body(ROOT, base, head, body.replace(f"| 1 | {current}", f"| 1 | {guide}"))
+            with self.assertRaises(ValueError) as missing:
+                check_body(ROOT, base, head, body.replace(removed, ""))
+            self.assertNotIn("old.md", str(missing.exception))
             for before, after in ((f"| 1 | {current}", "| 1 | new.md"), (initial, ""), (removed, ""),
                                   (removed, removed.replace(base, head)),
                                   (initial, initial * 2), ("[x] Code", "[x] Wiki")):

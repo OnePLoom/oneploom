@@ -46,6 +46,12 @@ CREATE TABLE pr_work (
     wiki_number INTEGER CHECK (wiki_number > 0)
 );
 
+-- 같은 제출을 단독으로 요청해도 이전에 보낸 작업에서 결과를 먼저 확인한다.
+CREATE TABLE pr_requests (
+    fingerprint TEXT NOT NULL PRIMARY KEY CHECK (length(fingerprint) = 64),
+    work_id INTEGER NOT NULL REFERENCES pr_work(id)
+);
+
 -- 본문과 인증 정보는 보관하지 않는다. 번호가 비어 있으면 원격 결과 확인이 먼저다.
 CREATE TABLE issue_requests (
     fingerprint TEXT NOT NULL PRIMARY KEY CHECK (length(fingerprint) = 64),

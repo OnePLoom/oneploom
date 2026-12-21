@@ -1,10 +1,39 @@
 """브랜치 삭제 뒤에도 두 저장소의 실제 PR을 확인할 수 있는 로컬 연결."""
 
+import hashlib
 import json
 
 from ..errors import Problem
 from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
+
+
+def _key(target):
+    # 같은 원격 제출은 기준 브랜치가 전진하거나 상대 PR이 달라져도 한 번만 보낸다.
+    fields = [target[name] for name in ("id", "base", "head", "sha")]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def _check_request(db, key):
+    previous = db.execute("SELECT work_id FROM pr_requests WHERE fingerprint=?", (key,)).fetchone()
+    if previous:
+        raise Problem("pr_pending", "이전에 요청한 PR이 목록에 보이지 않습니다. 다시 등록하지 않았습니다. "
+                      f"oneploom git pr --check {previous[0]} --json으로 먼저 확인하세요. "
+                      "계속 보이지 않으면 GitHub에서 해당 브랜치의 닫힌 PR까지 확인하세요.", 3)
+
+
+def check_unsubmitted(installation, target):
+    with transaction(installation.state_path, db_id=installation.review.db_id, schema_version=SCHEMA_VERSION) as db:
+        _check_request(db, _key(target))
+
+
+def start_request(installation, work, target):
+    """원격 호출 직전에 해당 저장소만 기록한다. 미시도 상태인 나머지 PR은 재개할 수 있다."""
+    key = _key(target)
+    with transaction(installation.state_path, db_id=installation.review.db_id,
+                     schema_version=SCHEMA_VERSION, write=True) as db:
+        _check_request(db, key)
+        db.execute("INSERT INTO pr_requests(fingerprint,work_id) VALUES(?,?)", (key, work))
 
 
 def reserve(root, installation, targets, issue, existing):
@@ -26,6 +55,9 @@ def reserve(root, installation, targets, issue, existing):
             raise Problem("pr_issue_changed", "같은 제출 버전에 연결된 기존 이슈를 확인하세요.", 3)
         if issue and not previous:
             db.execute("UPDATE pr_work SET issue_ref=? WHERE id=?", (json.dumps(issue), work))
+        for role in existing:
+            db.execute("INSERT INTO pr_requests(fingerprint,work_id) VALUES(?,?) ON CONFLICT DO NOTHING",
+                       (_key(targets[role]), work))
         return work
 
 

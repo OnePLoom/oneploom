@@ -87,6 +87,7 @@ def parse_args(argv):
     git.add_argument("--input", metavar="FILE", help="작업 요청 JSON 파일 또는 표준 입력(-)")
     git.add_argument("--apply", metavar="SHA256", help="방금 검토한 계획의 식별값으로 적용")
     git.add_argument("--check", type=int, metavar="ID", help="저장한 PR 작업의 실제 상태 확인")
+    git.add_argument("--recent", action="store_true", help="status에서 최근 PR 작업 번호와 연결 정보도 조회")
     git.set_defaults(select=False)
     update = commands.add_parser("update", help="공식 배포본으로 사용자 명령과 현재 하네스 갱신",
                                  description="계정의 명령과 현재 프로젝트의 하네스 적용을 따로 확인합니다.",
@@ -197,6 +198,8 @@ def parse_args(argv):
             if args.input:
                 args.input = args.input[0]
         if args.command == "git":
+            if args.recent and args.action != "status":
+                parser.error("recent requires git status")
             if args.action == "pr":
                 if (args.input is None) == (args.check is None) or (args.check is not None and
                         (args.apply is not None or not 0 < args.check < 2**63)):
