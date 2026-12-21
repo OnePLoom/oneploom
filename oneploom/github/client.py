@@ -42,10 +42,10 @@ FIELDS = """
 """
 
 LOOKUP = """
-query($owner:String!,$name:String!,$head:String!,$base:String!,$headRef:String!,$baseRef:String!) {
+query($owner:String!,$name:String!,$head:String!,$base:String!,$headRef:String!,$baseRef:String!,$templates:Boolean!) {
   repository(owner:$owner,name:$name) {
     id nameWithOwner visibility isArchived
-    pullRequestTemplates { filename body }
+    pullRequestTemplates @include(if:$templates) { filename body }
     base:ref(qualifiedName:$baseRef) { target { oid } }
     head:ref(qualifiedName:$headRef) { target { oid } }
     pulls:pullRequests(first:20,headRefName:$head,baseRefName:$base,orderBy:{field:CREATED_AT,direction:DESC}) {
@@ -84,13 +84,13 @@ def is_public(name):
     return (remote.get("nameWithOwner") or "").casefold() == name.casefold() and remote.get("visibility") == "PUBLIC"
 
 
-def repository(name, *, number=None, head=None, base=None):
+def repository(name, *, number=None, head=None, base=None, templates=False):
     owner, repo = name.split("/")
     variables = {"owner": owner, "name": repo}
     if number:
         data = graphql(BY_NUMBER, variables | {"number": number})
     else:
-        data = graphql(LOOKUP, variables | {"head": head, "base": base,
+        data = graphql(LOOKUP, variables | {"head": head, "base": base, "templates": templates,
                                              "headRef": "refs/heads/" + head, "baseRef": "refs/heads/" + base})
     value = data.get("repository")
     if not value or value["nameWithOwner"].casefold() != name.casefold() or value.get("isArchived"):

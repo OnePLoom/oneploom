@@ -17,13 +17,13 @@ def _directories(root, roles):
     return paths
 
 
-def _issue(root, reference):
+def _issue(root, reference, *, content):
     role = reference["role"]
     directory = root if role == "code" else load_connection(root).wiki_root
     _, name = branches.checkout(directory)
     if name.casefold() != reference["repo"].casefold():
         raise Problem("pr_issue_origin", "이슈를 소유한 저장소와 현재 origin이 다릅니다.", 3)
-    repo = issues.lookup(name, reference["number"])
+    repo = issues.lookup(name, reference["number"], content=content)
     item = repo["issue"]
     identity = {"role": role, "repo": name, "repo_id": repo["id"], "visibility": repo["visibility"],
                 "number": item["number"], "url": item["url"], "id": item["id"]}
@@ -84,6 +84,7 @@ def _prepare(root, base, request):
             if existing[role]["state"] != "open":
                 raise Problem("pr_changed", "기존 PR과 요청한 버전이 다릅니다. 최신 변경을 먼저 확인하세요.", 3)
         else:
+            records.check_unsubmitted(base, target)
             contents[role] = drafts.draft(items[role], repo)
             templates[role] = repo["pullRequestTemplates"]
     reference = request.get("issue")
@@ -91,7 +92,7 @@ def _prepare(root, base, request):
         reference = _resume(root, base, request["resume"], targets, existing)
     issue = item = None
     if reference:
-        issue, item = _issue(root, reference)
+        issue, item = _issue(root, reference, content=True)
         if "resume" in request and issue != reference:
             raise Problem("pr_issue_changed", "기존 이슈의 연결과 공개 범위를 다시 확인하세요.", 3)
         if item["state"] != "OPEN":
@@ -174,7 +175,7 @@ def _check(root, base, work):
             failure = error
     if issue:
         try:
-            current, _ = _issue(root, issue)
+            current, _ = _issue(root, issue, content=False)
             if current != issue:
                 raise Problem("pr_issue_changed", "원격 이슈 또는 공개 범위가 달라졌습니다. 현재 연결을 확인하세요.", 3)
         except Problem as error:
@@ -193,6 +194,7 @@ def _publish(root, base, targets, contents, existing, issue):
             target = targets[role]
             # 두 곳을 새로 게시하는 경우 첫 PR 주소는 생성 응답을 받은 뒤에만 알 수 있다.
             body = _with_related(data["body"], targets, results)
+            records.start_request(base, work, target)
             number = client.create(target, data["title"], body)
             records.connect(base, work, role, number)
             results[role] = branches.observe(target, number)

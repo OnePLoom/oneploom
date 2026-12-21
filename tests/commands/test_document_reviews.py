@@ -149,7 +149,13 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
         data["entries"][1]["path"] = ".env"
         (self.old / ".env").write_bytes(b"PRIVATE_VALUE")
         self.write_json(mapping, data)
-        self.assertEqual(self.query(expected=3)["reason"], "invalid_document_scope")
+        invalid = self.query(expected=3)
+        self.assertEqual(invalid["issues"][0]["reason"], "invalid_entry")
+        self.assertNotIn(".env", json.dumps(invalid))
+        self.assertNotIn("review", invalid)
+        self.assertEqual(self.query(token=current["review_token"], expected=3)["issues"], invalid["issues"])
+        with self.tx() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM document_reviews").fetchone()[0], 0)
 
     def test_missing_table_does_not_initialize_or_overwrite_existing_state(self):
         with self.tx(write=True) as db:

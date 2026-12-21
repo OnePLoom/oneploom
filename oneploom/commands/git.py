@@ -65,7 +65,7 @@ def offer(root, stream, output):
     return {"operation": "git", "status": "unchanged", "message": "Git 자동화는 그대로 두었습니다."}, 0
 
 
-def _status(root, base, enabled):
+def _status(root, base, enabled, *, include_recent=False):
     plan = installation.read_installation(root, git=True)
     ready = bool(plan and plan.completed)
     recent = []
@@ -73,7 +73,8 @@ def _status(root, base, enabled):
     message = "Git 자동화 꺼짐. oneploom git on으로 추가하거나 다시 켤 수 있습니다."
     if enabled and ready:
         roles = installation.available_git_skills(root, plan)
-        recent = records.recent(base)
+        if include_recent:
+            recent = records.recent(base)
         message = "Git 자동화 사용 중. 사용 가능한 작업  " + (", ".join(roles) or "없음")
         if len(roles) != len(bundle.GIT_SKILLS):
             message += "\n기존 팀 스킬과 겹치거나 달라진 작업은 팀 절차를 따르세요."
@@ -84,6 +85,8 @@ def _status(root, base, enabled):
                 message += "  " + item["issue"]
         if recent:
             message += "\noneploom git pr --check 번호로 실제 상태를 확인하세요."
+        elif not include_recent:
+            message += "\n이전 PR 작업 번호가 필요하면 oneploom git status --recent로 확인하세요."
     return {"operation": "git", "status": "ready", "installed": ready, "enabled": enabled and ready,
             "available": roles, "recent": recent, "message": message}, 0
 
@@ -102,7 +105,7 @@ def run(root, args, stream, output):
         return {"operation": "git", "status": "ready", "enabled": False,
                 "message": "이 작업 사본의 Git 자동화가 꺼져 있습니다. 팀 파일과 기존 작업은 보존합니다."}, 0
     if args.action == "status" or (args.action == "on" and enabled):
-        return _status(root, base, enabled)
+        return _status(root, base, enabled, include_recent=args.recent)
     if args.action == "on":
         if args.apply is None and not args.json and stream.isatty():
             return offer(root, stream, output)

@@ -14,12 +14,12 @@ FILES = "| 역할 | 변경 파일 |"
 
 
 def _git(root, *args):
-    return subprocess.check_output(["git", "-C", str(root), *args]).decode("utf-8")
+    return subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.PIPE).decode("utf-8")
 
 
 def _files(root, start, head):
     # A deletion links to its last snapshot in the comparison base.
-    changes = _git(root, "diff", "--find-renames", "--name-status", "-z", start, head)
+    changes = _git(root, "diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--name-status", "-z", start, head)
     fields = iter(changes.split("\0")[:-1])
     for status in fields:
         path = next(fields)
@@ -49,7 +49,7 @@ def _compare(label, expected, actual):
     extra = set(actual) - expected
     if missing or extra or len(set(actual)) != len(actual):
         counts = f"누락 {len(missing)}, 추가 {len(extra)}, 중복 {len(actual) - len(set(actual))}"
-        raise ValueError(f"{label} 대조 실패 ({counts}). 누락 예시 {sorted(missing)[:3]}")
+        raise ValueError(f"{label} 대조 실패 ({counts}).")
 
 
 def check(root, base, head, body):
@@ -94,15 +94,21 @@ def check(root, base, head, body):
     files = set(_files(root, start, head))
     if not commits or not files:
         raise ValueError("제출할 커밋과 최종 변경이 필요합니다.")
-    existing = set(_git(root, "ls-tree", "-r", "-z", "--name-only", head).split("\0")[:-1])
     direct = _links(primary if wiki else primary + folds[0])
     if any(not url.startswith(repo + "/blob/") for url in direct):
         raise ValueError("검토 표에서 해당 저장소의 코드 또는 문서로 연결하세요.")
-    for url in _links(body):
+    for url in set(_links(body)):
         if not url.startswith(repo + "/blob/"):
             continue
         rev, path = _file_link(repo, url)
-        if (rev, path) not in files and (rev != head or path not in existing):
+        if (rev, path) in files:
+            continue
+        if rev != head or any(part in ("", ".", "..") for part in path.split("/")) or "\0" in path:
+            raise ValueError("파일 경로나 참조 SHA를 확인하세요.")
+        # 변경 밖의 근거 파일은 링크에 적힌 경로만 조회한다.
+        entry = _git(root, "--literal-pathspecs", "ls-tree", "--full-tree", "-z", head, "--", path)
+        metadata, _, name = entry.partition("\t")
+        if " tree " in metadata or name != path + "\0":
             raise ValueError("파일 경로나 참조 SHA를 확인하세요.")
     prefix = repo + "/commit/"
     urls = _links(folds[tables.index(COMMITS)])
@@ -125,7 +131,9 @@ def main():
     try:
         raw = sys.stdin.buffer.read() if args.body == "-" else Path(args.body).read_bytes()
         print(check(args.root, args.base, args.head, raw.decode("utf-8-sig").replace("\r\n", "\n")))
-    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        parser.exit(1, "지정한 양식, 비교 기준과 본문을 읽을 수 있는지 확인하세요.\n")
+    except ValueError as exc:
         parser.exit(1, f"{exc}\n")
 
 

@@ -30,10 +30,10 @@ query($owner:String!, $name:String!) {
 """
 
 LOOKUP = """
-query($owner:String!, $name:String!, $number:Int!) {
+query($owner:String!, $name:String!, $number:Int!, $content:Boolean!) {
   repository(owner:$owner, name:$name) {
     id nameWithOwner visibility isArchived
-    issue(number:$number) { id number state title body url }
+    issue(number:$number) { id number state url title @include(if:$content) body @include(if:$content) }
   }
 }
 """
@@ -72,9 +72,9 @@ def _verify(repo, name):
         raise Problem("issue_repository", "대상 저장소와 접근 권한, 보관 상태를 확인하세요.", 3)
 
 
-def lookup(name, number):
+def lookup(name, number, *, content=False):
     owner, repo = name.split("/")
-    result = client.graphql(LOOKUP, {"owner": owner, "name": repo, "number": number})["repository"]
+    result = client.graphql(LOOKUP, {"owner": owner, "name": repo, "number": number, "content": content})["repository"]
     _verify(result, name)
     if not result["issue"] or result["issue"]["number"] != number:
         raise Problem("issue_missing", "이슈 번호와 접근 권한을 확인하세요.", 3)
@@ -155,7 +155,7 @@ def _create(root, base, name, data, approval):
     key = hashlib.sha256(json.dumps([repo["id"], draft["title"].casefold()]).encode()).hexdigest()
     number = _current(repo, info["viewer"]["login"], draft, records.issue_number(base, key))
     if number:
-        existing = lookup(name, number)
+        existing = lookup(name, number, content=True)
         issue = existing["issue"]
         if not _matches(existing, repo, draft):
             raise Problem("issue_changed", "같은 제목의 이슈가 있습니다. 기존 본문과 상태를 확인하고 번호로 이어가세요.", 3)
@@ -177,7 +177,7 @@ def _create(root, base, name, data, approval):
     if not number:
         raise Problem("issue_pending", "이슈 번호를 받지 못했습니다. 기존 이슈부터 조회하세요.", 3)
     records.save_issue(base, key, number)
-    created = lookup(name, number)
+    created = lookup(name, number, content=True)
     if not _matches(created, repo, draft):
         raise Problem("issue_result", "등록한 이슈가 검토한 내용과 다릅니다. 기존 이슈를 먼저 확인하세요.", 3)
     return _result(created["issue"], status="created")

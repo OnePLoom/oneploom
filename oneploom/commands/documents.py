@@ -63,5 +63,8 @@ def print_result(result):
             note = " (참고용)" if reference.get("read_only") else ""
             print(f"  {reference['role']} / {reference['scope']}{section}{note}")
     for issue in result.get("issues", ()):
+        source = issue["source"]
+        if "map_position" in issue:
+            source += f" 하위 위치표 {issue['map_position']}번"
         position = f" 항목 {issue['position']}" if "position" in issue else ""
-        print(f"{issue['source']}{position}: {issue['reason']} — {issue['message']}")
+        print(f"{source}{position}: {issue['reason']} — {issue['message']}")

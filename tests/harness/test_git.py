@@ -19,7 +19,8 @@ class GitArgumentsTests(unittest.TestCase):
     def test_cli_separates_lookup_from_mutation(self):
         from oneploom.commands.arguments import parse_args
         for args in (["pr"], ["issue"], ["commit"], ["commit", "--check", "1"], ["off", "--apply", "a" * 64], ["pr", "--check", "1", "--input", "-"],
-                     ["pr", "--check", "1", "--apply", "a" * 64], ["status", "--input", "-"]):
+                     ["pr", "--check", "1", "--apply", "a" * 64], ["status", "--input", "-"],
+                     ["on", "--recent"], ["pr", "--check", "1", "--recent"]):
             with self.subTest(args=args), self.assertRaises(Problem):
                 parse_args(["git", *args])
 
@@ -47,7 +48,13 @@ class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
         path = self.root / bundle.GIT_SKILLS["pr"]
         content = path.read_bytes()
         with patch.object(files, "open_existing", side_effect=bounded):
-            status = self.invoke("git", "status")
+            history = [{"work": 1, "heads": {"code": "other"}, "issue": None}]
+            with patch("oneploom.github.records.recent", return_value=history) as recent:
+                status = self.invoke("git", "status")
+                recent.assert_not_called()
+                self.assertEqual(status["recent"], [])
+                self.assertEqual(self.invoke("git", "status", "--recent")["recent"], history)
+                recent.assert_called_once()
             self.assertTrue(status["enabled"])
             self.assertCountEqual(status["available"], bundle.GIT_SKILLS)
             self.invoke("git", "off")

@@ -42,7 +42,7 @@ def prepare(directory, request):
     base = request["base"]
     if not head or head == base or git.run("check-ref-format", "refs/heads/" + base, allowed=(0, 1)).returncode:
         raise Problem("pr_branch", "작업 브랜치에서 실제 병합 대상 브랜치를 지정하세요.", 3)
-    repo = client.repository(name, head=head, base=base)
+    repo = client.repository(name, head=head, base=base, templates=True)
     if not repo["head"] or not repo["base"] or repo["head"]["target"]["oid"] != sha:
         raise Problem("pr_head_changed", "원격 작업 브랜치와 현재 커밋, 병합 대상을 확인하세요. "
                       "원격에 없는 변경은 먼저 검토하고 직접 push해야 합니다.", 3)

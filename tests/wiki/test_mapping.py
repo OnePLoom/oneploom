@@ -162,6 +162,20 @@ class MappingTests(unittest.TestCase):
         self.save({"maps": ["child.json", "child.json"]})
         self.assertIn("duplicate_map", self.reasons(self.locate()))
 
+    def test_private_sources_are_rejected_before_opening_and_other_maps_stay_unnamed(self):
+        self.save({"entries": [self.entry]}, self.wiki / "auth.json")
+        self.save({"entries": [self.entry, self.entry | {"path": ".env"}],
+                   "maps": ["auth.json", "unrelated.json"]})
+        with patch("oneploom.wiki.mapping.read_observed_file", wraps=files.read_observed_file) as read:
+            result = self.locate()
+        read.assert_called_once_with(self.mapping)
+        self.assertEqual(len(result["entries"]), 1)
+        self.assertEqual(self.reasons(result), {"invalid_entry", "invalid_map_path", "map_not_found"})
+        missing = next(issue for issue in result["issues"] if issue["reason"] == "map_not_found")
+        self.assertEqual((missing["source"], missing["map_position"]), ("map.json", 2))
+        for name in ("auth.json", ".env", "unrelated.json"):
+            self.assertNotIn(name, json.dumps(result))
+
     def test_map_replaced_during_query_is_reported(self):
         real = files.observe_file
         def changed(path):
