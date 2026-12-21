@@ -7,7 +7,7 @@ import re
 from ..errors import Problem
 from ..platforms.windows.files import observe_file
 from ..platforms.windows.paths import windows_path
-from ..projects.git import GitQuery
+from ..projects.git import GitQuery, pathspec_groups
 from ..projects.privacy import private_source_reason
 
 
@@ -26,16 +26,20 @@ def _invalid():
                    "변경 범위를 정확히 읽지 못했습니다. Git 상태와 충돌, 파일 접근을 확인하고 다시 대조하세요.", 3)
 
 
-def code_paths(root, wiki, values):
+def code_paths(root, wiki, values, files):
     paths = set()
     try:
-        for value in values:
-            relative = windows_path(value, relative=True)
-            path = root / relative
-            if (".." in relative.parts or private_source_reason(relative) or path.is_relative_to(wiki)
-                    or path.resolve(strict=False) != path):
-                raise ValueError
-            paths.add(relative.as_posix())
+        for group, file_only in ((values, False), (files, True)):
+            for value in group:
+                relative = windows_path(value, relative=True)
+                path = root / relative
+                folder = value.endswith(("/", "\\"))
+                if (".." in relative.parts or private_source_reason(relative) or path.is_relative_to(wiki)
+                        or path.resolve(strict=False) != path or (file_only and folder)):
+                    raise ValueError
+                # 이름이 같아도 폴더를 검토한 기록과 파일 하나를 검토한 기록은 다르다.
+                directory = not file_only and (folder or path.is_dir())
+                paths.add(relative.as_posix() + ("/" if directory else ""))
     except (TypeError, ValueError, OSError, RuntimeError) as error:
         raise Problem("invalid_document_scope",
                       "프로젝트 안의 코드 파일이나 폴더를 상대 경로로 지정하세요. WIKI와 비공개 경로는 제외합니다.", 2) from error
@@ -84,18 +88,28 @@ class ReviewChanges:
             visible.difference_update(excluded)
         return sorted(visible)
 
+    def _selected(self, *arguments):
+        for group in pathspec_groups(self.paths):
+            result = self.git.run(*arguments, "--", *group)
+            if result.stderr:
+                raise _invalid()
+            yield from _read_names(result.stdout)
+
     def working(self):
-        result = self.git.run("--literal-pathspecs", "status", "--porcelain=v2", "-z", "--branch",
-                              "--no-ahead-behind", "--no-renames", "--untracked-files=all", "--", *self.paths)
-        if result.stderr:
-            raise _invalid()
         oid = branch = None
         entries = {}
-        for line in _read_names(result.stdout):
+        for line in self._selected("status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind",
+                                   "--no-renames", "--untracked-files=all"):
             if line.startswith("# branch.oid "):
-                oid = line.removeprefix("# branch.oid ")
+                value = line.removeprefix("# branch.oid ")
+                if oid is not None and oid != value:
+                    raise _invalid()
+                oid = value
             elif line.startswith("# branch.head "):
-                branch = line.removeprefix("# branch.head ")
+                value = line.removeprefix("# branch.head ")
+                if branch is not None and branch != value:
+                    raise _invalid()
+                branch = value
             elif line.startswith("# "):
                 continue
             elif line.startswith("? "):
@@ -137,8 +151,5 @@ class ReviewChanges:
         if not before or not after or self.git.run(
                 "merge-base", "--is-ancestor", before, after, allowed=(0, 1, 128)).returncode:
             return None
-        result = self.git.run("--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
-                              "--name-only", "-z", before, after, "--", *self.paths)
-        if result.stderr:
-            raise _invalid()
-        return self._visible(_read_names(result.stdout))
+        return self._visible(self._selected("diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                                            "--name-only", "-z", before, after))

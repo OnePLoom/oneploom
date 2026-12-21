@@ -40,13 +40,15 @@ class BundleTests(unittest.TestCase):
         lookup, compare, record = commands
         self.assertTrue(lookup.scope)
         self.assertFalse(lookup.code_path)
+        self.assertFalse(lookup.code_file)
         self.assertFalse(lookup.changes)
         self.assertIsNone(lookup.record)
-        self.assertTrue(compare.code_path)
+        self.assertTrue(compare.code_file)
+        self.assertFalse(compare.code_path or record.code_path)
         self.assertIsNone(compare.record)
         self.assertEqual(record.record, "a" * 64)
-        self.assertEqual((compare.role, compare.scope, compare.code_path),
-                         (record.role, record.scope, record.code_path))
+        self.assertEqual((compare.role, compare.scope, compare.code_file),
+                         (record.role, record.scope, record.code_file))
 
     def test_reconstruction_installs_a_single_instruction_skill(self):
         files = bundle.assets()

@@ -111,6 +111,8 @@ py -3 -B -m oneploom.cli docs --project "C:\Projects\sample" --role requirements
 
 예시의 `core`는 `--list`에서 확인한 기능명으로 바꾼다. `--scope`를 생략하면 공통 범위만 조회하고, 지정하면 공통 문서와 선택 범위를 함께 반환한다. 원문 본문은 복제하지 않는다. Codex는 반환된 파일을 직접 읽고 `section`이 있으면 실제 제목과 필요한 범위를 확인한다. 제목의 존재와 유일성을 이 명령이 검증했다고 해석하지 않는다.
 
+평소에는 “이 파일에서 바뀐 동작이 요구사항과 맞는지 확인해 줘”처럼 범위를 말하면 된다. 변경을 직접 대조할 때는 파일 하나에 `--code-file FILE`, 폴더 전체에 `--code-path PATH/`를 쓴다. 같은 이름의 파일과 폴더는 검토 기록도 구분한다.
+
 위치표가 없거나 연결이 잘못됐으면 종료 코드 3과 `issues`로 알린다. 빈 표나 문서를 자동 생성하지 않으며 성공한 부분만으로 전체 조회를 완료 처리하지 않는다. 형식과 책임은 [WIKI 위치표](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/knowledge/map.md)의 「명령으로 문서 위치 조회」를 따른다.
 
 ## 사용자 명령의 개발 후보

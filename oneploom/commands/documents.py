@@ -12,10 +12,10 @@ def run(root, args):
         with protected_root(connection.wiki_root):
             located = locate_documents(root, connection.wiki_root, roles=args.role or (),
                                        scopes=args.scope or (), listing=args.list)
-            if args.code_path and not located["issues"]:
+            if (args.code_path or args.code_file) and not located["issues"]:
                 located["review"] = review_documents(
                     root, connection, located["entries"], roles=args.role, scope=(args.scope or ["common"])[0],
-                    paths=args.code_path, record=args.record)
+                    paths=args.code_path or (), files=args.code_file or (), record=args.record)
     incomplete = bool(located["issues"])
     message = ("문서 연결에 미확인 항목이 있습니다. issues를 확인하고 필요한 원문을 직접 확인하세요."
                if incomplete else "등록한 문서 위치를 조회했습니다. 원문 본문과 요청한 절은 파일 도구로 확인하세요.")

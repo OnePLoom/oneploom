@@ -65,7 +65,9 @@ def parse_args(argv):
     review.add_argument("--changes", action="store_true", help="코드 경로를 지정하면 기본으로 수행하는 변경 대조")
     review.add_argument("--record", action="append", metavar="TOKEN", help="검토를 마친 결과의 비교 기준만 갱신")
     documents.add_argument("--code-path", action="append", metavar="PATH",
-                           help="원문 위치를 찾으면서 변경도 대조할 코드 상대 경로. 반복 지정 가능")
+                           help="현재 폴더나 /로 끝나는 경로는 하위 전체, 그 외는 파일만 대조. 반복 지정 가능")
+    documents.add_argument("--code-file", action="append", metavar="FILE",
+                           help="이름이 같은 폴더 안을 제외하고 지정한 코드 파일만 대조. 반복 지정 가능")
     documents.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     documents.set_defaults(select=False)
     initialize = commands.add_parser("init", help="WIKI 연결과 프로젝트 하네스의 최초 준비", allow_abbrev=False)
@@ -221,11 +223,12 @@ def parse_args(argv):
         if args.command == "resume" and args.session is not None and not args.session.strip():
             parser.error("session")
         if args.command == "docs":
-            if args.list and (args.scope or args.code_path):
+            comparison = args.code_path or args.code_file
+            if args.list and (args.scope or comparison):
                 parser.error("document query")
-            if (args.changes or args.record is not None) and not args.code_path:
+            if (args.changes or args.record is not None) and not comparison:
                 parser.error("missing code path")
-            if args.code_path and len(args.scope or ()) > 1:
+            if comparison and len(args.scope or ()) > 1:
                 parser.error("one reviewed scope at a time")
             if args.record is not None:
                 if len(args.record) != 1 or not re.fullmatch(r"[0-9a-f]{64}", args.record[0]):

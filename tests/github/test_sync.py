@@ -334,6 +334,65 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(self.created, ["code", "wiki"])
         self.assertEqual(sync.records.read(self.base_plan, interrupted["work"])[1]["code"], 3)
 
+    def test_adding_another_repository_cannot_replace_a_confirmed_pull(self):
+        with patch.dict(self.request, wiki="unchanged"):
+            original = self.run_request(apply=self.run_request()[0]["plan"])[0]
+        self.pulls["code"]["number"] = 4
+        with self.assertRaises(Problem) as changed:
+            self.run_request()
+        self.assertEqual(changed.exception.reason, "pr_number_changed")
+        self.assertIn(f"--check {original['work']}", str(changed.exception))
+        self.assertEqual(self.created, ["code"])
+        self.pulls["code"]["number"] = 3
+        plan = self.run_request()[0]["plan"]
+        self.run_request(apply=plan)
+        self.assertEqual(self.created, ["code", "wiki"])
+
+    def test_recovery_in_another_group_keeps_the_first_submission_identity(self):
+        work = self.run_request(apply=self.run_request()[0]["plan"])[0]["work"]
+        # WIKI 요청의 응답을 잃었다. 열려 있는 한 건이 원래 요청인지 아직 모른다.
+        def multiple(directory, item):
+            repo = self.repository("wiki")
+            repo["pulls"]["nodes"].append(dict(pull(target("wiki"), "CLOSED"), number=4))
+            return target("wiki"), repo
+
+        with patch.dict(self.request, code="unchanged"):
+            with patch.object(self, "prepare_branch", side_effect=multiple), self.assertRaises(Problem) as ambiguous:
+                self.run_request()
+            self.assertEqual(ambiguous.exception.reason, "pr_ambiguous")
+            plan = self.run_request()[0]["plan"]
+            self.assertIsNone(sync.records.read(self.base_plan, work)[1]["wiki"])
+            self.run_request(apply=plan)
+        self.assertEqual(sync.records.read(self.base_plan, work)[1]["wiki"], 3)
+        self.pulls["wiki"]["number"] = 4
+        self.assertEqual(self.run_request(check=work)[0]["status"], "incomplete")
+        with self.assertRaises(Problem) as changed:
+            self.run_request()
+        self.assertEqual(changed.exception.reason, "pr_number_changed")
+        self.assertEqual(self.created, ["code", "wiki"])
+
+    def test_unattempted_side_completed_separately_is_checked_by_number_without_writing(self):
+        def publish(side, title, body):
+            self.created.append(side["id"])
+            self.pulls[side["id"]] = pull(side)
+            if side["id"] == "code":
+                raise Problem("response_lost", "응답 유실", 3)
+            return 3
+
+        self.create = publish
+        original = self.run_request(apply=self.run_request()[0]["plan"])[0]["work"]
+        self.assertEqual(self.created, ["code"])
+        with patch.dict(self.request, code="unchanged"):
+            self.run_request(apply=self.run_request()[0]["plan"])
+        before = self.path.read_bytes()
+        self.assertEqual(sync.records.recent(self.base_plan)[-1]["wiki"], 3)
+        self.assertEqual(self.run_request(check=original)[0]["status"], "review")
+        self.pulls["wiki"]["number"] = 4
+        result, _ = self.run_request(check=original)
+        self.assertEqual((result["status"], result["pulls"]["wiki"]["state"]), ("incomplete", "unconfirmed"))
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.created, ["code", "wiki"])
+
     def test_no_extra_pull_for_local_or_unchanged_wiki(self):
         for mode in ("unchanged", "local"):
             self.request["wiki"] = mode

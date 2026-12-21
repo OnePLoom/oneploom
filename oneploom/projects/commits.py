@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from ..commands.inputs import read_json
 from ..errors import Problem
-from .git import GitQuery
+from .git import GitQuery, pathspec_groups
 from .loading import load_connection
 from .privacy import credentials_present, private_source_reason
 
@@ -45,22 +45,6 @@ def _head(git, data):
         raise Problem("commit_busy", "진행 중인 Git 작업을 마친 후 다시 확인하세요.", 3)
 
 
-def _path_groups(paths):
-    # Git은 파일 이름도 폴더로 해석한다. 하위 경로는 제외하고, 함께 맡긴 자식은 따로 조회한다.
-    # Windows의 명령줄 한도(32,767 UTF-16 단위) 안에 실행 파일과 고정 인자가 들어갈 공간을 남긴다.
-    group, names, length = [], set(), 0
-    for name in sorted(paths):
-        pair = (f":(literal){name}", f":(exclude,literal){name}/")
-        size = len(subprocess.list2cmdline(pair).encode("utf-16-le")) // 2 + 1
-        if group and (length + size > 30_000 or any(str(p) in names for p in PurePosixPath(name).parents)):
-            yield group
-            group, names, length = [], set(), 0
-        group.extend(pair)
-        names.add(name)
-        length += size
-    yield group
-
-
 def _selection(git, data):
     _head(git, data)
     # 다른 작업의 충돌은 이름이나 본문을 받지 않고 종료 상태로만 확인한다.
@@ -68,7 +52,7 @@ def _selection(git, data):
     if git.run(*diff, "--quiet", "--diff-filter=U", data["head"], "--", allowed=(0, 1)).returncode:
         raise Problem("commit_conflict", "충돌을 해결한 뒤 다시 선택하세요.", 3)
     entries = {}
-    for paths in _path_groups(data["paths"]):
+    for paths in pathspec_groups(data["paths"]):
         raw = git.run(*diff, "--raw", "--no-abbrev", "-z", data["head"], "--", *paths).stdout
         fields = raw.split(b"\0")[:-1]
         for meta, name in zip(fields[::2], fields[1::2], strict=True):

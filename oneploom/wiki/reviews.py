@@ -46,9 +46,9 @@ def _document_hash(entries, root, wiki):
     return _digest(documents)
 
 
-def review_documents(root, connection, entries, *, roles, scope, paths, record):
+def review_documents(root, connection, entries, *, roles, scope, paths, files, record):
     wiki = connection.wiki_root
-    paths = code_paths(root, wiki, paths)
+    paths = code_paths(root, wiki, paths, files)
     selection = _digest(scope, sorted(set(roles)), paths)
     database = find_state_database(root)
     if database is None:

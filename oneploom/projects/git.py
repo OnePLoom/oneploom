@@ -1,10 +1,38 @@
 """다른 저장소의 환경 변수를 이어받지 않고 대상 Git을 조회한다."""
 
 import os
+from pathlib import PurePosixPath
 import shutil
 import subprocess
 
 from ..errors import Problem
+
+
+def pathspec_groups(paths):
+    """끝이 /인 폴더는 하위 항목만, 파일은 그 이름 하나만 Git에 요청한다."""
+    group, files, folders, length = [], set(), set(), 0
+    for name in sorted(paths):
+        path = PurePosixPath(name)
+        # 상위 폴더를 통째로 맡았다면 하위 파일의 제외 조건으로 그 범위를 줄이지 않는다.
+        if folders and not folders.isdisjoint(path.parents):
+            continue
+        specs = [f":(literal){name}"]
+        if name.endswith("/"):
+            folders.add(path)
+        else:
+            specs.append(f":(exclude,literal){name}/")
+        # 제외 조건은 같은 명령의 모든 경로에 적용된다. 따로 맡긴 하위 항목을 가리지 않는다.
+        # Windows 명령줄 한도에서 실행 파일과 고정 인자가 들어갈 공간을 남긴다.
+        size = len(subprocess.list2cmdline(specs).encode("utf-16-le")) // 2 + 1
+        if group and (length + size > 30_000 or path in files or not files.isdisjoint(path.parents)):
+            yield group
+            group, files, length = [], set(), 0
+        group.extend(specs)
+        if not name.endswith("/"):
+            files.add(path)
+        length += size
+    if group:
+        yield group
 
 
 class GitQuery:
