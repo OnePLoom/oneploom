@@ -1,5 +1,6 @@
 """배포 자산과 Codex의 실제 발견 위치를 연결한다. 사용자 원문은 생성 입력과 구분한다."""
 
+import hashlib
 from importlib.resources import files
 
 from ..projects.config import parse_json
@@ -7,8 +8,11 @@ from . import FOLLOWUP_HANDLER, hook_edits, hooks as recovery
 
 
 SKILLS = ("connect", "docs", "write-tests", "verify", "retry", "runbook", "followup", "reconstruct")
+BASE_SKILLS = {role: f".agents/skills/oneploom-{role}/SKILL.md" for role in SKILLS}
 GIT_SKILLS = {role: f".agents/skills/oneploom-{role}/SKILL.md" for role in ("issue", "commit", "pr")}
 EXPLAINER = ".agents/skills/oneploom-explain/SKILL.md"
+BASE_FILES = frozenset((*BASE_SKILLS.values(), FOLLOWUP_HANDLER))
+ALL_FILES = BASE_FILES.union(GIT_SKILLS.values(), (EXPLAINER,))
 BEGIN = "<!-- oneploom:begin -->"
 END = "<!-- oneploom:end -->"
 HOOKS = recovery.HOOKS
@@ -19,10 +23,15 @@ def git_assets():
     return {name: (source / (role + ".md")).read_bytes() for role, name in GIT_SKILLS.items()}
 
 
+def skill_hashes(body):
+    """Git 체크아웃에서 바뀔 수 있는 두 줄바꿈 형식만 같은 스킬로 본다."""
+    lf = body.replace(b"\r\n", b"\n")
+    return [hashlib.sha256(value).hexdigest() for value in (lf, lf.replace(b"\n", b"\r\n"))]
+
+
 def assets(*, explainers=False, git=False):
     source = files(__package__) / "templates"
-    result = {f".agents/skills/oneploom-{name}/SKILL.md": (source / "skills" / (name + ".md")).read_bytes()
-              for name in SKILLS}
+    result = {path: (source / "skills" / (name + ".md")).read_bytes() for name, path in BASE_SKILLS.items()}
     if git:
         result.update(git_assets())
     if explainers:
@@ -58,10 +67,23 @@ def added_hooks(before, candidates):
     return entries
 
 
-def distribution(before, candidates, instructions_path):
+def shared_git_skills(preserved):
+    """이미 있던 파일은 선택 당시 확인한 내용과 공식 원본이 일치할 때만 재사용한다."""
+    if not preserved.keys() & GIT_SKILLS.values():
+        return {}
+    shared = {}
+    for name, body in git_assets().items():
+        hashes = skill_hashes(body)
+        if name in preserved and preserved[name]["sha256"] in hashes:
+            shared[name] = hashes
+    return shared
+
+
+def distribution(before, candidates, instructions_path, *, git_preserved=None):
     """관리 도구가 만든 파일과 항목을 고정한다. 팀이 먼저 둔 동명 자산은 포함하지 않는다."""
-    generated = [name for name in assets(explainers=True, git=True)
-                 if name in candidates and before[name][0] is None]
+    generated = [name for name in candidates if name in ALL_FILES and before[name][0] is None]
+    if git_preserved is not None:
+        return {"files": generated, "shared_git": shared_git_skills(git_preserved)}
     if not instructions_path:
         return {"files": generated}
     entries = added_hooks(before, candidates)

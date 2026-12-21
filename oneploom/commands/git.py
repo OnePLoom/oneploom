@@ -1,14 +1,22 @@
 """프로젝트별 선택과 명시적으로 요청한 GitHub 작업을 구분한다."""
 
+from importlib import import_module
+
 from ..errors import Problem
 from ..harness import bundle, installation
-from ..github import issues, records, sync
 from ..platforms.windows.ownership import directory_ownership
-from ..projects import commits
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 from .prompts import confirm
+
+
+def _github(module):
+    try:
+        return import_module(f"..github.{module}", __package__)
+    except ImportError as error:
+        raise Problem("github_unavailable", "GitHub 기능을 불러올 수 없습니다. 프로젝트와 기존 작업을 유지하고 "
+                      "공식 배포본에서 OnepLoom 명령 설치를 확인하세요.", 3) from error
 
 
 def _base(root):
@@ -74,7 +82,7 @@ def _status(root, base, enabled, *, include_recent=False):
     if enabled and ready:
         roles = installation.available_git_skills(root, plan)
         if include_recent:
-            recent = records.recent(base)
+            recent = _github("records").recent(base)
         message = "Git 자동화 사용 중. 사용 가능한 작업  " + (", ".join(roles) or "없음")
         if len(roles) != len(bundle.GIT_SKILLS):
             message += "\n기존 팀 스킬과 겹치거나 달라진 작업은 팀 절차를 따르세요."
@@ -84,6 +92,8 @@ def _status(root, base, enabled, *, include_recent=False):
             if item["issue"]:
                 message += "  " + item["issue"]
         if recent:
+            if any(item.get("reason") == "pr_history_unavailable" for item in recent):
+                message += "\n이 사본에는 PR 전송 기록이 없습니다. 번호가 없어도 이미 제출됐을 수 있습니다."
             message += "\noneploom git pr --check 번호로 실제 상태를 확인하세요."
         elif not include_recent:
             message += "\n이전 PR 작업 번호가 필요하면 oneploom git status --recent로 확인하세요."
@@ -112,11 +122,14 @@ def run(root, args, stream, output):
         return _activate(root, base, approval=args.apply)
     if not enabled:
         raise Problem("git_disabled", "이 작업 사본의 Git 자동화가 꺼져 있습니다. 원하면 oneploom git on으로 켜세요.", 3)
-    if args.action not in installation.available_git_skills(root, installation.read_installation(root, git=True)):
+    plan = installation.read_installation(root, git=True)
+    if not installation.available_git_skills(root, plan, requested=args.action):
         raise Problem("git_skill_unavailable", "선택한 Git 스킬이 없거나 팀에서 수정했습니다. 기존 절차를 확인하세요.", 3)
     if args.action == "issue":
-        return issues.run(root, base, args, stream)
+        return _github("issues").run(root, base, args, stream)
     if args.action == "commit":
+        from ..projects import commits
+
         with directory_ownership(root), protected_state_exclusion(root):
             return commits.commit(root, base.state_path.parent, args, stream)
-    return sync.synchronize(root, base, args, stream)
+    return _github("sync").synchronize(root, base, args, stream)

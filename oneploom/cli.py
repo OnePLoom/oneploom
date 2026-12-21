@@ -11,7 +11,7 @@ from .commands.arguments import parse_args
 from .projects.selection import choose_project
 from .commands import connect as connect_command
 from .commands import documents
-from .commands import backup, initialize, git, projects
+from .commands import backup, initialize, projects
 from .harness import followup
 from .harness.activity import using_harness
 from .codex.runtime import prepare_launch, run_launch
@@ -88,6 +88,8 @@ def _run(argv, runtime):
             elif args.command == "backup":
                 result = backup.run(root, args, sys.stdin, sys.stdout)
             elif args.command == "git":
+                from .commands import git
+
                 with protected_root(root):
                     result, code = git.run(root, args, sys.stdin, sys.stdout)
             elif args.command == "docs":
