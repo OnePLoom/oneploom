@@ -201,6 +201,29 @@ class DocumentReviewTests(ConnectRequestFixture, unittest.TestCase):
         with self.tx() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM document_reviews").fetchone()[0], 0)
 
+    def test_unrelated_private_entry_does_not_block_review_or_resume(self):
+        mapping = self.old / "map.json"
+        data = json.loads(mapping.read_text(encoding="utf8"))
+        selection = {"path": None, "files": [self.source.relative_to(self.root).as_posix()]}
+        token = self.query(**selection)["review_token"]
+        data["entries"][2]["path"] = "secrets/other.md"
+        self.write_json(mapping, data)
+        self.assertTrue(self.query(token=token, **selection)["recorded"])
+        self.assertFalse(self.query(**selection)["needs_review"])
+
+        original = self.path.read_bytes()
+        data["entries"][1]["context"] = ["other"]
+        self.write_json(mapping, data)
+        for record in (None, token):
+            denied = self.query(token=record, expected=3, **selection)
+            self.assertNotIn("review", denied)
+            self.assertNotIn("secrets", json.dumps(denied))
+            self.assertEqual(denied["issues"][0]["position"], 3)
+        self.assertEqual(self.path.read_bytes(), original)
+        del data["entries"][1]["context"]
+        self.write_json(mapping, data)
+        self.assertFalse(self.query(**selection)["needs_review"])
+
     def test_changed_mapping_and_private_target_block_stale_record(self):
         current = self.query()
         mapping = self.old / "map.json"

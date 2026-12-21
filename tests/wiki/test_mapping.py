@@ -176,6 +176,22 @@ class MappingTests(unittest.TestCase):
         for name in ("auth.json", ".env", "unrelated.json"):
             self.assertNotIn(name, json.dumps(result))
 
+    def test_private_registration_is_reported_only_for_its_role_or_full_inventory(self):
+        self.save({"entries": [self.entry], "maps": ["other.json"]})
+        private = dict(self.entry, role="decision", path="secrets/notes.md")
+        self.save({"entries": [private]}, self.wiki / "other.json")
+        result = self.locate()
+        self.assertEqual(result["issues"], [])
+        self.assertEqual(len(result["entries"]), 1)
+        for query in ({"roles": ["requirements", "decision"]}, {"roles": [], "listing": True}):
+            with self.subTest(query=query):
+                result = self.locate(**query)
+                self.assertIn("invalid_entry", self.reasons(result))
+                self.assertEqual(result["issues"][0]["map_position"], 1)
+                for name in ("other.json", "secrets", "notes.md"):
+                    self.assertNotIn(name, json.dumps(result))
+        self.assertEqual(result["registered_roles"], ["requirements"])
+
     def test_map_replaced_during_query_is_reported(self):
         real = files.observe_file
         def changed(path):

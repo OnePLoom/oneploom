@@ -113,7 +113,7 @@ py -3 -B -m oneploom.cli docs --project "C:\Projects\sample" --role requirements
 
 평소에는 “이 파일에서 바뀐 동작이 요구사항과 맞는지 확인해 줘”처럼 범위를 말하면 된다. 변경을 직접 대조할 때는 파일 하나에 `--code-file FILE`, 폴더 전체에 `--code-path PATH/`를 쓴다. 같은 이름의 파일과 폴더는 검토 기록도 구분한다.
 
-위치표가 없거나 연결이 잘못됐으면 종료 코드 3과 `issues`로 알린다. 빈 표나 문서를 자동 생성하지 않으며 성공한 부분만으로 전체 조회를 완료 처리하지 않는다. 형식과 책임은 [WIKI 위치표](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/knowledge/map.md)의 「명령으로 문서 위치 조회」를 따른다.
+위치표가 없거나 요청한 문서와 함께 확인해야 할 연결에 문제가 있으면 종료 코드 3과 `issues`로 알린다. 빈 표나 문서를 자동 생성하지 않으며 성공한 부분만으로 전체 조회를 완료 처리하지 않는다. 다른 기능에만 등록된 보호 경로는 열지 않고 이번 검토를 계속한다. 전체 등록은 `docs --list`로 확인한다. 형식과 책임은 [WIKI 위치표](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/knowledge/map.md)의 「명령으로 문서 위치 조회」를 따른다.
 
 ## 사용자 명령의 개발 후보
 
