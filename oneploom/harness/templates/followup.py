@@ -147,9 +147,10 @@ def _marker(folder, current):
 
 
 def _reminder(mode):
-    message = ("이전 작업을 이어갈 때 .oneploom/followup/active.md의 목표와 승인 범위, 남은 검사를 현재 요청과 "
-               "대조하세요. precompact.json은 시각과 실제 변경을 확인한 뒤에만 참고하세요. "
-               "이미 확인한 상태는 재사용하세요. 실패한 검사나 남은 일이 바뀌면 멈추기 전에 허용된 진행 기록을 갱신하세요.")
+    message = ("WIKI 복원은 일반 재개 절차를 건너뛰고 oneploom-reconstruct 지침부터 따르세요. "
+               "현재 요청에서 허용한 기록만 사용하세요. 이전 개발 작업을 이어갈 때는 "
+               ".oneploom/followup/active.md에서 목표와 승인 범위, 남은 검사를 대조하세요. "
+               "precompact.json은 시각과 실제 변경을 확인한 뒤 참고하세요. 실패나 남은 일이 바뀌면 기록을 갱신하세요.")
     result = {"continue": True, "systemMessage": message}
     if mode == "session-start":
         result["hookSpecificOutput"] = {"hookEventName": EVENTS[mode], "additionalContext": message}
@@ -186,7 +187,7 @@ def _result(mode, root):
         if _marker(folder, current):
             return {"continue": True}
         _write(folder / "precompact.json", current)
-        message = "압축 전 파일 관측을 .oneploom/followup/precompact.json에 남겼습니다. 압축 후 active와 실제 변경을 대조하세요."
+        message = "압축 전 파일 관측을 .oneploom/followup/precompact.json에 남겼습니다."
         return {"continue": True, "systemMessage": message}
 
 
