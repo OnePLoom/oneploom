@@ -4,6 +4,7 @@ import json
 import os
 import unittest
 
+from oneploom.cli import main
 from oneploom.errors import Problem
 from oneploom.platforms.windows.files import protected_file
 from tests.harness.fixtures import prepare
@@ -27,6 +28,11 @@ class FollowupTests(ConnectedFixture, unittest.TestCase):
             result = followup.run(self.root, mode)
         self.assertEqual(result, 0)
         return json.loads(out.getvalue())
+
+    def command(self, mode, expected=0):
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["followup", mode, "--project", str(self.root)]), expected)
+        return json.loads(output.getvalue())
 
     def test_no_active_emits_no_context_and_does_not_create_work_records(self):
         before = self.files()
@@ -74,12 +80,37 @@ class FollowupTests(ConnectedFixture, unittest.TestCase):
                 reminder = self.invoke(mode)
                 self.assertTrue(reminder["continue"])
                 self.assertIn("active.md", reminder["systemMessage"])
-            for mode in ("status", "mark", "pre-compact"):
-                with self.subTest(mode=mode), self.assertRaises(Problem) as caught:
-                    self.invoke(mode)
-                self.assertEqual(caught.exception.reason, "file_busy")
+            for mode in ("status", "mark"):
+                with self.subTest(mode=mode):
+                    self.assertEqual(self.command(mode, expected=1)["reason"], "file_busy")
+            response = self.command("pre-compact")
+            self.assertTrue(response["continue"])
+            self.assertIn("file_busy", response["systemMessage"])
+            self.assertNotIn("stopReason", response)
         self.assertFalse((self.folder / "precompact.json").exists())
         self.assertEqual(self.invoke("status"), {"status": "stale"})
+        self.assertTrue(self.command("pre-compact")["continue"])
+        snapshot = self.folder / "precompact.json"
+        saved = snapshot.read_bytes()
+        rules.write_bytes(b"later edit")
+        with protected_file(rules):
+            self.assertIn("file_busy", self.command("pre-compact")["systemMessage"])
+        self.assertEqual(snapshot.read_bytes(), saved)
+        self.assertEqual(self.command("status"), {"status": "stale"})
+
+    def test_unavailable_active_does_not_suggest_a_read_or_stop_a_turn(self):
+        active = self.folder / "active.md"
+        active.write_bytes(b"local note")
+        with protected_file(active):
+            for mode in ("post-compact", "session-start"):
+                with self.subTest(mode=mode):
+                    response = self.command(mode)
+                    self.assertTrue(response["continue"])
+                    self.assertIn("file_busy", response["systemMessage"])
+                    self.assertNotIn("active.md", json.dumps(response))
+                    self.assertEqual("hookSpecificOutput" in response, mode == "session-start")
+        self.assertIn("active.md", self.command("session-start")["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(active.read_bytes(), b"local note")
 
     def test_removed_and_changed_scope_is_not_validated_by_old_marker(self):
         (self.folder / "active.md").write_bytes(b"work")
@@ -97,9 +128,16 @@ class FollowupTests(ConnectedFixture, unittest.TestCase):
 
     def test_user_edited_handler_is_executed_and_not_replaced(self):
         script = self.root / "oneploom/followup.py"
-        changed = b'def main(mode, root):\n    print(\'{"custom": true}\')\n    return 0\n'
+        changed = b'''def main(mode, root):
+    if mode == "status":
+        print('{"custom": true}')
+    else:
+        print('{"continue": false, "stopReason": "team"}')
+    return 0
+'''
         script.write_bytes(changed)
         self.assertEqual(self.invoke("status"), {"custom": True})
+        self.assertEqual(self.command("pre-compact"), {"continue": False, "stopReason": "team"})
         self.assertEqual(script.read_bytes(), changed)
 
     def test_invalid_json_does_not_replace_snapshot_or_claim_marked(self):

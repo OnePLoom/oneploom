@@ -122,9 +122,9 @@ def _reminder(mode, root):
             raise
         stack.enter_context(protected_state_exclusion(root))
         stack.enter_context(protected_directory(folder))
-        message = ("이전 작업을 이어갈 때 .oneploom/followup/active.md에서 목표와 승인 범위, 실패하거나 "
-                   "확인하지 못한 검사, 다음 작업을 현재 요청과 대조하세요. precompact.json이 있으면 "
-                   "시각과 실제 파일 변화도 확인하세요. 같은 상태를 이미 확인했다면 반복하지 마세요.")
+        message = ("이전 작업을 이어갈 때 .oneploom/followup/active.md의 목표와 승인 범위, 남은 검사를 현재 요청과 "
+                   "대조하세요. precompact.json은 시각과 실제 변경을 확인한 뒤에만 참고하세요. "
+                   "이미 확인한 상태는 재사용하세요. 실패한 검사나 남은 일이 바뀌면 멈추기 전에 허용된 진행 기록을 갱신하세요.")
         result = {"continue": True, "systemMessage": message}
         if mode == "session-start":
             result["hookSpecificOutput"] = {"hookEventName": EVENTS[mode], "additionalContext": message}
