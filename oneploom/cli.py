@@ -155,8 +155,20 @@ def _run(argv, runtime):
     own = list(argv)[:list(argv).index("--")] if "--" in argv else list(argv)
     json_output = args.json if args is not None else ("--json" in own and result["operation"] is not None)
     if args is not None and args.command == "followup" and args.mode in ("pre-compact", "post-compact", "session-start"):
-        print(json.dumps({"continue": False, "systemMessage": result["message"],
-                          "stopReason": result["reason"]}, ensure_ascii=False))
+        # Codex는 continue=false를 관측 실패가 아니라 대화 중단 요청으로 처리한다.
+        if result["status"] == "cancelled":
+            response = {"continue": False, "systemMessage": result["message"], "stopReason": result["reason"]}
+        else:
+            notice = ("압축 전 파일 상태를 확인하지 못했습니다." if args.mode == "pre-compact"
+                      else "이전 작업 기록을 확인하지 못했습니다.")
+            response = {"continue": True, "systemMessage": f"{notice} {result['message']} ({result['reason']})"}
+            if args.mode == "session-start":
+                response["hookSpecificOutput"] = {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": "이전 작업 기록을 확인하지 못했습니다. 이어갈 때 현재 요청과 허용된 근거를 대조하고 "
+                                         "승인이나 실행 결과가 불분명한 부분은 보류하세요.",
+                }
+        print(json.dumps(response, ensure_ascii=False))
         return 0
     if json_output:
         print(json.dumps(result, ensure_ascii=False))

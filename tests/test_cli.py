@@ -124,6 +124,19 @@ class SelectionTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows 경로 검증")
 class RoutingTests(unittest.TestCase):
+    def test_failed_hook_setup_warns_without_leaking_details_but_interruption_stops(self):
+        for error, proceed in ((RuntimeError("PRIVATE_INPUT"), True), (KeyboardInterrupt(), False)):
+            with self.subTest(error=type(error)), patch("oneploom.cli.resolve_project", side_effect=error), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["followup", "pre-compact"]), 0)
+                result = json.loads(output.getvalue())
+                self.assertIs(result["continue"], proceed)
+                self.assertNotIn("PRIVATE_INPUT", output.getvalue())
+                if proceed:
+                    self.assertIn("internal_error", result["systemMessage"])
+                else:
+                    self.assertEqual(result["stopReason"], "user_cancelled")
+
     def test_explicit_failure_never_reads_catalog(self):
         with patch("oneploom.cli.catalog_path") as catalog, contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertNotEqual(main(["start", "--project", "C:/oneploom-test-missing-path", "--preview", "--json"]), 0)
