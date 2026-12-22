@@ -1,11 +1,14 @@
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 import io
 import json
 import os
+import subprocess
 import unittest
+from unittest.mock import patch
 
 from oneploom.cli import main
 from oneploom.errors import Problem
+from oneploom.platforms.windows import files
 from oneploom.platforms.windows.files import protected_file
 from tests.harness.fixtures import prepare
 
@@ -40,6 +43,109 @@ class FollowupTests(ConnectedFixture, unittest.TestCase):
         self.assertEqual(self.invoke("post-compact"), {"continue": True})
         self.assertEqual(self.invoke("pre-compact"), {"continue": True})
         self.assertEqual(self.files(), before)
+
+    def test_unprotected_records_cannot_direct_file_reads(self):
+        active = self.folder / "active.md"
+        scope = self.folder / "scope.json"
+        source = self.root / "source.txt"
+        wiki = self.old / "rules.md"
+        for path in (active, source, wiki):
+            path.write_bytes(b"original")
+        scope.write_text('{"code":["source.txt"],"wiki":["rules.md"]}')
+        ignore = self.root / ".gitignore"
+        ignore.write_bytes(b"")
+        for cause in ("state_exclusion_required", "state_files_tracked"):
+            if cause == "state_files_tracked":
+                ignore.write_bytes(b"/.oneploom/\n")
+                subprocess.run(["git", "-C", str(self.root), "add", "-f", "--", ".oneploom/followup/scope.json"],
+                               check=True, capture_output=True)
+            with self.subTest(cause=cause), patch.object(files, "checked_stream", wraps=files.checked_stream) as opened:
+                self.assertIn(cause, self.command("pre-compact")["systemMessage"])
+                self.assertEqual(self.command("mark", expected=3)["reason"], cause)
+                self.assertEqual(self.command("status", expected=3)["reason"], cause)
+                self.assertNotIn("active.md", json.dumps(self.command("session-start")))
+                self.assertFalse({active, scope, source, wiki} & {call.args[2] for call in opened.call_args_list})
+                self.assertCountEqual(self.folder.iterdir(), [active, scope])
+
+    def test_invalid_scope_is_rejected_before_opening_even_the_first_target(self):
+        (self.folder / "active.md").write_bytes(b"local")
+        (self.folder / "scope.json").write_text('{"code":["first.txt"],"wiki":["../outside.md"]}')
+        first = self.root / "first.txt"
+        first.write_bytes(b"original")
+        with patch.object(files, "_observe_file", wraps=files._observe_file) as read:
+            self.assertIn("followup_scope_invalid", self.command("pre-compact")["systemMessage"])
+            self.assertNotIn(first, [call.args[0] for call in read.call_args_list])
+
+    def test_failed_publication_preserves_the_previous_records_and_can_retry(self):
+        active = self.folder / "active.md"
+        active.write_bytes(b"first")
+        self.command("pre-compact")
+        self.command("mark")
+        active.write_bytes(b"second")
+        unrelated = self.folder / "other.tmp"
+        unrelated.write_bytes(b"untouched")
+        before = {p: p.read_bytes() for p in self.folder.iterdir()}
+        for operation in ("fsync", "replace"):
+            with self.subTest(operation=operation), patch.object(os, operation, side_effect=OSError):
+                event = self.command("pre-compact")
+                self.assertTrue(event["continue"])
+                self.assertIn("followup_write_failed", event["systemMessage"])
+                self.assertEqual(self.command("mark", expected=1)["reason"], "followup_write_failed")
+                self.assertEqual({p: p.read_bytes() for p in self.folder.iterdir()}, before)
+                self.assertEqual(self.command("status"), {"status": "stale"})
+        self.assertTrue(self.command("pre-compact")["continue"])
+        self.assertEqual(self.command("mark"), {"status": "marked"})
+        self.assertEqual(self.command("status"), {"status": "current"})
+        self.assertCountEqual(self.folder.iterdir(), before)
+        self.assertEqual(unrelated.read_bytes(), b"untouched")
+
+    def test_another_edit_during_save_is_not_replaced(self):
+        active = self.folder / "active.md"
+        active.write_bytes(b"first")
+        self.command("mark")
+        marker = self.folder / "marker.json"
+        active.write_bytes(b"second")
+        sync = os.fsync
+
+        def edit_during_sync(fd):
+            sync(fd)
+            marker.write_bytes(b"other edit")
+
+        with patch.object(os, "fsync", edit_during_sync):
+            self.assertEqual(self.command("mark", expected=3)["reason"], "followup_changed")
+        self.assertEqual(marker.read_bytes(), b"other edit")
+        self.assertEqual(self.command("status"), {"status": "stale"})
+        self.assertCountEqual(self.folder.iterdir(), [active, marker])
+
+    def test_cleanup_preserves_a_staging_file_edited_after_it_was_closed(self):
+        active = self.folder / "active.md"
+        active.write_bytes(b"first")
+        self.command("mark")
+        marker = self.folder / "marker.json"
+        previous = marker.read_bytes()
+        active.write_bytes(b"second")
+
+        def changed(source, destination):
+            source.write_bytes(b"other edit")
+            raise PermissionError
+
+        with patch.object(os, "replace", side_effect=changed) as replace:
+            self.assertEqual(self.command("mark", expected=1)["reason"], "followup_write_failed")
+        self.assertEqual(marker.read_bytes(), previous)
+        self.assertEqual(replace.call_args.args[0].read_bytes(), b"other edit")
+
+    def test_no_success_is_printed_before_protection_finishes(self):
+        (self.folder / "active.md").write_bytes(b"local")
+
+        @contextmanager
+        def interrupted(root):
+            yield
+            raise Problem("file_close_failed", "파일 보호를 종료하지 못했습니다.")
+
+        for guard in ("oneploom.projects.exclusion.protected_state_exclusion", "oneploom.cli.using_harness"):
+            with self.subTest(guard=guard), patch(guard, interrupted):
+                self.assertEqual(self.command("status", expected=1)["reason"], "file_close_failed")
+                self.assertIn("file_close_failed", self.command("pre-compact")["systemMessage"])
 
     def test_short_active_and_scope_recover_code_and_external_wiki_without_sending_bodies(self):
         active = self.folder / "active.md"

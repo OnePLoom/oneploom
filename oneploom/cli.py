@@ -1,6 +1,7 @@
 """개발 작업본 진입: python -m oneploom.cli. 설치/기기 명령 등록은 별도다."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -81,7 +82,15 @@ def _run(argv, runtime):
                     raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
                 path = choose_project(read_catalog(catalog_path()), sys.stdin, sys.stdout)
                 root = projects.selected_root(path, cwd)
-            if args.command in ("start", "resume", "reconstruct", "followup", "init", "git", "connect"):
+            if args.command == "followup":
+                # 프로젝트 처리기는 직접 출력한다. 보호 해제까지 성공한 뒤 응답 하나만 보낸다.
+                with io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="") as output:
+                    with redirect_stdout(output), using_harness(root):
+                        code = followup.run(root, args.mode)
+                    output.flush()
+                    sys.stdout.write(output.buffer.getvalue().decode("utf-8"))
+                    return code
+            if args.command in ("start", "resume", "reconstruct", "init", "git", "connect"):
                 runtime.enter_context(using_harness(root))
             if args.command == "connect":
                 result, code = connect_command.run(root, args, data, sys.stdin, sys.stdout)
@@ -96,8 +105,6 @@ def _run(argv, runtime):
                 result, code = documents.run(root, args)
             elif args.command == "init":
                 result, code = initialize.run(root, args, sys.stdin, sys.stdout)
-            elif args.command == "followup":
-                return followup.run(root, args.mode)
             else:
                 if args.preview or args.command == "reconstruct":
                     connection = load_connection(root)
@@ -165,7 +172,7 @@ def _run(argv, runtime):
             if args.mode == "session-start":
                 response["hookSpecificOutput"] = {
                     "hookEventName": "SessionStart",
-                    "additionalContext": "이전 작업 기록을 확인하지 못했습니다. 이어갈 때 현재 요청과 허용된 근거를 대조하고 "
+                    "additionalContext": "보호를 확인하지 못한 기록은 열거나 수정하지 마세요. 현재 요청과 허용된 근거를 대조하고 "
                                          "승인이나 실행 결과가 불분명한 부분은 보류하세요.",
                 }
         print(json.dumps(response, ensure_ascii=False))
