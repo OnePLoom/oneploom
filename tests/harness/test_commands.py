@@ -123,13 +123,20 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(json.loads(self.catalog.read_bytes()), [self.root.as_posix()])
         self.assertEqual(installation.read_installation(self.root).reference(), plan["plan_ref"])
 
-    def test_hook_error_uses_native_shape_and_does_not_expose_exception_details(self):
-        code, out = self.invoke(["followup", "session-start"])
-        self.assertEqual(code, 0, out)
-        result = json.loads(out)
-        self.assertFalse(result["continue"])
-        self.assertIn("systemMessage", result)
-        self.assertNotIn(str(self.root), out)
+    def test_missing_handler_warns_without_stopping_the_conversation_or_creating_files(self):
+        before = self.files()
+        for mode in ("pre-compact", "post-compact", "session-start"):
+            with self.subTest(mode=mode):
+                code, out = self.invoke(["followup", mode])
+                self.assertEqual(code, 0, out)
+                result = json.loads(out)
+                self.assertIs(result["continue"], True)
+                self.assertIn("file_not_found", result["systemMessage"])
+                self.assertNotIn("stopReason", result)
+                self.assertNotIn("active.md", out)
+                self.assertNotIn(str(self.root), result["systemMessage"])
+                self.assertNotIn(self.root.as_posix(), out)
+        self.assertEqual(self.files(), before)
 
     def test_pending_candidate_requires_the_same_analysis_settings_and_completed_install_does_not(self):
         def analyze(root, **options):
