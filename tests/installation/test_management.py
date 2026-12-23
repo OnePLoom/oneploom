@@ -77,6 +77,27 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         code, removed_again = self.call(["command", "remove", "--json"])
         self.assertEqual((code, removed_again["reason"]), (0, "command_not_installed"))
 
+    def test_environment_failure_identifies_step_without_exposing_child_output(self):
+        before = self._actual_path()
+        code, plan = self.call(["command", "install", "--prepare", "--json"])
+        self.assertEqual(code, 3)
+        value = {"plan_ref": plan["plan_ref"], "decision": "approved",
+                 "evidence": {"channel": "terminal", "response": "y"}}
+        failure = subprocess.CalledProcessError(1, ["private-command"], output=b"private-output")
+        with patch("venv.EnvBuilder.create", side_effect=failure):
+            first = self.call(["command", "install", "--apply", "--input", "-", "--json"], value)
+        with patch("venv.EnvBuilder.create"), patch("subprocess.run", side_effect=failure):
+            retry = self.call(["command", "install", "--json"])
+        for (code, result), step in ((first, "Python 실행 환경 생성"), (retry, "OnepLoom 패키지 설치")):
+            with self.subTest(step=step):
+                self.assertEqual((code, result["reason"]), (3, "environment_install_failed"))
+                self.assertIn(step, result["message"])
+                self.assertIn("경로 길이", result["message"])
+                self.assertIn("같은 관리 명령", result["message"])
+                self.assertNotIn("private-", str(result))
+        self.assertEqual(self._actual_path(), before)
+        self.assertFalse((self.root / "bin" / "oneploom.exe").exists())
+
     def test_release_change_and_invalid_confirmation_never_start_install(self):
         code, result = self.call(["command", "install", "--apply", "--input", "-", "--json"], {"decision": "approved"})
         self.assertEqual(code, 2, result)

@@ -63,28 +63,31 @@ def prepare_environment(path: Path, wheel: Path, *, expected, version: str, prog
             raise Problem("environment_not_empty", "새 실행 환경 위치에 자료가 있습니다. 덮어쓰지 않고 보존합니다.", 3)
         if observe_file(wheel) != expected:
             raise Problem("release_changed", "준비한 배포 파일이 바뀌었습니다. 설치를 시작하지 않습니다.", 3)
+        step = "Python 실행 환경 생성"
         try:
             # 지연 로딩한 모듈의 첫 사용이 정리 시 사용자 파일 추가로 보이지 않도록 설치 중 캐시도 준비한다.
             if progress is not None:
-                progress.update("Python 실행 환경 생성")
+                progress.update(step)
             venv.EnvBuilder(with_pip=True, symlinks=False).create(path)
             if progress is not None:
                 progress.complete()
             python = path / "Scripts" / "python.exe"
+            step = "OnepLoom 패키지 설치"
             if progress is not None:
-                progress.update("OnepLoom 패키지 설치")
+                progress.update(step)
             with protected_file(wheel, read_shared=True):
-                result = subprocess.run(
+                subprocess.run(
                     [str(python), "-I", "-B", "-X", "utf8", "-m", "pip", "--isolated",
                      "--disable-pip-version-check", "install", "--no-index", "--no-deps", "--compile", str(wheel)],
-                    cwd=path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
+                    cwd=path, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=300, check=True,
                 )
-            if result.returncode:
-                raise Problem("environment_install_failed", "로컬 명령 패키지 설치가 끝나지 않았습니다. 남은 환경을 보존하고 같은 관리 명령으로 재개해 주세요.", 3)
             if progress is not None:
                 progress.complete()
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
-            raise Problem("environment_install_failed", "Python 실행 환경을 준비하지 못했습니다. 디스크 공간과 지원 Python을 확인한 뒤 재시도해 주세요.", 3) from error
+            raise Problem("environment_install_failed",
+                          f"{step} 단계에서 중단했습니다. 설치 폴더의 Windows 경로 길이 제한과 쓰기 권한, "
+                          "디스크 여유 공간을 확인해 주세요. venv와 pip를 사용할 수 있는 지원 버전의 Python으로 "
+                          "같은 관리 명령을 다시 실행해 주세요.", 3) from error
     return inspect_environment(path, version=version, prepare_cache=True, progress=progress)
 
 
