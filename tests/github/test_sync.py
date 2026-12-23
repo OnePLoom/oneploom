@@ -133,7 +133,9 @@ class GitHubTests(unittest.TestCase):
         self.assertIsNone(result["checks"])
         self.assertIsNone(result["review"])
         self.assertEqual(result["state"], "merged")
-        self.assertEqual(branches.review(side, dict(merged, headRefOid="new"))["state"], "changed")
+        changed = branches.review(side, dict(merged, headRefOid="new"))
+        self.assertEqual(changed["state"], "changed")
+        self.assertIsNone(changed["merge_sha"])
 
     def test_pr_check_reports_ci_separately_from_lookup_success(self):
         side = target("code")
@@ -157,11 +159,50 @@ class GitHubTests(unittest.TestCase):
                     self.assertIn(action, result["message"])
                     self.assertNotIn("직접 병합하세요", result["message"])
             self.assertEqual(lookup.call_count, len(cases))
-            active["headRefOid"] = "updated"
+            active.update(headRefOid="updated", reviewDecision="APPROVED", mergeStateStatus="CLEAN")
             commit.update(oid="updated", statusCheckRollup={"state": "SUCCESS"})
             result, code = sync.synchronize(None, None, args, None)
             self.assertEqual((code, result["status"]), (3, "incomplete"))
             self.assertNotIn("CI 집계 성공", result["message"])
+            self.assertNotIn("APPROVED", result["message"])
+            changed = result["pulls"]["code"]
+            self.assertEqual((changed["number"], changed["state"]), (3, "changed"))
+            self.assertIsNone(changed["checks"])
+            self.assertIsNone(changed["review"])
+            self.assertIsNone(changed["mergeability"])
+
+    def test_issue_lookup_does_not_replace_pull_or_check_results(self):
+        saved = ({"code": target("code"), "wiki": target("wiki")}, {"code": 3, "wiki": 3},
+                 {"url": "https://github.com/team/code/issues/8"})
+        merged = {"state": "merged", "checks": "FAILURE"}
+        unreadable = Problem("pr_identity", "다른 저장소")
+        moved = Problem("pr_remote_changed", "원격 주소 변경")
+
+        def check(code, wiki):
+            with patch.object(sync.records, "read", return_value=saved), \
+                    patch.object(sync, "_observe", side_effect=[code, wiki]), \
+                    patch.object(sync, "_issue", side_effect=Problem("issues_disabled", "이슈 기능이 꺼져 있습니다.")):
+                result, exit_code = sync._check(None, None, 1)
+            self.assertEqual((exit_code, result["status"], result["issue_reason"]), (3, "incomplete", "issues_disabled"))
+            self.assertNotIn(saved[2]["url"], json.dumps(result))
+            self.assertIn("이슈 기능", result["message"])
+            return result
+
+        result = check(merged, merged)
+        self.assertEqual(result["reason"], "issues_disabled")
+        self.assertEqual(result["pulls"], {"code": merged, "wiki": merged})
+        self.assertIn("병합", result["message"])
+        self.assertIn("CI 실패", result["message"])
+        self.assertNotIn("변경된 PR", result["message"])
+
+        result = check(merged, unreadable)
+        self.assertEqual(result["pulls"]["code"], merged)
+        self.assertEqual(result["pulls"]["wiki"]["reason"], "pr_identity")
+        self.assertIn("다른 저장소", result["message"])
+
+        result = check(moved, unreadable)
+        self.assertIn("원격 주소 변경", result["message"])
+        self.assertIn("다른 저장소", result["message"])
 
     def test_reconciliation_does_not_guess_between_matching_pull_requests(self):
         side = target("code")

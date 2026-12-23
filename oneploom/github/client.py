@@ -8,7 +8,7 @@ import subprocess
 from ..errors import Problem
 
 
-def graphql(query, variables):
+def graphql(query, variables, *, check_data=None):
     # 작업 사본 안의 동명 실행 파일과 셸, 인자/디버그 로그로의 본문 전달을 피한다.
     home = Path(os.environ.get("SystemRoot", "C:/Windows"))
     # Windows의 실행 파일 검색이 현재 폴더를 PATH보다 먼저 확인하는 경우를 피한다.
@@ -24,12 +24,18 @@ def graphql(query, variables):
         response = subprocess.run(
             [gh, "api", "graphql", "--hostname", "github.com", "--input", "-"],
             input=json.dumps({"query": query, "variables": variables}).encode("utf-8"),
-            capture_output=True, cwd=home, env=env, check=True, timeout=30,
+            capture_output=True, cwd=home, env=env, check=False, timeout=30,
         )
         result = json.loads(response.stdout)
-        if result.get("errors") or not isinstance(result.get("data"), dict):
+        data = result.get("data")
+        if not isinstance(data, dict):
             raise ValueError("incomplete response")
-        return result["data"]
+        # gh는 조회 오류와 확인된 필드를 함께 보낼 수 있다. 실패 사유만 구별하고 부분 결과는 반환하지 않는다.
+        if check_data is not None:
+            check_data(data)
+        if response.returncode or result.get("errors"):
+            raise ValueError("incomplete response")
+        return data
     except (subprocess.SubprocessError, OSError, ValueError, AttributeError) as error:
         raise Problem("github_unavailable", "GitHub 응답을 확인하지 못했습니다. gh auth status와 저장소 권한, "
                       "연결을 확인한 뒤 요청한 작업의 실제 결과부터 조회하세요.", 3) from error

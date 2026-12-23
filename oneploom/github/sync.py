@@ -130,7 +130,9 @@ def _ci_guidance(checks):
             return "CI 미확인. 해당 PR에 필요한 검사가 있는지와 실행 결과를 확인하세요."
 
 
-def _report(work, results, issue, *, interrupted=None):
+def _report(work, results, issue, *, interrupted=None, lookup_errors=None):
+    lookup_errors = lookup_errors or {}
+    issue_failure = lookup_errors.get("issue")
     states = {item["state"] for item in results.values()}
     next_step = f"oneploom git pr --check {work} --json"
     if interrupted or states.intersection({"changed", "unconfirmed", "closed"}):
@@ -146,46 +148,56 @@ def _report(work, results, issue, *, interrupted=None):
         status = "review"
         message = "열린 PR을 확인했습니다. 변경 내용과 검사 결과를 검토하세요."
     lines = [message]
-    if issue:
+    if issue_failure:
+        status = "incomplete"
+        lines.append(f"연결한 이슈의 마감 여부를 확인하지 못했습니다. {issue_failure}")
+        issue = None
+    elif issue:
         lines.append("연결한 이슈  " + issue["url"])
     for role, pr in results.items():
         label = "코드" if role == "code" else "WIKI"
         lines.append(f"{label} {pr['state']} {pr.get('url', '')}  검토 {pr.get('review') or '미확인'}")
-        if pr["state"] in ("open", "merged"):
+        if role in lookup_errors:
+            lines.append(f"  {label} PR 조회 실패. {lookup_errors[role]}")
+        elif pr["state"] in ("open", "merged"):
             lines.append(f"  {label} {_ci_guidance(pr.get('checks'))}")
     if interrupted:
         lines.append(str(interrupted))
-    if not interrupted and "unconfirmed" in states and states.intersection({"merged", "open"}):
+    elif not lookup_errors and "unconfirmed" in states and states.intersection({"merged", "open"}):
         lines.append(f"누락된 PR이 확인되면 기존 작업 {work}에서 해당 저장소만 이어서 요청하세요.")
     lines.append("상태 확인  " + next_step)
     result = {"operation": "git.pr", "status": status, "work": work, "pulls": results, "issue": issue,
               "message": "\n".join(lines)}
-    if interrupted:
-        result["reason"] = interrupted.reason
+    if interrupted or lookup_errors:
+        result["reason"] = (interrupted or next(iter(lookup_errors.values()))).reason
+    if issue_failure:
+        result["issue_reason"] = issue_failure.reason
     return result, 3 if status in ("partial", "incomplete") else 0
 
 
 def _check(root, base, work):
     targets, numbers, issue = records.read(base, work)
     results = {}
-    failure = None
+    errors = {}
     for role, target in targets.items():
         try:
             results[role] = _observe(root, role, target, numbers[role])
         except Problem as error:
             results[role] = {"state": "unconfirmed", "reason": error.reason}
-            failure = error
+            errors[role] = error
     if issue:
         try:
             current, _ = _issue(root, issue, content=False)
             if current != issue:
                 raise Problem("pr_issue_changed", "원격 이슈 또는 공개 범위가 달라졌습니다. 현재 연결을 확인하세요.", 3)
         except Problem as error:
-            failure = error
-    if not failure and numbers.get("reason") and any(r["state"] == "unconfirmed" for r in results.values()):
-        failure = Problem(numbers["reason"], "이 사본의 PR 전송 기록이 불완전합니다. 같은 요청을 반복하지 말고 "
-                          "GitHub에서 해당 브랜치의 열린 PR과 닫힌 PR을 확인하세요.", 3)
-    return _report(work, results, issue, interrupted=failure)
+            errors["issue"] = error
+    history_error = None
+    if numbers.get("reason") and any(pr["state"] == "unconfirmed" and role not in errors
+                                    for role, pr in results.items()):
+        history_error = Problem(numbers["reason"], "이 사본의 PR 전송 기록이 불완전합니다. 같은 요청을 반복하지 말고 "
+                                "GitHub에서 해당 브랜치의 열린 PR과 닫힌 PR을 확인하세요.", 3)
+    return _report(work, results, issue, interrupted=history_error, lookup_errors=errors)
 
 
 def _publish(root, base, targets, contents, existing, issue):

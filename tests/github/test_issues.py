@@ -3,6 +3,7 @@
 from io import StringIO
 import json
 import os
+from subprocess import CompletedProcess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -20,6 +21,37 @@ REPO = {"id": "repo", "nameWithOwner": "team/code", "visibility": "PUBLIC", "isA
 REQUEST = {"repo": "team/code", "role": "code", "title": "[Change] title", "body": "## Goal\nDetails"}
 ISSUE = {"id": "issue", "number": 3, "url": "https://github.com/team/code/issues/3",
          "title": REQUEST["title"], "body": REQUEST["body"], "author": {"login": "author"}, "state": "OPEN"}
+
+
+class ResponseTests(unittest.TestCase):
+    def test_issue_settings_explain_a_failed_lookup_but_never_make_it_succeed(self):
+        disabled = dict(REPO, hasIssuesEnabled=False, issue=None)
+        cases = (
+            (disabled, 1, True, "issues_disabled"),
+            (disabled, 0, False, "issues_disabled"),
+            (dict(disabled, nameWithOwner="other/code"), 1, True, "issue_repository"),
+            (dict(REPO, hasIssuesEnabled=None, issue=ISSUE), 0, False, "issue_repository"),
+            (dict(REPO, issue=ISSUE), 0, True, "github_unavailable"),
+            (dict(REPO, issue=ISSUE), 1, False, "github_unavailable"),
+            (dict(REPO, issue=None), 0, False, "issue_missing"),
+        )
+        with patch.object(client.os, "get_exec_path", return_value=[os.getcwd()]), \
+                patch.object(client.Path, "is_file", return_value=True), patch.object(client.subprocess, "run") as run:
+            for repo, code, errors, reason in cases:
+                with self.subTest(code=code, reason=reason):
+                    response = {"data": {"repository": repo}}
+                    if errors:
+                        response["errors"] = [{"message": "remote details"}]
+                    run.return_value = CompletedProcess([], code, json.dumps(response).encode())
+                    with self.assertRaises(Problem) as error:
+                        issues.lookup("team/code", 3)
+                    self.assertEqual(error.exception.reason, reason)
+                    self.assertNotIn("remote details", str(error.exception))
+            reply = {"data": {"repository": dict(REPO, issue=ISSUE)}}
+            run.return_value = CompletedProcess([], 0, json.dumps(reply).encode())
+            self.assertEqual(issues.lookup("team/code", 3)["issue"], ISSUE)
+            self.assertEqual(run.call_count, len(cases) + 1)
+            self.assertIn("hasIssuesEnabled", json.loads(run.call_args.kwargs["input"])["query"])
 
 
 class TemplateTests(unittest.TestCase):

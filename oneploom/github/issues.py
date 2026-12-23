@@ -32,7 +32,7 @@ query($owner:String!, $name:String!) {
 LOOKUP = """
 query($owner:String!, $name:String!, $number:Int!, $content:Boolean!) {
   repository(owner:$owner, name:$name) {
-    id nameWithOwner visibility isArchived
+    id nameWithOwner visibility isArchived hasIssuesEnabled
     issue(number:$number) { id number state url title @include(if:$content) body @include(if:$content) }
   }
 }
@@ -67,16 +67,22 @@ def _request(source, stream):
         raise Problem("issue_input", "대상 role과 repo, 새 이슈의 title 또는 기존 이슈의 number를 확인하세요.", 2) from error
 
 
-def _verify(repo, name):
-    if not repo or repo["nameWithOwner"].casefold() != name.casefold() or repo["isArchived"]:
-        raise Problem("issue_repository", "대상 저장소와 접근 권한, 보관 상태를 확인하세요.", 3)
+def _query(name, query, **variables):
+    def check_repository(data):
+        repo = data.get("repository")
+        if (not isinstance(repo, dict) or (repo.get("nameWithOwner") or "").casefold() != name.casefold()
+                or repo.get("isArchived") is not False or type(repo.get("hasIssuesEnabled")) is not bool):
+            raise Problem("issue_repository", "대상 저장소와 접근 권한, 보관 상태를 확인하세요.", 3)
+        if not repo["hasIssuesEnabled"]:
+            raise Problem("issues_disabled", "저장소의 이슈 기능이 꺼져 있습니다. 팀의 이슈 관리 위치를 확인하세요.", 3)
+
+    owner, repo = name.split("/")
+    return client.graphql(query, {"owner": owner, "name": repo, **variables}, check_data=check_repository)
 
 
 def lookup(name, number, *, content=False):
-    owner, repo = name.split("/")
-    result = client.graphql(LOOKUP, {"owner": owner, "name": repo, "number": number, "content": content})["repository"]
-    _verify(result, name)
-    if not result["issue"] or result["issue"]["number"] != number:
+    result = _query(name, LOOKUP, number=number, content=content)["repository"]
+    if not result.get("issue") or result["issue"]["number"] != number:
         raise Problem("issue_missing", "이슈 번호와 접근 권한을 확인하세요.", 3)
     return result
 
@@ -145,12 +151,8 @@ def _result(issue, *, status="existing"):
 
 
 def _create(root, base, name, data, approval, *, structured=False):
-    owner, repo_name = name.split("/")
-    info = client.graphql(PREPARE, {"owner": owner, "name": repo_name})
+    info = _query(name, PREPARE)
     repo = info["repository"]
-    _verify(repo, name)
-    if not repo["hasIssuesEnabled"]:
-        raise Problem("issues_disabled", "이슈가 비활성 상태입니다. 팀에서 사용하는 접수 위치를 확인하세요.", 3)
     draft, template = _draft(repo, data)
     key = hashlib.sha256(json.dumps([repo["id"], draft["title"].casefold()]).encode()).hexdigest()
     number = _current(repo, info["viewer"]["login"], draft, records.issue_number(base, key))
