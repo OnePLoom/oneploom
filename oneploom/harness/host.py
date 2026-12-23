@@ -16,6 +16,8 @@ def registrations(root, items, *, require_trust):
         event = events.get(item["eventName"].casefold(), item["eventName"])
         if item["handlerType"] != "command" or not hooks.recovery(event, item["command"]):
             continue
+        if not isinstance(item["isManaged"], bool) or not isinstance(item.get("async", False), bool):
+            raise ValueError("hook flags")
         if item["isManaged"] or Path(item["sourcePath"]) not in paths:
             raise hooks.conflict(event, "프로젝트 밖의 설정이나 관리 정책에도 같은 복구가 있습니다.")
         if item["enabled"] is not True or item.get("async"):
@@ -27,15 +29,27 @@ def registrations(root, items, *, require_trust):
     return registered
 
 
+def _hook_flag(settings, name):
+    """설정이 없는 경우와 설정의 형식을 확인할 수 없는 경우를 구분한다."""
+    if settings is None:
+        return None
+    if not isinstance(settings, dict):
+        raise ValueError(name)
+    value = settings.get(name)
+    if value is not None and not isinstance(value, bool):
+        raise ValueError(name)
+    return value
+
+
 def check_installation(command, root, arguments, expected):
     """최초 분석과 적용 때만 기존 등록과 충돌을 확인한다. 처리기는 실행하지 않는다."""
     try:
         with MetadataSession(command, root, arguments=arguments) as host:
             config = host.request("config/read", {"cwd": str(root), "includeLayers": False})["config"]
-            if (config.get("features") or {}).get("hooks") is False:
+            if _hook_flag(config.get("features"), "hooks") is False:
                 raise hooks.conflict("Codex", "현재 설정에서 훅을 꺼 두었습니다.")
-            policy = host.request("configRequirements/read", {})["requirements"] or {}
-            if policy.get("allowManagedHooksOnly"):
+            policy = host.request("configRequirements/read")["requirements"]
+            if _hook_flag(policy, "allowManagedHooksOnly") is True:
                 raise hooks.conflict("Codex", "관리자가 지정한 훅만 허용됩니다. 관리자에게 프로젝트 훅 정책을 확인하세요.")
             entries = registrations(root, listing(host, root, "hooks"), require_trust=False)
             if hooks.missing(entries) != (expected or {}):
@@ -53,10 +67,11 @@ def check_installation(command, root, arguments, expected):
         return [event for event, items in entries.items() if any(item.get("trustStatus") != "trusted" for item in items)]
     except Problem as error:
         if error.reason.startswith("codex_query_"):
-            raise Problem("harness_host_unverified", "현재 Codex 설정으로 설치 전후의 훅과 스킬을 조회할 수 없습니다. "
-                          "사용 중인 CLI에서 선택한 프로필로 사전 조회가 가능한지 확인하세요. "
-                          "다른 프로필을 대신 사용하지 않습니다.", 3) from error
+            raise Problem("harness_host_unverified", "선택한 프로필에서 Codex 설정이나 등록 정보를 조회할 수 없습니다. "
+                          "현재 CLI가 이 프로필의 조회를 지원하는지 확인하세요. 같은 프로필로 Codex를 열면 "
+                          "/hooks와 /skills에서 등록 상태를 확인할 수 있습니다.", 3) from error
         raise
     except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
-        raise Problem("harness_host_unverified", "프로젝트 설정과 Codex가 읽은 복구 조건을 대조할 수 없습니다. "
-                      "프로젝트 신뢰, /hooks와 /skills의 출처 및 설정 오류를 확인한 뒤 init을 다시 실행하세요.", 3) from error
+        raise Problem("harness_host_unverified", "Codex의 훅 설정과 프로젝트의 설치 내용을 대조할 수 없습니다. "
+                      "프로젝트 신뢰와 설정 오류를 확인하세요. 같은 프로필의 Codex에서 /hooks와 /skills를 열어 "
+                      "등록된 항목의 출처와 활성 상태를 확인하세요.", 3) from error

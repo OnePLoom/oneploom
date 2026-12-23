@@ -11,6 +11,7 @@ from oneploom.codex.discovery import CodexInstallation, InstallationKind
 from oneploom.codex.metadata import MetadataSession, resolve_session
 from oneploom.codex.options import RuntimeOptions
 from oneploom.errors import Problem
+from oneploom.harness import host
 
 
 SERVER = '''
@@ -23,6 +24,9 @@ for line in sys.stdin:
     if 'id' not in request:continue
     method=request['method']
     if method=='initialize':
+        if scenario.get('behavior')=='boolean-id':
+            print(json.dumps({'id':True,'result':{}}),flush=True)
+            continue
         if scenario.get('stable_only') and request['params'].get('capabilities',{}).get('experimentalApi'):
             print(json.dumps({'id':request['id'],'error':{'code':-32600,'message':'experimental API not accepted'}}),flush=True)
             continue
@@ -31,7 +35,7 @@ for line in sys.stdin:
     elif method=='thread/list':
         pages=scenario['pages'];index=int(request['params'].get('cursor') or 0)
         result=pages[index]
-    else:result={}
+    else:result=scenario.get('responses',{}).get(method,{})
     behavior=scenario.get('behavior') if method!='initialize' else None
     if behavior=='close':sys.exit(0)
     if behavior=='timeout':time.sleep(60)
@@ -81,6 +85,18 @@ class MetadataTests(unittest.TestCase):
         requests = self.requests()
         self.assertEqual([r['method'] for r in requests], ["initialize", "initialized", "thread/read"])
         self.assertEqual(requests[-1]['params'], {"threadId": self.id, "includeTurns": False})
+
+    def test_installation_omits_params_only_for_the_policy_query(self):
+        self.save(responses={"config/read": {"config": {}},
+                             "configRequirements/read": {"requirements": {"allowManagedHooksOnly": True}}})
+        with self.assertRaises(Problem) as denied:
+            host.check_installation(self.installation.command, self.root, (), {})
+        self.assertEqual(denied.exception.reason, "hooks_conflict")
+        settings, policy = self.requests()[2:]
+        self.assertEqual(settings["method"], "config/read")
+        self.assertEqual(settings["params"], {"cwd": str(self.root), "includeLayers": False})
+        self.assertEqual(policy["method"], "configRequirements/read")
+        self.assertNotIn("params", policy)
 
     def test_stable_server_supports_id_and_name_without_experimental_opt_in(self):
         self.save(stable_only=True, thread=self.thread,
@@ -141,6 +157,7 @@ class MetadataTests(unittest.TestCase):
     def test_failed_closed_and_unexpected_protocol_never_become_success(self):
         for behavior, reason in (("close", "codex_query_failed"), ("invalid", "codex_query_invalid"),
                                  ("request", "codex_query_requires_action"), ("wrong-id", "codex_query_invalid"),
+                                 ("boolean-id", "codex_query_invalid"),
                                  ("error", "codex_query_unsupported")):
             with self.subTest(behavior=behavior):
                 self.save(behavior=behavior, thread=self.thread)
