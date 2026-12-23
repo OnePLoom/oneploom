@@ -164,10 +164,27 @@ class HostTests(unittest.TestCase):
                         host.check_installation(("codex",), self.root, (), expected)
                     self.assertEqual(caught.exception.reason, "harness_host_unverified")
 
+    def test_unreadable_registration_cannot_hide_among_valid_entries(self):
+        expected = hooks.missing({"SessionStart": [self.entry]})
+        self.registered_host()
+        hook = dict(self.entry, command="echo ready", extra=True)
+        skill = {"name": "team-docs", "path": "other/SKILL.md", "enabled": True}
+        self.hook_list["hooks"] = [self.entry, hook]
+        self.skill_list["skills"] = [skill]
+        self.assertEqual(host.check_installation(("codex",), self.root, (), expected), [])
+
+        for item, changes in ((hook, {"handlerType": None, "command": self.entry["command"]}),
+                              (hook, {"command": " "}), (skill, {"name": []}), (skill, {"path": ""})):
+            with self.subTest(changes=changes), patch.dict(item, changes):
+                with self.assertRaises(Problem) as caught:
+                    host.check_installation(("codex",), self.root, (), expected)
+                self.assertEqual(caught.exception.reason, "harness_host_unverified")
+
     def test_registration_flags_must_be_booleans(self):
         expected = hooks.missing({"SessionStart": [self.entry]})
         skill = {"name": "oneploom-docs", "path": str(self.root / bundle.BASE_SKILLS["docs"]), "enabled": True}
-        other = {"eventName": "sessionStart", "handlerType": "prompt", "enabled": True, "extra": "new"}
+        other = {**self.entry, "handlerType": "prompt", "extra": "new"}
+        del other["command"]
         self.registered_host()
         self.hook_list["hooks"] = [other, self.entry]
         self.skill_list["skills"] = [skill]

@@ -16,8 +16,6 @@ def registrations(root, items, *, require_trust):
         event = events.get(item["eventName"].casefold(), item["eventName"])
         if item["handlerType"] != "command" or not hooks.recovery(event, item["command"]):
             continue
-        if not isinstance(item["isManaged"], bool) or not isinstance(item.get("async", False), bool):
-            raise ValueError("hook flags")
         if item["isManaged"] or Path(item["sourcePath"]) not in paths:
             raise hooks.conflict(event, "프로젝트 밖의 설정이나 관리 정책에도 같은 복구가 있습니다.")
         if item["enabled"] is not True or item.get("async"):

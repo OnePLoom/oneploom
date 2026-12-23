@@ -187,6 +187,26 @@ def resolve_session(installation, root, selected, options):
         return actual
 
 
+def _check_registration(category, item):
+    """항목을 거르기 전에 등록을 구별하고 사용 여부를 판단할 값부터 확인한다."""
+    if not isinstance(item, dict) or not isinstance(item.get("enabled"), bool):
+        raise ValueError(category)
+    if category == "skills":
+        fields = ("name", "path")
+    else:
+        fields = ("eventName", "handlerType", "sourcePath", "trustStatus")
+        if not isinstance(item.get("isManaged"), bool):
+            raise ValueError(category)
+        if item.get("matcher") is not None and not isinstance(item["matcher"], str):
+            raise ValueError(category)
+        if item.get("handlerType") == "command":
+            fields += ("command",)
+            if not isinstance(item.get("async", False), bool):
+                raise ValueError(category)
+    if any(not isinstance(item.get(key), str) or not item[key].strip() for key in fields):
+        raise ValueError(category)
+
+
 def listing(host, root, category):
     """요청한 폴더의 실제 등록만 받는다. 두 형식 병용 권고와 로드 실패는 구별한다."""
     params = {"cwds": [str(root)]}
@@ -197,8 +217,7 @@ def listing(host, root, category):
     if Path(entry["cwd"]) != root or entry["errors"] != [] or not isinstance(items, list):
         raise ValueError(category)
     for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("enabled"), bool):
-            raise ValueError(category)
+        _check_registration(category, item)
     # hooks/list는 경고가 없어도 빈 목록을 보낸다. skills/list에는 이 필드가 없다.
     warnings = entry["warnings"] if category == "hooks" else entry.get("warnings", [])
     if warnings != []:
