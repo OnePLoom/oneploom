@@ -123,6 +123,30 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(json.loads(self.catalog.read_bytes()), [self.root.as_posix()])
         self.assertEqual(installation.read_installation(self.root).reference(), plan["plan_ref"])
 
+    def test_host_check_after_save_keeps_catalog_and_cleanup_results(self):
+        target = self.root / "AGENTS.md"
+        target.write_bytes(b"Team settings")
+        self.catalog.parent.mkdir(exist_ok=True)
+        self.catalog.write_bytes(b"invalid")
+        proposal = replace(reviewed(self.root), settings_key=analysis.settings_key(()))
+        plan = installation.prepare(self.root, reviewed=proposal, register_project=True)
+        data = json.dumps({"plan_ref": plan.reference(), "evidence": self.evidence})
+        unverified = Problem("harness_host_unverified", "등록 미확인", 3)
+        with (patch.object(analysis, "environment", return_value=(("codex",), ())),
+              patch.object(analysis.host, "check_installation", side_effect=[None, unverified]),
+              patch.object(editing, "prepared_file_removal", side_effect=Problem("file_busy", "busy"))):
+            code, out = self.invoke(["init", "--apply", "--input", "-", "--json"], data)
+        result = json.loads(out)
+        self.assertEqual((code, result["stage"], result["status"], result["reason"]),
+                         (3, "host", "needs_input", unverified.reason))
+        self.assertEqual(result["catalog"]["reason"], "invalid_project_catalog")
+        self.assertEqual(result["cleanup"], "pending")
+        self.assertIn("projects add --project", result["message"])
+        self.assertIn("oneploom을 다시 실행", result["message"])
+        self.assertEqual(self.catalog.read_bytes(), b"invalid")
+        self.assertTrue(target.read_bytes().startswith(b"Team settings"))
+        self.assertTrue(installation.read_installation(self.root).completed)
+
     def test_missing_handler_warns_without_stopping_the_conversation_or_creating_files(self):
         before = self.files()
         for mode in ("pre-compact", "post-compact", "session-start"):

@@ -55,10 +55,24 @@ def ensure_connection(root, stream, output):
     return (resume_connection(root), 0) if code == 0 else (None, code)
 
 
-def _ready(result, message, retained):
+def _installation_result(result, message, retained, *, host_error=None):
+    """저장 후 Codex 등록, 프로젝트 목록, 임시 파일 정리 결과를 함께 알린다."""
+    catalog = result.get("catalog", {})
+    if catalog.get("status") == "ready":
+        message += " 사용자 프로젝트 목록에 등록했습니다."
+    elif catalog.get("status") == "incomplete":
+        message += (" 목록 등록은 확인하지 못했습니다. " + catalog["message"] +
+                    " 프로젝트 폴더에서 oneploom projects add --project . 으로 다시 등록하세요. "
+                    "목록 없이도 이 폴더에서 oneploom으로 시작할 수 있습니다.")
     if retained:
         result.update(cleanup="pending", cleanup_reasons=retained)
         message += " 작업용 사본은 보존했습니다. 다음 하네스 준비 때 정리만 다시 확인합니다."
+    if host_error is not None:
+        return result | {"stage": "host", "status": "needs_input", "reason": host_error.reason,
+                         "message": message.strip()}, 3
+    if catalog.get("status") == "incomplete":
+        return result | {"status": "error", "stage": "catalog", "reason": catalog["reason"],
+                         "message": message.strip()}, 1
     return result | {"status": "ready", "message": message.strip()}, 0
 
 
@@ -124,7 +138,7 @@ def run(root, args, stream, output, *, connected=False):
         raise Problem("harness_plan_changed", "현재 프로젝트의 준비한 plan_ref와 입력이 다릅니다. init --preview로 확인해 주세요.", 3)
     if plan.completed:
         retained = () if args.prepare else retry_copies(root, plan.review.db_id, plan.pending)
-        return _ready(result, "기존 하네스 적용본을 재사용합니다. 사용자 편집을 갱신하지 않았습니다.", retained)
+        return _installation_result(result, "기존 하네스 적용본을 재사용합니다. 사용자 편집은 그대로 유지합니다.", retained)
     if scope["request"].get("register_project"):
         result["register_project"] = True
     if args.prepare:
@@ -190,6 +204,8 @@ def run(root, args, stream, output, *, connected=False):
             if not agreed:
                 return result | {"status": "cancelled", "message": "하네스 적용을 취소했습니다. 기록과 현재 파일을 보존했습니다."}, 4
             evidence = {"channel": "terminal", "response": response}
+    if "catalog" in applied:
+        result["catalog"] = applied["catalog"]
     message = ""
     if not scope["request"].get("extension"):
         message = ("하네스 파일을 준비하고 다시 읽어 확인했습니다. Codex에서 프로젝트 신뢰와 /hooks의 "
@@ -203,15 +219,12 @@ def run(root, args, stream, output, *, connected=False):
                 message += f" Codex /hooks에서 {', '.join(pending)}의 출처와 명령을 확인하고 신뢰 여부를 직접 결정하세요."
             message += " 실제 이벤트 실행은 아직 확인하지 않았습니다."
         except Problem as error:
-            return result | {"stage": "host", "status": "needs_input", "reason": error.reason,
-                             "message": "파일은 저장했습니다. Codex의 실제 등록을 확인하지 못했습니다. " + str(error)}, 3
+            message = ("하네스 파일은 저장했습니다. " + str(error) +
+                       " 이 폴더에서 같은 옵션으로 oneploom을 다시 실행하면 재설치 없이 이어갑니다.")
+            return _installation_result(result, message, applied.get("retained"), host_error=error)
     if scope["request"].get("explainers"):
         message += (" 설명 스킬을 준비했습니다. Codex에서 $oneploom-explain 뒤에 주제와 독자를 알려 주세요. "
                     "WIKI 문서는 요청할 때만 작성합니다.")
-    if "catalog" in applied:
-        result["catalog"] = applied["catalog"]
-        if applied["catalog"]["status"] == "ready":
-            message += " 사용자 프로젝트 목록에 등록했습니다."
     if not scope["request"].get("extension") and not args.json and not args.apply and stream.isatty():
         from .git import offer
         try:
@@ -221,13 +234,7 @@ def run(root, args, stream, output, *, connected=False):
             # 선택 기능 하나가 기본 하네스의 적용과 대화 시작을 무효화하지 않는다.
             result["git"] = {"status": "incomplete", "reason": error.reason}
             message += f" Git 자동화는 미완료입니다. {error} oneploom git on으로 다시 확인하세요."
-    if result.get("catalog", {}).get("status") == "incomplete":
-        message += (" 목록 등록은 확인하지 못했습니다. " + result["catalog"]["message"] +
-                    " 프로젝트 폴더에서 oneploom projects add --project . 으로 다시 등록하세요. "
-                    "목록 없이도 이 폴더에서 oneploom으로 시작할 수 있습니다.")
-        return result | {"status": "error", "stage": "catalog", "reason": result["catalog"]["reason"],
-                         "message": message.strip()}, 1
-    return _ready(result, message, applied.get("retained"))
+    return _installation_result(result, message, applied.get("retained"))
 
 
 def ensure_harness(root, stream, output, *, codex_path=None, arguments=()):
