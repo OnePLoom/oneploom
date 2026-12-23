@@ -124,7 +124,8 @@ def review(target, pr):
         state = "unconfirmed"
     else:
         state = pr["state"].lower()
+    # 다른 버전도 PR 번호와 현재 커밋은 알려 주되, 그 버전의 승인과 검사를 이 작업에 귀속하지 않는다.
     return {"number": pr["number"], "url": url, "state": state, "draft": pr["isDraft"],
-            "sha": pr["headRefOid"], "base_sha": pr["baseRefOid"], "merge_sha": merge_oid,
-            "review": pr["reviewDecision"], "mergeability": pr["mergeStateStatus"],
-            "checks": (commit["statusCheckRollup"] or {}).get("state")}
+            "sha": pr["headRefOid"], "base_sha": pr["baseRefOid"], "merge_sha": merge_oid if same else None,
+            "review": pr["reviewDecision"] if same else None, "mergeability": pr["mergeStateStatus"] if same else None,
+            "checks": (commit["statusCheckRollup"] or {}).get("state") if same else None}
