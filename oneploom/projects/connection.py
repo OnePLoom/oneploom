@@ -26,7 +26,7 @@ def resolve_connection(root: Path, settings: dict) -> Connection:
         wiki = candidate.resolve(strict=True)
         check_local_path(wiki)
         if not wiki.is_dir():
-            raise Problem("invalid_wiki", "등록한 WIKI 위치가 디렉토리가 아닙니다.")
+            raise Problem("invalid_wiki", "WIKI 경로가 폴더를 가리키지 않습니다. 문서를 보관할 폴더를 선택해 주세요.", 3)
         if wiki == root or wiki.is_relative_to(root / LOCAL_DIRECTORY):
             raise Problem("invalid_wiki", "프로젝트 루트나 OnepLoom의 개인 상태 폴더는 WIKI로 연결하지 않습니다. 문서를 보관한 폴더를 선택해 주세요.", 3)
     except FileNotFoundError as error:

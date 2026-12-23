@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from oneploom.errors import Problem
 from oneploom.projects.connection import resolve_connection
+from oneploom.projects.suggestions import first_wiki
 
 
 @unittest.skipUnless(os.name == "nt", "실제 Windows 파일과 경로 검사")
@@ -34,6 +35,31 @@ class ConnectionTests(unittest.TestCase):
     def junction(self, link, target):
         result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_first_suggestion_distinguishes_location_hints_from_unrelated_links(self):
+        docs = self.root / "docs"
+        local = "[위키]( <문서 WIKI/원문.md> )"
+        build = "[빌드](https://example.invalid/build)"
+        for name, text, expected in (
+            ("README.md", "외부 WIKI를 사용합니다.", None),
+            ("README.md", f"External wiki. {build}", None),
+            ("AGENTS.override.md", "WIKI는 [여기](../manual)에 있습니다.", None),
+            ("README.md", f"별도 위키를 사용합니다. {local}", None),
+            ("README.md", "WIKI는 [이곳](../team)에 있습니다. [참여](<문서 WIKI/원문.md>)", None),
+            ("README.md", "[외부 WIKI](<문서 WIKI/원문.md>)", None),
+            ("README.md", f"{local} {build}", self.wiki),
+            ("AGENTS.md", "작업할 때 WIKI를 참고하세요.", docs),
+            ("README.md", "Wikipedia, wikiClient", docs),
+        ):
+            with self.subTest(name=name, text=text):
+                guide = self.root / name
+                guide.write_text(text, encoding="utf8")
+                choice = first_wiki(self.root, project_only=True)
+                guide.unlink()
+                self.assertEqual(choice.suggested, expected)
+                self.assertEqual(choice.create, expected == docs)
+        self.assertFalse(docs.exists())
+        self.assertFalse((self.root / ".oneploom").exists())
 
     def test_internal_wiki_uses_saved_path_without_project_configuration(self):
         before = self.snapshot()
@@ -79,6 +105,7 @@ class ConnectionTests(unittest.TestCase):
             with self.subTest(target=target), self.assertRaises(Problem) as caught:
                 resolve_connection(self.root, {"wiki_path": str(target)})
             self.assertEqual(caught.exception.reason, "invalid_wiki")
+            self.assertEqual(caught.exception.code, 3)
 
     def test_junction_uses_actual_location_for_internal_and_external_wiki(self):
         external = self.base / "external"
