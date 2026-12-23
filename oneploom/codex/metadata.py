@@ -199,7 +199,8 @@ def listing(host, root, category):
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("enabled"), bool):
             raise ValueError(category)
-    warnings = entry.get("warnings", [])
+    # hooks/list는 경고가 없어도 빈 목록을 보낸다. skills/list에는 이 필드가 없다.
+    warnings = entry["warnings"] if category == "hooks" else entry.get("warnings", [])
     if warnings != []:
         directory = root / ".codex"
         sources = {directory / "hooks.json", directory / "config.toml"}

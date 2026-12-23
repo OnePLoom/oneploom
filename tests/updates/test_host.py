@@ -24,8 +24,19 @@ class HostVerificationTests(unittest.TestCase):
         self.enterContext(patch.object(host, "discover_codex"))
         self.enterContext(patch.object(host, "load_connection"))
         session = self.enterContext(patch.object(host, "MetadataSession"))
-        session.return_value.__enter__.return_value.request.return_value = {
-            "data": [{"cwd": str(self.root), "errors": [], "hooks": self.items, "skills": []}]}
+        self.hook_list = {"cwd": str(self.root), "errors": [], "hooks": self.items, "warnings": []}
+        replies = {"hooks/list": {"data": [self.hook_list]},
+                   "skills/list": {"data": [{"cwd": str(self.root), "errors": [], "skills": []}]}}
+        session.return_value.__enter__.return_value.request.side_effect = lambda method, *_: replies[method]
+
+    def test_incomplete_hook_report_stops_update_and_detach(self):
+        del self.hook_list["warnings"]
+        for operation in (OPERATION, DETACH):
+            self.plan.operation = operation
+            with self.subTest(operation=operation):
+                with self.assertRaises(Problem) as caught:
+                    host.verify_host(self.root, self.plan, previous=True)
+                self.assertEqual(caught.exception.reason, "update_host_unverified")
 
     def test_update_requires_all_cases_and_checks_owned_source(self):
         for previous in (True, False):
