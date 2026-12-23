@@ -90,9 +90,10 @@ class HostTests(unittest.TestCase):
             reader.request.return_value = {"data": [response]}
             loaded = listing(reader, self.root, "hooks")
             self.assertNotIn("SessionStart", hooks.missing(host.registrations(self.root, loaded, require_trust=True)))
-            for changes in ({"hooks": items[:1]}, {"warnings": [advisory, "other"]}, {"errors": ["wrong"]}):
+            for changes in ({"hooks": items[:1]}, {"warnings": [advisory, "other"]}, {"errors": ["wrong"]},
+                            {"warnings": ""}, {"errors": False}):
                 reader.request.return_value = {"data": [dict(response, **changes)]}
-                with self.assertRaises(ValueError):
+                with self.subTest(changes=changes), self.assertRaises(ValueError):
                     listing(reader, self.root, "hooks")
 
     def test_preflight_checks_same_name_and_other_sources_without_running_commands(self):
@@ -126,6 +127,40 @@ class HostTests(unittest.TestCase):
             with self.assertRaisesRegex(Problem, "프로필"):
                 host.check_installation(("codex",), self.root, ("--profile=team",), {})
             session.assert_called_once_with(("codex",), self.root, arguments=("--profile=team",))
+
+    def test_missing_optional_settings_and_unreadable_policy_are_distinct(self):
+        with patch("oneploom.harness.host.MetadataSession") as session:
+            reader = session.return_value.__enter__.return_value
+            expected = hooks.missing({})
+            empty = {"data": [{"cwd": str(self.root), "errors": [], "hooks": [], "skills": []}]}
+            for policy in (None, {}, {"allowManagedHooksOnly": False, "extra": True}):
+                with self.subTest(policy=policy):
+                    reader.request.side_effect = [{"config": {}}, {"requirements": policy}, empty, empty]
+                    self.assertEqual(host.check_installation(("codex",), self.root, (), expected), [])
+            for features, policy in (([], None), ({"hooks": 0}, None), (None, []),
+                                     (None, {"allowManagedHooksOnly": 0})):
+                with self.subTest(features=features, policy=policy):
+                    reader.request.side_effect = [{"config": {"features": features}},
+                                                  {"requirements": policy}, empty, empty]
+                    with self.assertRaises(Problem) as caught:
+                        host.check_installation(("codex",), self.root, (), expected)
+                    self.assertEqual(caught.exception.reason, "harness_host_unverified")
+
+    def test_registration_flags_must_be_booleans(self):
+        expected = hooks.missing({"SessionStart": [self.entry]})
+        skill = {"name": "oneploom-docs", "path": str(self.root / bundle.BASE_SKILLS["docs"]), "enabled": True}
+        other = {"eventName": "sessionStart", "handlerType": "prompt", "enabled": True, "extra": "new"}
+        with patch("oneploom.harness.host.MetadataSession") as session:
+            reader = session.return_value.__enter__.return_value
+            reader.request.return_value = {"config": {}, "requirements": None, "data": [
+                {"cwd": str(self.root), "errors": [], "hooks": [other, self.entry], "skills": [skill]}]}
+            self.assertEqual(host.check_installation(("codex",), self.root, (), expected), [])
+            for item, change in ((skill, {"enabled": "false"}), (self.entry, {"isManaged": 0}),
+                                 (self.entry, {"async": 0})):
+                with self.subTest(change=change), patch.dict(item, change):
+                    with self.assertRaises(Problem) as caught:
+                        host.check_installation(("codex",), self.root, (), expected)
+                    self.assertEqual(caught.exception.reason, "harness_host_unverified")
 
     def test_discovery_does_not_authorize_a_hook(self):
         items = [dict(self.entry, trustStatus="untrusted")]

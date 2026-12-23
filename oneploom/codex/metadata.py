@@ -62,10 +62,13 @@ class MetadataSession:
         except (OSError, UnicodeError) as error:
             raise Problem("codex_query_failed", "Codex 조회 연결에 요청을 전달하지 못했습니다. 설정과 기록은 보존합니다.", 3) from error
 
-    def request(self, method, params):
+    def request(self, method, params=None):
         self.sequence += 1
         identifier = self.sequence
-        self._send({"id": identifier, "method": method, "params": params})
+        message = {"id": identifier, "method": method}
+        if params is not None:
+            message["params"] = params
+        self._send(message)
         deadline = time.monotonic() + self.timeout
         while True:
             try:
@@ -85,10 +88,11 @@ class MetadataSession:
                 raise Problem("codex_query_invalid", "Codex 조회 응답 형식을 확인하지 못했습니다.", 3)
             if "method" in message and "id" in message:
                 raise Problem("codex_query_requires_action", "조회 중 별도 요청이 발생했습니다. 자동 승인하거나 대화를 대신 실행하지 않습니다.", 3)
-            if message.get("id") != identifier:
-                if "id" in message:
-                    raise Problem("codex_query_invalid", "현재 요청과 다른 Codex 조회 응답입니다.", 3)
+            if "id" not in message:
                 continue
+            # 첫 요청 번호 1과 JSON의 true는 Python에서 같은 값으로 비교된다.
+            if type(message["id"]) is not int or message["id"] != identifier:
+                raise Problem("codex_query_invalid", "현재 요청과 다른 Codex 조회 응답입니다.", 3)
             if "error" in message:
                 error = message["error"]
                 unsupported = isinstance(error, dict) and error.get("code") == -32601
@@ -190,10 +194,13 @@ def listing(host, root, category):
         params["forceReload"] = True
     entry, = host.request(category + "/list", params)["data"]
     items = entry[category]
-    if Path(entry["cwd"]) != root or entry["errors"] or not isinstance(items, list):
+    if Path(entry["cwd"]) != root or entry["errors"] != [] or not isinstance(items, list):
         raise ValueError(category)
-    warnings = entry.get("warnings") or []
-    if warnings:
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("enabled"), bool):
+            raise ValueError(category)
+    warnings = entry.get("warnings", [])
+    if warnings != []:
         directory = root / ".codex"
         sources = {directory / "hooks.json", directory / "config.toml"}
         advisory = (f"loading hooks from both {directory / 'hooks.json'} and {directory / 'config.toml'}; "
