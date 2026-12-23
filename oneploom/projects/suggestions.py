@@ -17,8 +17,9 @@ _GUIDES = ("README.md", "AGENTS.md", "AGENTS.override.md")
 _FOLDERS = {"docs", "wiki", "documentation", "문서", "위키"}
 _MARKERS = ("REQUIREMENTS.md", "map.json")
 _GUIDE_LIMIT = 64 * 1024
-_LINK = re.compile(r"\[([^\[\]\n]*)\]\(\s*<?([^>)\n]+)>?\)")
-_WIKI = re.compile(r"\bwiki\b|위키", re.I)
+_LINK = re.compile(r"\[([^\[\]\n]*)\]\(([^()\n]*)\)")
+# 한글 조사가 붙어도 영문 WIKI의 경계는 유지한다.
+_WIKI = re.compile(r"\bwiki\b|위키", re.I | re.ASCII)
 _EXTERNAL = re.compile(r"외부|별도|external|https?://|\.\.[\\/]|[a-z]:[\\/]", re.I)
 
 
@@ -47,11 +48,12 @@ def _guide_folders(root):
             uncertain = True
             continue
         for line in content.decode("utf-8-sig").splitlines():
-            links = _LINK.findall(line)
-            # 팀원이 받은 AGENTS에는 WIKI 사용법도 있다. 일반 지침은 위치 안내가 아니다.
-            if _WIKI.search(line) and not links and (name == "README.md" or _EXTERNAL.search(line)):
-                uncertain = True
-            for label, link in links:
+            linked_folder = False
+            for label, link in _LINK.findall(line):
+                # 공백과 꺾쇠를 주소와 따로 처리해 닫히지 않은 링크를 반복 탐색하지 않는다.
+                link = link.strip()
+                if link.startswith("<") and link.endswith(">"):
+                    link = link[1:-1]
                 target = link.split("#")[0].strip()
                 if not (_WIKI.search(label + " " + target) or target.lower().endswith(".md")
                         or label.casefold() in _FOLDERS):
@@ -70,6 +72,14 @@ def _guide_folders(root):
                     uncertain = True
                 else:
                     names.add(path.parts[0].casefold())
+                    linked_folder = True
+            if _WIKI.search(line):
+                # 본문에서 WIKI를 안내하면 어느 링크가 대상인지 단정하지 않는다.
+                # WIKI가 링크 안에만 있으면 화면에 보이는 설명을 남기고 다른 주소는 제외한다.
+                prose = _LINK.sub(" ", line)
+                hints = line if _WIKI.search(prose) else _LINK.sub(r"\1", line)
+                if _EXTERNAL.search(hints) or (name == "README.md" and not linked_folder):
+                    uncertain = True
     return names, uncertain
 
 
