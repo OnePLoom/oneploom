@@ -41,13 +41,17 @@ class Comparison:
     operation: str = OPERATION
     instruction_review: tuple[str, str] | None = None
 
-    def paths(self, group):
-        # 배치할 때는 고지부터, 해제할 때는 해당 묶음의 다른 파일부터 처리한다.
-        names = sorted(name for name in self.after if unit(name) == group)
-        if bundle.NOTICE in names:
-            names.remove(bundle.NOTICE)
-            names.insert(len(names) if self.operation == DETACH else 0, bundle.NOTICE)
-        return names
+    def units(self):
+        # 선택 기능도 기본 하네스의 고지를 공유한다. 해제할 때는 선택 기능부터 걷어 낸다.
+        groups = ("harness", "git", "explainers")
+        removing = self.operation == DETACH
+        for group in reversed(groups) if removing else groups:
+            names = sorted(name for name in self.after if unit(name) == group)
+            if bundle.NOTICE in names:
+                names.remove(bundle.NOTICE)
+                names.insert(len(names) if removing else 0, bundle.NOTICE)
+            if names:
+                yield group, names
 
     def details(self):
         # 중단된 요청도 같은 비교 기록을 사용한다. 각 설치의 원본은 binding에서 확인한다.

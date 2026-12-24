@@ -18,7 +18,7 @@ from .comparison import Comparison, DETACH, compare
 from .detach import compare_detach, conflict
 from .host import verify_host
 from .origin import upgrade_available
-from .records import Pending, UNITS, begin, read_pending
+from .records import Pending, begin, read_pending
 
 
 def _changed(name):
@@ -200,12 +200,10 @@ def _save(root, journal, name, applied, *, undo):
 def _operate(root, journal, applied, *, restore, notify):
     plan = journal.plan
     complete = []
-    for group in reversed(UNITS) if restore else UNITS:
-        names = plan.paths(group)
+    units = tuple(plan.units())
+    for group, names in reversed(units) if restore else units:
         if restore:
             names.reverse()
-        if not names:
-            continue
         try:
             for name in names:
                 if (name in applied) == restore:
