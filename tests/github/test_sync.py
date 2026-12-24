@@ -171,6 +171,24 @@ class GitHubTests(unittest.TestCase):
             self.assertIsNone(changed["review"])
             self.assertIsNone(changed["mergeability"])
 
+    def test_conflict_is_reported_once_even_if_ci_passes_or_the_base_has_moved(self):
+        result = {}
+        for role in ("code", "wiki"):
+            side = target(role)
+            pr = dict(pull(side), mergeStateStatus="DIRTY")
+            pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = {"state": "SUCCESS"}
+            result[role] = branches.review(side, pr)
+        report, code = sync._report(1, result, None)
+        self.assertEqual((code, report["reason"]), (3, "pr_conflict"))
+        self.assertEqual(report["message"].count("⚠️ "), 1)
+        self.assertIn("이어서 진행해", report["message"])
+        self.assertIn("CI 집계 성공", report["message"])
+        pr.update(mergeStateStatus="DRAFT", mergeable="CONFLICTING", baseRefOid="new")
+        changed = branches.review(side, pr)
+        self.assertEqual(changed["state"], "changed")
+        self.assertIsNone(changed["checks"])
+        self.assertIn("⚠️ ", sync._report(1, {"wiki": changed}, None)[0]["message"])
+
     def test_issue_lookup_does_not_replace_pull_or_check_results(self):
         saved = ({"code": target("code"), "wiki": target("wiki")}, {"code": 3, "wiki": 3},
                  {"url": "https://github.com/team/code/issues/8"})
@@ -226,6 +244,7 @@ class GitHubTests(unittest.TestCase):
 
     def test_bad_remote_version_and_empty_branch_stop_before_writing(self):
         git = unittest.mock.Mock()
+        git.ready_head.return_value = "head"
         git.run.return_value = SimpleNamespace(stdout=b"head\n", returncode=0)
         remote = {"head": {"target": {"oid": "old"}}, "base": {"target": {"oid": "base"}}}
         with patch.object(branches, "checkout", return_value=(git, "team/code")), \
@@ -233,7 +252,7 @@ class GitHubTests(unittest.TestCase):
             for sha, reason in (("old", "pr_head_changed"), ("head", "pr_empty")):
                 remote["head"]["target"]["oid"] = sha
                 with self.assertRaises(Problem) as error:
-                    branches.prepare(None, {"repo": "team/code", "base": "main"})
+                    branches.prepare(None, {"repo": "team/code", "base": "main"}, role="code")
                 self.assertEqual(error.exception.reason, reason)
             create.assert_not_called()
 
@@ -257,8 +276,8 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
                 "pulls": {"nodes": [self.pulls[role]] if role in self.pulls else [], "pageInfo": {"hasNextPage": False}},
                 "pullRequest": self.pulls.get(role)}
 
-    def prepare_branch(self, directory, item):
-        role = item["repo"].split("/")[1]
+    def prepare_branch(self, directory, item, *, role):
+        self.assertEqual(role, item["repo"].split("/")[1])
         return target(role), self.repository(role)
 
     def create(self, side, title, body):
@@ -438,13 +457,10 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
     def test_recovery_in_another_group_keeps_the_first_submission_identity(self):
         work = self.run_request(apply=self.run_request()[0]["plan"])[0]["work"]
         # WIKI 요청의 응답을 잃었다. 열려 있는 한 건이 원래 요청인지 아직 모른다.
-        def multiple(directory, item):
-            repo = self.repository("wiki")
-            repo["pulls"]["nodes"].append(dict(pull(target("wiki"), "CLOSED"), number=4))
-            return target("wiki"), repo
-
+        repo = self.repository("wiki")
+        repo["pulls"]["nodes"].append(dict(pull(target("wiki"), "CLOSED"), number=4))
         with patch.dict(self.request, code="unchanged"):
-            with patch.object(self, "prepare_branch", side_effect=multiple), self.assertRaises(Problem) as ambiguous:
+            with patch.object(self, "prepare_branch", return_value=(target("wiki"), repo)), self.assertRaises(Problem) as ambiguous:
                 self.run_request()
             self.assertEqual(ambiguous.exception.reason, "pr_ambiguous")
             plan = self.run_request()[0]["plan"]
@@ -478,6 +494,46 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         result, _ = self.run_request(check=original)
         self.assertEqual((result["status"], result["pulls"]["wiki"]["state"]), ("incomplete", "unconfirmed"))
         self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.created, ["code", "wiki"])
+
+    def test_limit_cancels_pending_publication_but_keeps_results_and_the_other_role(self):
+        preview, _ = self.run_request()
+        with self.tx(write=True) as db:
+            db.execute("INSERT INTO git_local_only VALUES('wiki')")
+        with self.assertRaises(Problem) as blocked:
+            self.run_request(apply=preview["plan"])
+        self.assertEqual(blocked.exception.reason, "git_local_only")
+        self.assertFalse(self.created)
+        self.request["wiki"] = "same"
+        with self.assertRaises(Problem) as combined:
+            self.run_request()
+        self.assertEqual(combined.exception.reason, "git_local_only")
+        self.request["wiki"] = "local"
+        plan = self.run_request()[0]["plan"]
+        self.request["wiki"] = "unchanged"
+        with self.assertRaises(Problem) as changed:
+            self.run_request(apply=plan)
+        self.assertEqual(changed.exception.reason, "pr_plan_changed")
+        self.request["wiki"] = "local"
+        sent, _ = self.run_request(apply=plan)
+        with self.tx(write=True) as db:
+            db.execute("INSERT INTO git_local_only VALUES('code')")
+        checked, _ = self.run_request(check=sent["work"])
+        self.assertEqual(checked["pulls"]["code"]["number"], 3)
+        self.assertEqual(self.created, ["code"])
+
+    def test_restricting_one_side_after_a_lost_response_does_not_erase_or_resend_it(self):
+        sent, _ = self.run_request(apply=self.run_request()[0]["plan"])
+        with self.tx(write=True) as db:
+            db.execute("INSERT INTO git_local_only VALUES('wiki')")
+        actual, _ = self.run_request(check=sent["work"])
+        self.assertEqual(actual["pulls"]["wiki"]["number"], 3)
+        with self.assertRaises(Problem) as stopped:
+            self.run_request()
+        self.assertEqual(stopped.exception.reason, "git_local_only")
+        self.request["wiki"] = "local"
+        code, _ = self.run_request()
+        self.assertEqual((code["create"], code["reuse"]["code"]["number"]), ({}, 3))
         self.assertEqual(self.created, ["code", "wiki"])
 
     def test_no_extra_pull_for_local_or_unchanged_wiki(self):

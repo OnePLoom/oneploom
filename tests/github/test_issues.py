@@ -122,6 +122,24 @@ class TemplateTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows 작업 사본과 로컬 DB")
 class IssueTests(ConnectRequestFixture, unittest.TestCase):
+    def test_local_role_denies_writes_but_keeps_number_lookup(self):
+        with self.tx(write=True) as db:
+            db.execute("INSERT INTO git_local_only VALUES('code')")
+        base = SimpleNamespace(state_path=self.path)
+        args = SimpleNamespace(input="-", apply=None, json=True)
+        selected = {"repo": "team/code", "role": "code", "number": 3}
+        with patch.object(issues.branches, "checkout", return_value=(None, "team/code")), \
+                patch.object(issues, "lookup", return_value={"issue": ISSUE}) as read, \
+                patch.object(client, "graphql") as query:
+            for request in (REQUEST, dict(selected, project="team")):
+                with self.assertRaises(Problem) as stopped:
+                    issues.run(self.root, base, args, StringIO(json.dumps(request)))
+                self.assertEqual(stopped.exception.reason, "git_local_only")
+            read.assert_not_called()
+            issues.run(self.root, base, args, StringIO(json.dumps(selected)))
+            read.assert_called_once()
+            query.assert_not_called()
+
     def test_issue_cannot_reference_private_companion(self):
         with self.tx(write=True) as db:
             db.execute("INSERT INTO git_settings VALUES(1,1)")

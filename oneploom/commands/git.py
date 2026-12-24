@@ -5,6 +5,7 @@ from importlib import import_module
 from ..errors import Problem
 from ..harness import bundle, installation
 from ..platforms.windows.ownership import directory_ownership
+from ..projects import sharing
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
@@ -32,12 +33,19 @@ def _enabled(base):
         return bool(row and row[0])
 
 
-def _choose(root, base, enabled):
+def _choose(root, base, action, restriction=None):
     with directory_ownership(root), protected_state_exclusion(root):
         with transaction(base.state_path, db_id=base.review.db_id, schema_version=SCHEMA_VERSION, write=True) as db:
             read_settings(db, root=root)
-            db.execute("INSERT INTO git_settings(singleton,enabled) VALUES(1,?) "
-                       "ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled", (int(enabled),))
+            if action in ("on", "off"):
+                db.execute("INSERT INTO git_settings(singleton,enabled) VALUES(1,?) "
+                           "ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled", (int(action == "on"),))
+                return
+            sharing.local_only(db, required=True)
+            if restriction == "local":
+                db.execute("INSERT INTO git_local_only(role) VALUES(?) ON CONFLICT DO NOTHING", (action,))
+            else:
+                db.execute("DELETE FROM git_local_only WHERE role=?", (action,))
 
 
 def _activate(root, base, *, approval=None, terminal=None):
@@ -54,7 +62,7 @@ def _activate(root, base, *, approval=None, terminal=None):
         installation.apply(root, plan.reference(), git=True, evidence=evidence)
     if not installation.available_git_skills(root, installation.read_installation(root, git=True)):
         raise Problem("git_skills_unavailable", "사용 가능한 기본 Git 스킬이 없습니다. 팀의 기존 절차를 사용하세요.", 3)
-    _choose(root, base, True)
+    _choose(root, base, "on")
     return _status(root, base, True)
 
 
@@ -97,16 +105,42 @@ def _status(root, base, enabled, *, include_recent=False):
             message += "\noneploom git pr --check 번호로 실제 상태를 확인하세요."
         elif not include_recent:
             message += "\n이전 PR 작업 번호가 필요하면 oneploom git status --recent로 확인하세요."
+    with inspect_database(base.state_path) as db:
+        limited = sharing.local_only(db)
+    if limited is None:
+        message += "\n이 사본의 게시 설정을 확인할 수 없어 새 게시를 보류합니다. 기존 작업 번호로 결과를 확인하세요."
+    elif limited:
+        message += "\n로컬 전용  " + ", ".join("코드" if role == "code" else "WIKI" for role in limited)
     return {"operation": "git", "status": "ready", "installed": ready, "enabled": enabled and ready,
-            "available": roles, "recent": recent, "message": message}, 0
+            "available": roles, "local_only": limited, "recent": recent, "message": message}, 0
+
+
+def _sharing(root, base, role, choice):
+    label = "코드" if role == "code" else "WIKI"
+    if choice:
+        # 원격이나 WIKI에 지금 접근할 수 없어도 이 사본의 게시를 제한할 수 있다.
+        _choose(root, base, role, choice)
+        local = choice == "local"
+        message = (f"{label}는 로컬에서만 사용합니다." if local else f"{label} 게시 제한을 해제했습니다.")
+        return {"operation": "git", "status": "ready", "role": role, "restricted": local,
+                "message": message + " 원격과 기존 기록은 그대로이며 새로 게시한 내용은 없습니다."}, 0
+    with inspect_database(base.state_path) as db:
+        limited = sharing.local_only(db)
+    local = None if limited is None else role in limited
+    state = _github("branches").location(root, role)
+    policy = {True: "로컬 전용", False: "요청할 때만 공유", None: "설정 미확인으로 게시 보류"}[local]
+    return {"operation": "git", "status": "ready", "role": role, "restricted": local,
+            **state, "message": f"{label}  {state['message']}\n게시 설정  {policy}"}, 0
 
 
 def run(root, args, stream, output):
     base = _base(root)
+    if args.action in ("code", "wiki"):
+        return _sharing(root, base, args.action, args.sharing)
     enabled = _enabled(base)
     if args.action == "off":
         if enabled:
-            _choose(root, base, False)
+            _choose(root, base, "off")
         else:
             plan = installation.read_installation(root, git=True)
             if plan and not plan.completed:

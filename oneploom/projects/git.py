@@ -1,7 +1,7 @@
 """다른 저장소의 환경 변수를 이어받지 않고 대상 Git을 조회한다."""
 
 import os
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 
@@ -51,6 +51,35 @@ class GitQuery:
         if result.returncode not in allowed:
             raise Problem("source_git_failed", "선택한 범위의 Git 조회가 실패했습니다. 저장소와 지정한 이력을 확인해 주세요. 원본은 변경하지 않았습니다.", 3)
         return result
+
+    def top_level(self):
+        result = self.run("rev-parse", "--show-toplevel", allowed=(0, 128))
+        if result.returncode:
+            # Git은 저장소가 없거나 신뢰/접근에 실패해도 128을 반환한다.
+            for parent in (self.directory, *self.directory.parents):
+                try:
+                    (parent / ".git").lstat()
+                except FileNotFoundError:
+                    continue
+                raise Problem("git_root_unknown", "Git 작업 폴더의 접근 권한과 연결 상태를 확인하세요.", 3)
+            return None
+        return Path(result.stdout.decode("utf-8").rstrip("\r\n"))
+
+    def ready_head(self):
+        """컨텐츠와 파일명 없이 진행 중인 Git 작업과 현재 커밋만 확인한다."""
+        if self.run("diff", "--cached", "--quiet", "--diff-filter=U", "--no-renames", "--no-ext-diff",
+                    "--no-textconv", "--ignore-submodules=none", "--", allowed=(0, 1)).returncode:
+            raise Problem("commit_conflict", "⚠️ 작업 폴더에 미해결 충돌이 있습니다. "
+                          "직접 해결하고 Git 작업을 마친 뒤 ‘이어서 진행해’라고 알려 주세요.", 3)
+        metadata = Path(self.run("rev-parse", "--absolute-git-dir").stdout.decode().rstrip("\r\n"))
+        if any((metadata / name).exists() for name in
+               ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer")):
+            raise Problem("commit_busy", "진행 중인 Git 작업을 마친 후 다시 확인하세요.", 3)
+        head = self.run("rev-parse", "--verify", "--quiet", "HEAD^{commit}", allowed=(0, 1))
+        if head.returncode:
+            raise Problem("git_head_missing", "현재 브랜치의 커밋을 확인할 수 없습니다. 새 저장소라면 "
+                          "선택한 파일로 첫 커밋을 만든 뒤 다시 진행하세요.", 3)
+        return head.stdout.decode("ascii").strip()
 
 
 def _command_safe_directories(git, directory, environment):

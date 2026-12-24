@@ -36,21 +36,13 @@ def _request(source, stream):
 
 def _head(git, data):
     branch = git.run("branch", "--show-current").stdout.decode().strip()
-    head = git.run("rev-parse", "--verify", "HEAD^{commit}").stdout.decode().strip()
-    if (branch, head) != (data["branch"], data["head"]):
+    if (branch, git.ready_head()) != (data["branch"], data["head"]):
         raise Problem("commit_head", "브랜치나 HEAD가 달라졌습니다. 기존 커밋이 있는지 먼저 확인하세요.", 3)
-    metadata = Path(git.run("rev-parse", "--absolute-git-dir").stdout.decode().strip())
-    if any((metadata / item).exists() for item in
-           ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer")):
-        raise Problem("commit_busy", "진행 중인 Git 작업을 마친 후 다시 확인하세요.", 3)
 
 
 def _selection(git, data):
     _head(git, data)
-    # 다른 작업의 충돌은 이름이나 본문을 받지 않고 종료 상태로만 확인한다.
     diff = ("diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
-    if git.run(*diff, "--quiet", "--diff-filter=U", data["head"], "--", allowed=(0, 1)).returncode:
-        raise Problem("commit_conflict", "충돌을 해결한 뒤 다시 선택하세요.", 3)
     entries = {}
     for paths in pathspec_groups(data["paths"]):
         raw = git.run(*diff, "--raw", "--no-abbrev", "-z", data["head"], "--", *paths).stdout
@@ -109,7 +101,11 @@ def commit(root, state_dir, args, stream):
     data = _request(args.input, stream)
     directory = root if data["role"] == "code" else load_connection(root).wiki_root
     git = GitQuery(directory)
-    if not Path(git.run("rev-parse", "--show-toplevel").stdout.decode().strip()).samefile(directory):
+    top = git.top_level()
+    if top is None:
+        raise Problem("git_folder", "이 폴더에는 Git 저장소가 없습니다. 파일은 그대로 두고 "
+                      "로컬 Git 저장소로 사용할지 먼저 확인하세요.", 3)
+    if not top.samefile(directory):
         raise Problem("commit_root", "대상 Git 루트를 확인하세요. 내부 WIKI는 코드와 함께 선택하세요.", 3)
     selected = _selection(git, data)
     identity = json.dumps([str(directory), data], sort_keys=True).encode()

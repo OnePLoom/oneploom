@@ -37,6 +37,11 @@ CREATE TABLE git_settings (
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
 );
 
+-- 이 작업 사본에서 공유하지 않을 역할만 기록한다. 원격이나 자동화 선택을 바꿔도 유지한다.
+CREATE TABLE git_local_only (
+    role TEXT NOT NULL PRIMARY KEY CHECK (role IN ('code', 'wiki'))
+);
+
 -- PR 초안이나 인증 정보는 저장하지 않는다. 원격 호출 전에 대상 버전을 먼저 고정한다.
 CREATE TABLE pr_work (
     id INTEGER PRIMARY KEY,
