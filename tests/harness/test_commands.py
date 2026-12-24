@@ -10,11 +10,11 @@ from unittest.mock import patch
 
 from oneploom.cli import main
 from oneploom.errors import Problem
-from tests.harness.fixtures import prepare, reviewed
-
-from oneploom.harness import installation
-from oneploom.harness import analysis
+from oneploom.harness import analysis, bundle, installation
 from oneploom.installation import editing
+from oneploom.updates.detach import compare_detach
+from oneploom.updates.origin import origin
+from tests.harness.fixtures import prepare, reviewed
 from tests.projects.fixtures import ConnectRequestFixture
 
 
@@ -98,6 +98,92 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertEqual(self.files(), before)
             self.assertEqual(run.call_count, 2)
+
+    def team_files(self):
+        files = {**bundle.assets(), "AGENTS.md": b"Team rules\n" + bundle.instructions(),
+                 ".codex/hooks.json": bundle.hooks(None, None)}
+        files[bundle.BASE_SKILLS["verify"]] += b"\nTeam checks\n"
+        for name, content in files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        return files
+
+    def test_team_checkout_registers_once_without_reinstalling_or_owning_shared_files(self):
+        files = self.team_files()
+        launch = SimpleNamespace(installation=SimpleNamespace(entry_path=Path("C:/Codex/codex.exe")))
+        with (patch.object(analysis, "analyze", side_effect=AssertionError("unexpected analysis")),
+              patch.object(analysis, "environment", return_value=(("codex",), ())),
+              patch.object(analysis.host, "check_installation", return_value=["SessionStart"]) as check,
+              patch("oneploom.cli.prepare_launch", return_value=launch),
+              patch("oneploom.cli.run_launch", return_value=0) as run):
+            before = self.files()
+            code, out = self.invoke(["init", "--preview", "--json"])
+            self.assertEqual((code, json.loads(out)["status"]), (0, "shared"))
+            self.assertCountEqual(json.loads(out)["reused"], files)
+            self.assertEqual(before, self.files())
+            code, out = self.invoke(["start"], "\n", terminal=True)
+            self.assertEqual(code, 4, out)
+            self.assertIn("팀", out)
+            self.assertFalse(self.catalog.exists())
+            run.assert_not_called()
+            code, out = self.invoke(["start"], "y\nn\n", terminal=True)
+            self.assertEqual(code, 0, out)
+            self.assertIn("SessionStart", out)
+            self.assertNotIn("파일을 저장", out)
+            code, out = self.invoke(["init", "--preview", "--json"])
+            self.assertEqual((code, json.loads(out)["status"]), (0, "ready"))
+            self.assertCountEqual(json.loads(out)["reused"], files)
+            self.assertEqual(json.loads(self.catalog.read_bytes()), [self.root.as_posix()])
+            self.assertTrue(check.called)
+            check.reset_mock()
+            self.assertEqual(self.invoke(["projects", "remove", "--project", "."])[0], 0)
+            self.assertEqual(self.invoke(["resume"], terminal=True)[0], 0)
+            self.assertEqual(run.call_count, 2)
+            check.assert_not_called()
+        self.assertEqual(json.loads(self.catalog.read_bytes()), [])
+        self.assertEqual(files, {name: (self.root / name).read_bytes() for name in files})
+        self.assertFalse(compare_detach(self.root).after)
+        self.assert_rejected("update_baseline_unknown", lambda: origin(self.root))
+
+    def test_shared_approval_does_not_cover_new_preferred_instructions(self):
+        self.team_files()
+        with (patch.object(analysis, "analyze", side_effect=AssertionError("unexpected analysis")),
+              patch.object(analysis, "environment", return_value=(("codex",), ())),
+              patch.object(analysis.host, "check_installation", return_value=[])):
+            code, out = self.invoke(["init", "--prepare", "--json"])
+            self.assertEqual(code, 0, out)
+            plan = json.loads(out)
+            self.assertEqual(plan["changes"], [])
+            self.assertIsNone(plan["review"])
+            data = json.dumps({"plan_ref": plan["plan_ref"], "evidence": self.evidence})
+            (self.root / "AGENTS.override.md").write_bytes(b"New team rules")
+            code, out = self.invoke(["init", "--apply", "--input", "-", "--json"], data)
+            self.assertEqual((code, json.loads(out)["reason"]), (3, "harness_inputs_changed"))
+            self.assertFalse(self.catalog.exists())
+            self.assertFalse(installation.read_installation(self.root).completed)
+
+    def test_shared_configuration_requires_complete_assets_hooks_and_visible_instructions(self):
+        self.team_files()
+        override = self.root / "AGENTS.override.md"
+        override.write_bytes(b"")
+        self.assertIsNone(installation.shared_configuration(self.root))
+        override.write_bytes(b"Team instructions")
+        shared = installation.shared_configuration(self.root)
+        self.assertEqual(shared.instructions_path, override.name)
+        self.assertNotIn("AGENTS.md", shared.sources)
+        hooks = self.root / ".codex/hooks.json"
+        hooks.write_bytes(b'{"hooks":{}}')
+        self.assertIsNone(installation.shared_configuration(self.root))
+        hooks.write_bytes(bundle.hooks(None, None))
+        skill = self.root / bundle.BASE_SKILLS["docs"]
+        for empty in (True, False):
+            with self.subTest(empty=empty):
+                if empty:
+                    skill.write_bytes(b"\xef\xbb\xbf\r\n")
+                else:
+                    skill.unlink()
+                self.assert_rejected("harness_assets_conflict", lambda: installation.shared_configuration(self.root))
 
     def test_catalog_failure_only_requires_registration_not_another_installation(self):
         self.catalog.parent.mkdir(exist_ok=True)
