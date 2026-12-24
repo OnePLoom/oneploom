@@ -559,6 +559,80 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
             self.assertEqual(error.exception.reason, "pr_private")
         self.assertFalse(self.created)
 
+    def test_change_between_submissions_leaves_the_second_request_unsent_and_resumable(self):
+        prepare = self.prepare_branch
+        wiki = target("wiki")
+
+        def live_branch(directory, item, *, role):
+            side, repo = prepare(directory, item, role=role)
+            return (dict(wiki) if role == "wiki" else side), repo
+
+        def publish(side, title, body):
+            role = side["id"]
+            self.created.append(role)
+            self.pulls[role] = pull(side)
+            if role == "code":
+                wiki["base_sha"] = "b" * 40
+            return 3
+
+        self.prepare_branch = live_branch
+        self.create = publish
+        plan = self.run_request()[0]["plan"]
+        stopped, code = self.run_request(apply=plan)
+        self.assertEqual(self.created, ["code"])
+        self.assertEqual((code, stopped["status"], stopped["pulls"]["code"]["number"]), (3, "incomplete", 3))
+        self.assertFalse(stopped["pulls"]["wiki"]["attempted"])
+        self.assertIn("WIKI PR 생성 요청은 보내지 않았습니다", stopped["message"])
+        self.assertIsNone(sync.records.submission(self.base_plan, target("wiki")))
+        self.assertIsNone(sync.records.submission(self.base_plan, wiki))
+
+        # 기준 변경을 다시 검토한 뒤에도 첫 PR은 그대로 사용한다.
+        preview, _ = self.run_request()
+        self.assertEqual(set(preview["create"]), {"wiki"})
+        self.assertEqual(preview["targets"]["wiki"]["base_sha"], wiki["base_sha"])
+        result, code = self.run_request(apply=preview["plan"])
+        self.assertEqual((code, result["status"]), (0, "review"))
+        self.assertEqual(self.created, ["code", "wiki"])
+
+    def test_new_template_after_first_submission_requires_review_before_sending_the_second(self):
+        repository = self.repository
+
+        def with_new_template(role):
+            repo = repository(role)
+            if role == "wiki" and self.created:
+                repo["pullRequestTemplates"] = [{"filename": "review.md", "body": "## 팀의 검토 항목"}]
+            return repo
+
+        self.repository = with_new_template
+        preview, _ = self.run_request()
+        stopped, code = self.run_request(apply=preview["plan"])
+        self.assertEqual(self.created, ["code"])
+        self.assertEqual((code, stopped["status"]), (3, "incomplete"))
+        self.assertIsNone(sync.records.submission(self.base_plan, target("wiki")))
+        self.request.update(code="unchanged", resume=stopped["work"])
+        retry, _ = self.run_request()
+        self.assertEqual(retry["reuse"]["code"]["number"], 3)
+        self.assertEqual(set(retry["create"]), {"wiki"})
+
+    def test_final_report_rechecks_first_pull_even_if_second_response_is_lost(self):
+        publish = self.create
+
+        def with_concurrent_change(side, title, body):
+            if side["id"] == "wiki":
+                self.pulls["code"].update(headRefOid="changed", mergeStateStatus="DIRTY")
+            return publish(side, title, body)
+
+        self.create = with_concurrent_change
+        plan = self.run_request()[0]["plan"]
+        result, code = self.run_request(apply=plan)
+        self.assertEqual((code, result["reason"]), (3, "response_lost"))
+        self.assertEqual(result["pulls"]["code"]["state"], "changed")
+        self.assertEqual(result["message"].count("⚠️ 코드 PR"), 1)
+        self.assertEqual(result["pulls"]["wiki"]["state"], "unconfirmed")
+        self.assertTrue(result["pulls"]["wiki"]["attempted"])
+        self.assertNotIn("보내지 않았습니다", result["message"])
+        self.assertEqual(self.created, ["code", "wiki"])
+
     def test_merge_during_creation_does_not_complete_unpublished_pair(self):
         preview, _ = self.run_request()
         with patch.object(branches, "observe", return_value={"state": "merged", "number": 3}):
