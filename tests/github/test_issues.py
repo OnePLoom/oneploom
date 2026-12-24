@@ -82,7 +82,8 @@ class TemplateTests(unittest.TestCase):
 
         def membership(*items):
             return {"viewer": {"login": "user"}, "project": project,
-                    "issue": {"projectItems": {"nodes": list(items), "pageInfo": {"hasNextPage": False}}}}
+                    "issue": dict(ISSUE, repository=REPO,
+                                  projectItems={"nodes": list(items), "pageInfo": {"hasNextPage": False}})}
 
         with patch.object(client, "graphql", return_value=membership()) as query:
             terminal = boards.attach(repo, "p", None)[0]
@@ -93,6 +94,13 @@ class TemplateTests(unittest.TestCase):
             self.assertIn(plan, terminal["message"])
             with self.assertRaises(Problem):
                 boards.attach(dict(repo, visibility="PRIVATE"), "p", plan)
+            changed = membership()
+            changed["issue"]["repository"] = dict(REPO, visibility="PRIVATE")
+            query.return_value = changed
+            with self.assertRaises(Problem) as restricted:
+                boards.attach(repo, "p", plan)
+            self.assertEqual(restricted.exception.reason, "project_changed")
+            self.assertNotIn(boards.ADD, [call.args[0] for call in query.call_args_list])
             query.side_effect = [membership(), {"addProjectV2ItemById": {"item": item}}, membership(item),
                                  membership(item), membership(dict(item, isArchived=True))]
             self.assertEqual(boards.attach(repo, "p", plan)[0]["status"], "added")
@@ -146,14 +154,20 @@ class IssueTests(ConnectRequestFixture, unittest.TestCase):
             db_id = db.execute("SELECT db_id FROM metadata").fetchone()[0]
         base = SimpleNamespace(state_path=self.path, review=SimpleNamespace(db_id=db_id))
         info = {"viewer": {"login": "author"}, "repository": dict(REPO, issues={"nodes": []})}
-        peer = {"repository": {"nameWithOwner": "team/notes", "visibility": "PRIVATE"}}
+        peer = {"id": "notes", "nameWithOwner": "team/notes", "visibility": "PRIVATE"}
         data = dict(REQUEST, body="## Goal\nhttps://github.com/team/notes/issues/1")
-        with patch.object(client, "graphql", side_effect=[info, peer]) as query, \
+        with patch.object(client, "graphql", return_value=dict(info, companion=peer)) as query, \
                 patch.object(issues.drafts, "load_connection", return_value=SimpleNamespace(wiki_root=self.wiki)), \
                 patch.object(issues.branches, "checkout", side_effect=[(None, "team/code"), (None, "team/notes")]):
             with self.assertRaises(Problem) as error:
                 issues.run(self.root, base, SimpleNamespace(input="-", apply=None, json=True), StringIO(json.dumps(data)))
             self.assertEqual(error.exception.reason, "pr_private")
+            query.assert_called_once()
+            document, variables = query.call_args.args
+            self.assertIn("issueTemplates", document)
+            self.assertIn("companion:repository", document)
+            self.assertEqual((variables["repository_name"], variables["companion_name"]), ("code", "notes"))
+            self.assertNotIn(data["body"], str(variables))
             self.assertNotIn(issues.CREATE, [call.args[0] for call in query.call_args_list])
         data["body"] = "## Goal\nUpdate the release notes."
         with patch.object(client, "graphql", return_value=info) as query, \

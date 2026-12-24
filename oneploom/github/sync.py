@@ -12,44 +12,51 @@ from ..projects.sharing import check_publication
 from . import branches, client, drafts, issues, records
 
 
-def _issue(root, reference, *, content):
+def _issue_query(root, reference, *, content):
     role = reference["role"]
     directory = root if role == "code" else load_connection(root).wiki_root
     _, name = branches.checkout(directory)
     if name.casefold() != reference["repo"].casefold():
         raise Problem("pr_issue_origin", "이슈를 소유한 저장소와 현재 origin이 다릅니다.", 3)
-    repo = issues.lookup(name, reference["number"], content=content)
-    item = repo["issue"]
+    return issues.query(name, reference["number"], content=content)
+
+
+def _issue(reference, name, repo):
+    role = reference["role"]
+    item = issues.checked_issue(repo, reference["number"])
     identity = {"role": role, "repo": name, "repo_id": repo["id"], "visibility": repo["visibility"],
                 "number": item["number"], "url": item["url"], "id": item["id"]}
     return identity, item
 
 
-def _observe(root, role, target, number):
+def _recorded_pull(root, role, target, number):
     directory = root if role == "code" else load_connection(root).wiki_root
     _, repo = branches.checkout(directory)
-    if repo.casefold() != target["repo"].casefold():
+    if role not in ("code", "wiki") or repo.casefold() != target["repo"].casefold():
         raise Problem("pr_remote_changed", "원격 저장소가 변경됐습니다. 작업 사본과 WIKI 연결을 확인하세요.", 3)
-    return branches.observe(target, number)
+    return client.pulls(repo, number=number, head=target["head"], base=target["base"])
 
 
-def _resume(root, base, work, targets, existing):
+def _observe(root, role, target, number):
+    query = _recorded_pull(root, role, target, number)
+    repo = client.repositories({role: query})[role]
+    return branches.observe(target, number, repo)
+
+
+def _resume(previous, numbers, other, repo, targets, existing):
     """재개할 한쪽의 버전과, 이미 게시한 반대쪽의 현재 결과를 같은 작업에 연결한다."""
-    previous, numbers, issue = records.read(base, work)
     pending = next(iter(targets))
-    other = "wiki" if pending == "code" else "code"
-    if (set(previous) != {"code", "wiki"} or previous[pending] != targets[pending]
+    if (previous[pending] != targets[pending]
             or (numbers[pending] and existing.get(pending, {}).get("number") != numbers[pending])):
         raise Problem("pr_resume_changed", "기존 작업과 남은 PR의 대상 또는 버전이 다릅니다. "
                       "기존 PR을 확인하세요. 버전을 바꿨다면 resume을 빼고 새로 검토하세요.", 3)
-    observed = _observe(root, other, previous[other], numbers[other])
+    observed = branches.observe(previous[other], numbers[other], repo)
     if observed.get("conflict"):
         raise branches.conflict([other])
     if observed["state"] not in ("open", "merged"):
         raise Problem("pr_resume_unconfirmed", "먼저 제출한 PR을 확인할 수 없습니다. 기존 PR의 버전과 상태를 확인하세요.", 3)
     targets[other] = previous[other]
     existing[other] = observed
-    return issue
 
 
 def _with_related(body, targets, pulls):
@@ -101,11 +108,40 @@ def _prepare(root, base, request):
     paths = {"code": root, "wiki": wiki}
     if same and not branches.shares_root(root, wiki):
         raise Problem("pr_wiki_scope", "같은 저장소의 WIKI인지 확인하고 별도 저장소이면 게시 범위를 지정하세요.", 3)
+    selected = {role: branches.select(paths[role], items[role]) for role in ("code", "wiki") if role in items}
+    queries = {role: client.pulls(branch.name, head=branch.head, base=branch.base, templates=True)
+               for role, branch in selected.items()}
+    reference = request.get("issue")
+    if "resume" in request:
+        previous, numbers, reference = records.read(base, request["resume"])
+        if set(previous) != {"code", "wiki"}:
+            raise Problem("pr_resume_changed", "기존 작업의 코드와 WIKI 대상을 다시 확인하세요.", 3)
+        other = "wiki" if "code" in items else "code"
+        queries[other] = _recorded_pull(root, other, previous[other], numbers[other])
+
+    companion = None
+    if len(queries) == 1 and not same:
+        role, branch = next(iter(selected.items()))
+        draft = {"title": items[role]["title"], "body": items[role].get("body", "")}
+        companion = drafts.check_companion(root, role, branch.name, draft, queries=queries,
+                                           local=bool(limited) or request["wiki"] == "local")
+
+    # 제출 결정에 쓰는 원격 자료는 한 요청으로 모은다. 일부를 받지 못하면 게시하지 않는다.
+    if reference:
+        queries["issue"] = _issue_query(root, reference, content=True)
+    repos = client.repositories(queries)
+    issue = item = None
+    if reference:
+        issue, item = _issue(reference, queries["issue"].name, repos["issue"])
+        if "resume" in request and issue != reference:
+            raise Problem("pr_issue_changed", "기존 이슈의 연결과 공개 범위를 다시 확인하세요.", 3)
+        if item["state"] != "OPEN":
+            raise Problem("pr_issue_closed", "닫힌 이슈를 새 작업에 연결하지 않습니다. 대상 번호를 확인하세요.", 3)
+
     targets, existing, contents, templates = {}, {}, {}, {}
-    for role in ("code", "wiki"):
-        if role not in items:
-            continue
-        target, repo = branches.prepare(paths[role], items[role], role=role)
+    for role, branch in selected.items():
+        repo = repos[role]
+        target = branches.prepare(branch, repo, role=role)
         if role == "code" and not same:
             branches.check_wiki_history(root, wiki, target)
         if any(other["id"] == target["id"] for other in targets.values()):
@@ -123,27 +159,15 @@ def _prepare(root, base, request):
         else:
             contents[role] = drafts.draft(items[role], repo)
             templates[role] = repo["pullRequestTemplates"]
-    reference = request.get("issue")
     if "resume" in request:
-        reference = _resume(root, base, request["resume"], targets, existing)
-    issue = item = None
-    if reference:
-        issue, item = _issue(root, reference, content=True)
-        if "resume" in request and issue != reference:
-            raise Problem("pr_issue_changed", "기존 이슈의 연결과 공개 범위를 다시 확인하세요.", 3)
-        if item["state"] != "OPEN":
-            raise Problem("pr_issue_closed", "닫힌 이슈를 새 작업에 연결하지 않습니다. 대상 번호를 확인하세요.", 3)
-        if reference["role"] not in limited and not (reference["role"] == "wiki" and request["wiki"] == "local"):
+        _resume(previous, numbers, other, repos[other], targets, existing)
+    if reference and reference["role"] not in limited:
+        if reference["role"] != "wiki" or request["wiki"] != "local":
             drafts.link_issue(targets, contents, issue)
     if not limited:
         for draft in contents.values():
             draft["body"] = _with_related(draft["body"], targets, existing)
     drafts.check_pulls(root, targets, contents, limited=limited)
-    companion = None
-    if len(targets) == 1 and contents and request["wiki"] != "same":
-        role, draft = next(iter(contents.items()))
-        companion = drafts.check_companion(root, role, targets[role]["repo"], draft,
-                                           local=bool(limited) or request["wiki"] == "local")
     scope = request["wiki"] if isinstance(request["wiki"], str) else "separate"
     return _Plan(targets, contents, existing, issue, templates, item, request.get("resume"), companion, scope)
 
@@ -248,7 +272,8 @@ def _check(root, base, work, *, publication=None, interrupted=None):
             results[role]["number"] = numbers[role]
     if issue:
         try:
-            current, _ = _issue(root, issue, content=False)
+            query = _issue_query(root, issue, content=False)
+            current, _ = _issue(issue, query.name, client.repositories({"issue": query})["issue"])
             if current != issue:
                 raise Problem("pr_issue_changed", "원격 이슈 또는 공개 범위가 달라졌습니다. 현재 연결을 확인하세요.", 3)
         except Problem as error:

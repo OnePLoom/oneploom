@@ -14,9 +14,6 @@ from . import boards, branches, client, drafts, records
 
 
 PREPARE = """
-query($owner:String!, $name:String!) {
-  viewer { login }
-  repository(owner:$owner, name:$name) {
     id nameWithOwner visibility isArchived hasIssuesEnabled viewerCanCreateIssues isBlankIssuesEnabled
     forms:object(expression:"HEAD:.github/ISSUE_TEMPLATE") { ...on Tree { entries { name } } }
     issueTemplates {
@@ -27,17 +24,11 @@ query($owner:String!, $name:String!) {
     issues(first:50,orderBy:{field:CREATED_AT,direction:DESC}) {
       nodes { number title state author { login } }
     }
-  }
-}
 """
 
 LOOKUP = """
-query($owner:String!, $name:String!, $number:Int!, $content:Boolean!) {
-  repository(owner:$owner, name:$name) {
     id nameWithOwner visibility isArchived hasIssuesEnabled
     issue(number:$number) { id number state url title @include(if:$content) body @include(if:$content) }
-  }
-}
 """
 
 CREATE = """
@@ -69,23 +60,28 @@ def _request(source, stream):
         raise Problem("issue_input", "대상 role과 repo, 새 이슈의 title 또는 기존 이슈의 number를 확인하세요.", 2) from error
 
 
-def _query(name, query, **variables):
-    def check_repository(data):
-        repo = data.get("repository")
-        if (not isinstance(repo, dict) or (repo.get("nameWithOwner") or "").casefold() != name.casefold()
-                or repo.get("isArchived") is not False or type(repo.get("hasIssuesEnabled")) is not bool):
-            raise Problem("issue_repository", "대상 저장소와 접근 권한, 보관 상태를 확인하세요.", 3)
-        if not repo["hasIssuesEnabled"]:
-            raise Problem("issues_disabled", "저장소의 이슈 기능이 꺼져 있습니다. 팀의 이슈 관리 위치를 확인하세요.", 3)
+def _check_repository(name, repo):
+    if (not isinstance(repo, dict) or (repo.get("nameWithOwner") or "").casefold() != name.casefold()
+            or repo.get("isArchived") is not False or type(repo.get("hasIssuesEnabled")) is not bool):
+        raise Problem("issue_repository", "대상 저장소와 접근 권한, 보관 상태를 확인하세요.", 3)
+    if not repo["hasIssuesEnabled"]:
+        raise Problem("issues_disabled", "저장소의 이슈 기능이 꺼져 있습니다. 팀의 이슈 관리 위치를 확인하세요.", 3)
 
-    owner, repo = name.split("/")
-    return client.graphql(query, {"owner": owner, "name": repo, **variables}, check_data=check_repository)
+
+def query(name, number, *, content):
+    return client.RepositoryQuery(name, LOOKUP, {"number": ("Int!", number), "content": ("Boolean!", content)},
+                                  _check_repository)
+
+
+def checked_issue(repo, number):
+    if not repo.get("issue") or repo["issue"]["number"] != number:
+        raise Problem("issue_missing", "이슈 번호와 접근 권한을 확인하세요.", 3)
+    return repo["issue"]
 
 
 def lookup(name, number, *, content=False):
-    result = _query(name, LOOKUP, number=number, content=content)["repository"]
-    if not result.get("issue") or result["issue"]["number"] != number:
-        raise Problem("issue_missing", "이슈 번호와 접근 권한을 확인하세요.", 3)
+    result = client.repositories({"repository": query(name, number, content=content)})["repository"]
+    checked_issue(result, number)
     return result
 
 
@@ -153,7 +149,10 @@ def _result(issue, *, status="existing"):
 
 
 def _create(root, base, name, data, approval, *, structured=False, limited=()):
-    info = _query(name, PREPARE)
+    queries = {"repository": client.RepositoryQuery(name, PREPARE, {}, _check_repository)}
+    text = {"title": data["title"], "body": data.get("body", "")}
+    companion = drafts.check_companion(root, data["role"], name, text, queries=queries, local=bool(limited))
+    info = client.repositories(queries, viewer=True)
     repo = info["repository"]
     draft, template = _draft(repo, data)
     key = hashlib.sha256(json.dumps([repo["id"], draft["title"].casefold()]).encode()).hexdigest()
@@ -166,7 +165,6 @@ def _create(root, base, name, data, approval, *, structured=False, limited=()):
         return _result(issue)
     if not repo["viewerCanCreateIssues"]:
         raise Problem("issue_forbidden", "현재 계정의 이슈 등록 권한을 확인하세요.", 3)
-    companion = drafts.check_companion(root, data["role"], name, draft, local=bool(limited))
     snapshot = [info["viewer"], name, repo["visibility"], draft, template, data["role"], companion]
     plan = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
     if approval is None:

@@ -40,15 +40,14 @@ class BranchTests(unittest.TestCase):
         repo = {"id": "project", "visibility": "PUBLIC", **metadata}
         for role, ref in (("base", "main"), ("head", "review")):
             repo[role] = {"target": {"oid": self.git("rev-parse", ref).decode()}}
-        with patch.object(client, "repository", return_value=repo):
-            return branches.prepare(self.root, self.request, role="code")[0]
+        return branches.prepare(branches.select(self.root, self.request), repo, role="code")
 
     def test_origin_is_read_locally_and_must_identify_a_single_destination(self):
         with patch.object(client, "graphql") as network:
             state = branches.location(self.root, "code")
             self.assertEqual((state["origin"], state["has_commit"]), ("github", False))
             with self.assertRaises(Problem) as missing:
-                branches.prepare(self.root, self.request, role="code")
+                branches.select(self.root, self.request)
             self.assertEqual(missing.exception.reason, "git_head_missing")
             self.git("remote", "set-url", "--push", "origin", "git@github.com:team/code.git")
             self.assertEqual(branches.checkout(self.root)[1], "team/code")
@@ -57,7 +56,7 @@ class BranchTests(unittest.TestCase):
             self.assertEqual(state["origin"], "unverified")
             self.assertNotIn("other", str(state))
             with self.assertRaises(Problem):
-                branches.prepare(self.root, self.request, role="code")
+                branches.select(self.root, self.request)
             network.assert_not_called()
 
     def test_folder_without_git_does_not_block_references_to_the_published_code(self):
@@ -69,16 +68,16 @@ class BranchTests(unittest.TestCase):
                 patch.object(branches, "load_connection", return_value=linked), patch.object(client, "graphql") as network:
             draft = {"title": "Release", "body": f"Checked {sha} with 12345678 rows."}
             self.assertEqual(branches.location(self.root, "wiki")["scope"], "folder")
-            drafts.check_companion(self.root, "code", "team/code", draft)
+            drafts.check_companion(self.root, "code", "team/code", draft, queries={})
             with self.assertRaises(Problem):
-                drafts.check_companion(self.root, "code", "team/code", dict(draft, body="team/other#2"))
+                drafts.check_companion(self.root, "code", "team/code", dict(draft, body="team/other#2"), queries={})
             self.git("init", str(wiki))
             with patch.object(self, "root", wiki):
                 local = self.save("notes", b"local")
             self.assertEqual(branches.location(self.root, "wiki")["origin"], "none")
-            drafts.check_companion(self.root, "code", "team/code", draft)
+            drafts.check_companion(self.root, "code", "team/code", draft, queries={})
             with self.assertRaises(Problem) as private:
-                drafts.check_companion(self.root, "code", "team/code", dict(draft, body=local[:10]))
+                drafts.check_companion(self.root, "code", "team/code", dict(draft, body=local[:10]), queries={})
             self.assertEqual(private.exception.reason, "pr_private")
             network.assert_not_called()
 

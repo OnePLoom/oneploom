@@ -12,6 +12,8 @@ query($project:ID!, $issue:ID!) {
   viewer { login }
   project:node(id:$project) { ...on ProjectV2 { id title closed public viewerCanUpdate url } }
   issue:node(id:$issue) { ...on Issue {
+    id number
+    repository { id nameWithOwner visibility isArchived hasIssuesEnabled }
     projectItems(first:100, includeArchived:true) {
       nodes { id isArchived project { id } }
       pageInfo { hasNextPage }
@@ -27,11 +29,18 @@ mutation($project:ID!, $issue:ID!) {
 """
 
 
-def _membership(ids):
+def _membership(ids, repo):
     """등록 전후 같은 기준으로 전체 조회 여부와 현재 항목을 확인한다."""
     data = client.graphql(MEMBERSHIP, ids)
     project = data.get("project") or {}
-    items = (data.get("issue") or {}).get("projectItems") or {}
+    # 이슈 번호로 찾은 ID가 같아도 다른 저장소로 이관됐거나 공개 범위가 바뀔 수 있다.
+    issue = data.get("issue") or {}
+    origin = issue.get("repository") or {}
+    if (issue.get("id") != ids["issue"] or issue.get("number") != repo["issue"]["number"]
+            or any(origin.get(key) != repo[key] for key in ("id", "nameWithOwner", "visibility"))
+            or origin.get("isArchived") is not False or origin.get("hasIssuesEnabled") is not True):
+        raise Problem("project_changed", "이슈의 소속 저장소와 공개 범위를 다시 확인하세요.", 3)
+    items = issue.get("projectItems") or {}
     nodes = items.get("nodes")
     if (project.get("id") != ids["project"] or not isinstance(nodes, list)
             or (items.get("pageInfo") or {}).get("hasNextPage") is not False
@@ -49,7 +58,7 @@ def _membership(ids):
 def attach(repo, project_id, approval, *, structured=False):
     issue = repo["issue"]
     ids = {"issue": issue["id"], "project": project_id}
-    data, current = _membership(ids)
+    data, current = _membership(ids, repo)
     project = data["project"]
     info = {"operation": "git.project", "project": project["url"], "issue": issue["url"]}
     if current:
@@ -74,7 +83,7 @@ def attach(repo, project_id, approval, *, structured=False):
     pending = Problem("project_pending", f"이슈 #{issue['number']}의 Project 등록 여부를 확인하지 못했습니다. "
                       "새 이슈를 만들지 말고 같은 이슈 번호와 Project로 등록 상태부터 조회하세요.", 3)
     try:
-        _, observed = _membership(ids)
+        _, observed = _membership(ids, repo)
     except Problem as error:
         raise pending from error
     if not observed or (added and observed != added):
