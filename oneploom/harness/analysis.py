@@ -61,7 +61,7 @@ def analyze(root, *, codex_path=None, arguments=()):
     executable, settings = environment(connection, codex_path, arguments)
     host.check_installation(executable, root, settings, bundle.added_hooks(before, candidates))
     guards = {name: integration.read_source(root, name)[0]
-              for name in ("AGENTS.override.md", "AGENTS.md", ".codex/config.toml", ".codex/hooks.json", *bundle.assets())}
+              for name in (*integration.INSTRUCTION_FILES, ".codex/config.toml", ".codex/hooks.json", *bundle.assets())}
     source = files(__package__) / "templates"
     prompt = (source / "integration.md").read_text(encoding="utf-8")
     instruction_options = _instruction_options(arguments)

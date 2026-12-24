@@ -8,6 +8,7 @@ from ..platforms.windows.files import read_observed_file
 from . import bundle
 
 
+INSTRUCTION_FILES = ("AGENTS.override.md", "AGENTS.md")
 REQUIREMENTS = {"routing": "요청에 맞는 작업 선택", "documents": "필요한 문서 연결", "verification": "변경 검증",
                 "retry": "실패한 검사 재확인", "runbook": "반복 문제의 해결 절차", "recovery": "중단 작업 재개",
                 "preservation": "기존 자료와 설정 보존"}
@@ -49,7 +50,7 @@ class Integration:
     instructions_path: str
     sources: dict
     candidates: dict
-    review: dict
+    review: dict | None
     settings_key: str | None = None
 
 
@@ -71,7 +72,7 @@ def validate(root, proposal, *, observed_sources=None):
         fallback = proposal["fallback_names"]
         if not isinstance(fallback, list) or any("/" in _relative(name) for name in fallback):
             raise _InvalidProposal("대체 지침 파일명 목록의 형식이 맞지 않습니다.")
-        names = list(dict.fromkeys(("AGENTS.override.md", "AGENTS.md", *fallback)))
+        names = list(dict.fromkeys((*INSTRUCTION_FILES, *fallback)))
         if len({name.casefold() for name in names}) != len(names):
             raise _InvalidProposal("대체 지침 이름이 대소문자만 다르게 중복됐습니다.")
         sources, bodies, identities = {}, {}, set()

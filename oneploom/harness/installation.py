@@ -26,6 +26,7 @@ from ..projects.loading import find_state_database, load_connection
 from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 from . import bundle
+from .integration import INSTRUCTION_FILES, Integration
 
 
 @dataclass(frozen=True)
@@ -155,6 +156,30 @@ def read_installation(root, *, explainers=False, git=False, check_files=True, st
     return plan
 
 
+def shared_configuration(root):
+    """팀 적용본을 그대로 쓸 수 있는 경우만 제시한다. 의미 검토나 파일 소유를 대신하지 않는다."""
+    before, candidates, preserved = inspect_assets(root)
+    if candidates:
+        return None
+    for name in bundle.BASE_FILES:
+        if not before[name][1].removeprefix(b"\xef\xbb\xbf").strip():
+            raise Problem("harness_assets_conflict", f"{name} 파일이 비어 있습니다. 팀이 공유한 원본을 확인해 주세요.", 3)
+    # 빈 override는 다음 지침을 가린다. 우선 지침이 불명확하면 기존 통합 검토를 유지한다.
+    for name in INSTRUCTION_FILES:
+        observed, body = _read(root / name)
+        preserved[name] = asdict(observed) if observed else None
+        if body is not None:
+            if not body.removeprefix(b"\xef\xbb\xbf").strip():
+                return None
+            return Integration(name, preserved, {}, None)
+    return None
+
+
+def reused_files(preserved):
+    """나중에 생긴 파일을 감지하려고 기록한 빈 경로는 재사용한 파일이 아니다."""
+    return [name for name, observation in preserved.items() if observation is not None]
+
+
 def preview(root, *, explainers=False):
     """변경 파일 목록만 반환한다. 원문/개인 설정 본문은 출력 자료에 복사하지 않는다."""
     load_connection(root)
@@ -162,13 +187,22 @@ def preview(root, *, explainers=False):
     if not existing and explainers and read_installation(root):
         _, candidates, preserved = inspect_assets(root, explainers=True, extension=True)
         return {"status": "available", "changes": [{"path": name, "action": "create"} for name in candidates],
-                "reused": list(preserved), "message": "설명 스킬 추가 범위입니다. AI 분석이나 문서 작성은 없습니다."}
+                "reused": reused_files(preserved), "message": "설명 스킬 추가 범위입니다. AI 분석이나 문서 작성은 없습니다."}
     if existing:
         scope = existing.scope()
         return {"status": "ready" if existing.completed else "prepared", "plan_ref": existing.reference(),
                 "register_project": not existing.completed and scope["request"].get("register_project", False),
                 "changes": [{"path": c["details"]["path"], "action": c["action"]} for c in scope["changes"]],
-                "reused": list(scope["change"]["context"]["preserved"])}
+                "reused": reused_files(scope["change"]["context"]["preserved"])}
+    shared = shared_configuration(root)
+    if shared:
+        candidates, preserved = {}, {}
+        if explainers:
+            _, candidates, preserved = inspect_assets(root, explainers=True, extension=True)
+        return {"status": "shared", "changes": [{"path": name, "action": "create"} for name in candidates],
+                "reused": reused_files(shared.sources | preserved),
+                "register_project": True,
+                "message": "기존 팀 구성을 그대로 사용할 수 있습니다. init에서 이 사본의 등록 범위를 확인하세요."}
     return {"status": "analysis_required", "changes": [], "reused": [], "register_project": True,
             "message": "최초 통합은 Codex가 기존 규칙을 분석한 뒤 변경 후보를 만듭니다. init으로 분석과 적용 전 검토를 진행해 주세요."}
 
@@ -191,7 +225,8 @@ def prepare(root, *, reviewed=None, explainers=False, git=False, register_projec
         if extension:
             reviewed = None
         for source, expected in (reviewed.sources.items() if reviewed else ()):
-            before[source] = _read(root / source, reference=source not in reviewed.candidates)
+            if source not in before:
+                before[source] = _read(root / source, reference=source not in reviewed.candidates)
             actual = before[source][0]
             if (asdict(actual) if actual else None) != expected:
                 raise Problem("harness_inputs_changed", "분석한 원문이 계획 저장 전에 달라졌습니다. init으로 현재 파일을 다시 확인해 주세요.", 3)
@@ -215,6 +250,8 @@ def prepare(root, *, reviewed=None, explainers=False, git=False, register_projec
             db_id = db.execute("SELECT db_id FROM metadata").fetchone()[0]
             project_id = db.execute("SELECT project_id FROM current_connection WHERE singleton=1").fetchone()[0]
         request = {"operation": "project.install", "component": "harness"}
+        if reviewed and reviewed.review is None:
+            request["shared"] = True
         if explainers:
             request["explainers"] = True
         if extension:
@@ -316,7 +353,7 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None, expla
             else:
                 raise Problem("harness_confirmation_required", "설치할 파일 범위를 확인해야 합니다. init을 대화형으로 실행해 주세요.", 3)
         candidates = scope["change"]["context"]["candidates"]
-        if progress is not None:
+        if progress is not None and scope["changes"]:
             progress("하네스 파일 준비", 0, len(scope["changes"]))
         retained = []
         remaining = set(current.pending)
@@ -334,7 +371,8 @@ def apply(root, reference, *, evidence=None, recovery=None, progress=None, expla
             if progress is not None:
                 progress("하네스 파일 준비", completed, len(scope["changes"]))
         if progress is not None:
-            progress("하네스 파일 준비", len(scope["changes"]), len(scope["changes"]), finished=True)
+            if scope["changes"]:
+                progress("하네스 파일 준비", len(scope["changes"]), len(scope["changes"]), finished=True)
             progress("하네스 적용 확인")
         _check_preserved(root, scope["change"]["context"]["preserved"], git=git)
         # 본문은 AI가 필요할 때 작성한다. 설치는 Git 제외된 복구 폴더만 준비한다.

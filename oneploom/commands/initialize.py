@@ -18,6 +18,8 @@ from .progress import Progress
 
 CATALOG_NOTICE = ("프로젝트 밖에서도 선택할 수 있도록 이 폴더의 경로만 현재 Windows 계정의 목록에 등록합니다. "
                   "WIKI 위치와 Codex 설정은 목록에 저장하지 않습니다.")
+SHARED_NOTICE = ("팀의 지침과 기본 스킬, 훅을 그대로 사용합니다. 설치 분석을 다시 실행하지 않습니다. "
+                 "이 PC의 등록과 Codex의 신뢰 승인은 별개입니다.")
 
 
 def read_request(args, stream):
@@ -118,21 +120,26 @@ def run(root, args, stream, output, *, connected=False):
     if plan is None:
         if args.apply:
             raise Problem("harness_plan_changed", "적용할 기존 계획이 없습니다. init --prepare로 먼저 후보를 확인해 주세요.", 3)
+        reviewed = installation.shared_configuration(root)
         if (args.json or not stream.isatty()) and not args.prepare:
+            if reviewed:
+                raise Problem("harness_plan_required", "기존 팀 구성이 있습니다. init --prepare로 이 사본의 등록 범위를 확인하세요.", 3)
             raise Problem("harness_analysis_required", "최초 통합에는 Codex 분석이 필요합니다. AI 사용을 허용할 때 init --prepare로 후보를 준비해 주세요.", 3)
-        if not args.json:
-            print("\n기존 규칙 분석\n\n현재 Codex의 모델/프로필로 기존 규칙을 분석합니다. AI 사용량이 발생하며, 이번 분석의 셸은 읽기 전용입니다. "
-                  "분석 뒤 변경 전후를 확인받고 적용합니다. 이후 일반 시작에서는 이 분석을 반복하지 않습니다.", file=output, flush=True)
-        reviewed = analysis.analyze(root, codex_path=getattr(args, "codex", None), arguments=getattr(args, "forwarded", ()))
+        if reviewed is None:
+            if not args.json:
+                print("\n기존 규칙 분석\n\n현재 Codex의 모델/프로필로 기존 규칙을 분석합니다. AI 사용량이 발생하며, 이번 분석의 셸은 읽기 전용입니다. "
+                      "분석 뒤 변경 전후를 확인받고 적용합니다. 이후 일반 시작에서는 이 분석을 반복하지 않습니다.", file=output, flush=True)
+            reviewed = analysis.analyze(root, codex_path=getattr(args, "codex", None), arguments=getattr(args, "forwarded", ()))
         plan = installation.prepare(root, reviewed=reviewed, explainers=explainers, register_project=True)
     scope = plan.scope()
+    shared = scope["request"].get("shared", False)
     expected_settings = scope["change"]["context"].get("analysis_settings_key")
     if not plan.completed and expected_settings is not None and expected_settings != analysis.settings_key(getattr(args, "forwarded", ())):
         raise Problem("harness_analysis_settings_changed", "후보를 분석할 때와 Codex 설정 옵션이 다릅니다. 같은 옵션으로 다시 실행하거나, "
                       "파일 적용 전이면 init --cancel 후 새 옵션으로 후보를 준비해 주세요.", 3)
     result = {"operation": "init", "stage": "assets", "plan_ref": plan.reference(),
               "changes": [{"path": c["details"]["path"], "action": c["action"]} for c in scope["changes"]],
-              "reused": list(scope["change"]["context"]["preserved"]), "status": "prepared",
+              "reused": installation.reused_files(scope["change"]["context"]["preserved"]), "status": "prepared",
               "review": scope["change"]["context"].get("analysis")}
     if args.apply and data["plan_ref"] != plan.reference():
         raise Problem("harness_plan_changed", "현재 프로젝트의 준비한 plan_ref와 입력이 다릅니다. init --preview로 확인해 주세요.", 3)
@@ -141,14 +148,17 @@ def run(root, args, stream, output, *, connected=False):
         return _installation_result(result, "기존 하네스 적용본을 재사용합니다. 사용자 편집은 그대로 유지합니다.", retained)
     if scope["request"].get("register_project"):
         result["register_project"] = True
+    if shared:
+        result["shared"] = True
     if args.prepare:
-        result["message"] = "하네스 준비 범위를 저장했습니다. 사용자 확인 전에는 프로젝트 자산을 쓰지 않습니다."
+        result["message"] = SHARED_NOTICE if shared else "하네스 준비 범위를 저장했습니다. 사용자 확인 전에는 프로젝트 자산을 쓰지 않습니다."
         if result.get("register_project"):
             result["message"] += " 적용 시 " + CATALOG_NOTICE
         if not args.json:
             print(json.dumps(result, ensure_ascii=False, indent=2), file=output)
         return result, 0
-    if expected_settings is not None:
+    verify_host = shared or expected_settings is not None
+    if verify_host:
         executable, settings = analysis.environment(load_connection(root), getattr(args, "codex", None),
                                                     getattr(args, "forwarded", ()))
     evidence = data.get("evidence")
@@ -156,7 +166,7 @@ def run(root, args, stream, output, *, connected=False):
 
     while True:
         try:
-            if expected_settings is not None and evidence and not plan.started:
+            if verify_host and evidence and not plan.started:
                 host.check_installation(executable, root, settings, scope["change"]["context"]["distribution"]["hooks"])
             with Progress(output, enabled=not args.json) as progress:
                 applied = installation.apply(root, plan.reference(), evidence=evidence, recovery=recovery, explainers=explainers,
@@ -185,6 +195,9 @@ def run(root, args, stream, output, *, connected=False):
                 question = "이 파일을 보존하고 준비한 내용으로 다시 저장할까요?"
             else:
                 review = result["review"]
+                if shared:
+                    print(SHARED_NOTICE, file=output)
+                    print(f"팀 지침: {scope['change']['context']['instructions_path']}", file=output)
                 if review:
                     print(f"검토한 프로젝트 지침: {review['instructions_path']}", file=output)
                     descriptions = {"reuse": "기존 규칙 사용", "add": "부족한 연결 추가", "conflict": "충돌하는 부분 변경"}
@@ -199,7 +212,8 @@ def run(root, args, stream, output, *, connected=False):
                 for change in result["changes"]:
                     print(f"  {'추가' if change['action'] == 'create' else '검토한 범위 변경'}: {change['path']}", file=output)
                 print("기존 개인 자산과 설정은 보존합니다. 기기별 경로와 설치 기준은 Git에서 제외한 로컬 DB에 저장합니다.", file=output)
-                question = "이 하네스 준비를 적용할까요?"
+                question = ("팀이 검토한 구성을 그대로 쓰도록 이 사본을 등록할까요?"
+                            if shared and not result["changes"] else "이 하네스 준비를 적용할까요?")
             response, agreed = confirm(stream, output, question, default=False)
             if not agreed:
                 return result | {"status": "cancelled", "message": "하네스 적용을 취소했습니다. 기록과 현재 파일을 보존했습니다."}, 4
@@ -210,16 +224,17 @@ def run(root, args, stream, output, *, connected=False):
     if not scope["request"].get("extension"):
         message = ("하네스 파일을 준비하고 다시 읽어 확인했습니다. Codex에서 프로젝트 신뢰와 /hooks의 "
                    "OnepLoom 항목을 확인해 주세요. 호스트 승인과 실제 AI 사용은 아직 확인하지 않았습니다.")
-    if expected_settings is not None:
+    if verify_host:
+        completed = "팀 파일은 그대로 두고 이 사본을 준비했습니다." if shared and not result["changes"] else "하네스 파일을 저장했습니다."
         try:
             pending = host.check_installation(executable, root, settings, None)
-            message = "하네스 파일을 저장하고 Codex에 등록된 훅과 스킬을 확인했습니다."
+            message = completed + " Codex에 등록된 훅과 스킬을 확인했습니다."
             if pending:
                 result["hook_review"] = pending
                 message += f" Codex /hooks에서 {', '.join(pending)}의 출처와 명령을 확인하고 신뢰 여부를 직접 결정하세요."
             message += " 실제 이벤트 실행은 아직 확인하지 않았습니다."
         except Problem as error:
-            message = ("하네스 파일은 저장했습니다. " + str(error) +
+            message = (completed + " " + str(error) +
                        " 이 폴더에서 같은 옵션으로 oneploom을 다시 실행하면 재설치 없이 이어갑니다.")
             return _installation_result(result, message, applied.get("retained"), host_error=error)
     if scope["request"].get("explainers"):
