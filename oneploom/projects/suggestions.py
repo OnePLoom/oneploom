@@ -1,6 +1,7 @@
 """첫 연결에서만 프로젝트 안내와 바로 아래 문서 폴더를 확인한다."""
 
 from dataclasses import dataclass
+from functools import cache
 import os
 from pathlib import Path
 import re
@@ -17,7 +18,9 @@ _GUIDES = ("README.md", "AGENTS.md", "AGENTS.override.md")
 _FOLDERS = {"docs", "wiki", "documentation", "문서", "위키"}
 _MARKERS = ("REQUIREMENTS.md", "map.json")
 _GUIDE_LIMIT = 64 * 1024
-_LINK = re.compile(r"\[([^\[\]\n]*)\]\(([^()\n]*)\)")
+_LINK = re.compile(r"\[([^\[\]]*)\](?:\(([^()]*)\)|\[([^\[\]]*)\])?")
+_DEFINITION = re.compile(r" {0,3}\[([^\[\]]+)\]:[ \t]*+(.+)")
+_SENTENCE = re.compile(r"[.!?]\s+")
 # 한글 조사가 붙어도 영문 WIKI의 경계는 유지한다.
 _WIKI = re.compile(r"\bwiki\b|위키", re.I | re.ASCII)
 _EXTERNAL = re.compile(r"외부|별도|external|https?://|\.\.[\\/]|[a-z]:[\\/]", re.I)
@@ -32,10 +35,36 @@ class WikiChoice:
     connected: bool = False
 
 
+def _reference(label):
+    return " ".join(label.split()).casefold()
+
+
+def _linked_folder(link, wiki, document):
+    """첫 폴더와 위치를 직접 물어야 하는지를 돌려준다. 주소를 방문하지 않는다."""
+    link = link.strip()
+    if link.startswith("<") and ">" in link:
+        link = link[1:link.index(">")]
+    target = link.partition("#")[0].strip()
+    if not (wiki or document or _WIKI.search(target) or target.lower().endswith(".md")):
+        return None, False
+    try:
+        path = windows_path(target, relative=True)
+    except ValueError:
+        return None, True
+    folder = path.parts[0].casefold()
+    if ".." in path.parts or (len(path.parts) > 2 and folder not in _FOLDERS):
+        return None, True
+    if folder.startswith(".") or (len(path.parts) == 1 and path.suffix):
+        return None, wiki
+    return folder, False
+
+
 def _guide_folders(root):
-    """본문을 명령으로 해석하거나 링크의 목적지를 열지 않는다."""
+    """루트 안내문 안에서만 참조를 연결한다. 같은 이름의 다른 파일 정의를 섞지 않는다."""
     names = set()
     uncertain = False
+    # 긴 참조 주소를 여러 번 사용해도 경로 해석은 이번 조회 안에서 한 번이면 된다.
+    location = cache(_linked_folder)
     for name in _GUIDES:
         guide = root / name
         try:
@@ -47,39 +76,33 @@ def _guide_folders(root):
         if len(content) > _GUIDE_LIMIT:
             uncertain = True
             continue
+        references, lines = {}, []
         for line in content.decode("utf-8-sig").splitlines():
+            if definition := _DEFINITION.fullmatch(line):
+                references.setdefault(_reference(definition[1]), definition[2])
+            else:
+                lines.append(line)
+        for line in lines:
             linked_folder = False
-            for label, link in _LINK.findall(line):
-                # 공백과 꺾쇠를 주소와 따로 처리해 닫히지 않은 링크를 반복 탐색하지 않는다.
-                link = link.strip()
-                if link.startswith("<") and link.endswith(">"):
-                    link = link[1:-1]
-                target = link.split("#")[0].strip()
-                if not (_WIKI.search(label + " " + target) or target.lower().endswith(".md")
-                        or label.casefold() in _FOLDERS):
-                    continue
-                try:
-                    path = windows_path(target, relative=True)
-                except ValueError:
-                    uncertain = True
-                    continue
-                if ".." in path.parts:
-                    uncertain = True
-                elif path.parts[0].startswith(".") or (len(path.parts) == 1 and path.suffix):
-                    if _WIKI.search(label):
-                        uncertain = True
-                elif len(path.parts) > 2 and path.parts[0].casefold() not in _FOLDERS:
-                    uncertain = True
-                else:
-                    names.add(path.parts[0].casefold())
+            previous = 0
+            for match in _LINK.finditer(line):
+                label, link, reference = match.groups()
+                if link is None:
+                    link = references.get(_reference(reference or label))
+                    if link is None and reference is None:
+                        continue
+                # 본문 속 WIKI 안내는 그 문장에서 바로 이어지는 링크에만 연결한다.
+                prefix = _SENTENCE.split(line[previous:match.start()])[-1]
+                wiki = bool(_WIKI.search(label) or _WIKI.search(prefix))
+                previous = match.end()
+                folder, ambiguous = location(link or "", wiki, label.casefold() in _FOLDERS)
+                uncertain |= ambiguous
+                if folder:
+                    names.add(folder)
                     linked_folder = True
-            if _WIKI.search(line):
-                # 본문에서 WIKI를 안내하면 어느 링크가 대상인지 단정하지 않는다.
-                # WIKI가 링크 안에만 있으면 화면에 보이는 설명을 남기고 다른 주소는 제외한다.
-                prose = _LINK.sub(" ", line)
-                hints = line if _WIKI.search(prose) else _LINK.sub(r"\1", line)
-                if _EXTERNAL.search(hints) or (name == "README.md" and not linked_folder):
-                    uncertain = True
+            prose = _LINK.sub(r" \1 ", line)
+            if _WIKI.search(prose) and (_EXTERNAL.search(prose) or (name == "README.md" and not linked_folder)):
+                uncertain = True
     return names, uncertain
 
 
