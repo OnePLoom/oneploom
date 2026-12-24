@@ -14,6 +14,7 @@ import zipfile
 from oneploom.commands import management
 from oneploom.errors import Problem
 from oneploom.installation.release import load_release
+from oneploom.platforms.windows.environment import with_command_path, write_user_path
 from tests.installation.fixtures import RegistrationFixture
 from tools.build_release import build_release
 
@@ -40,7 +41,28 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         incoming = io.StringIO(json.dumps(value)) if value is not None else io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr), patch("sys.stdin", incoming), patch.object(management, "notify_environment", return_value=True):
             code = management.main(tokens, release_root=self.release)
-        return code, json.loads(stdout.getvalue())
+        return code, json.loads(stdout.getvalue()) if "--json" in tokens else stdout.getvalue()
+
+    def test_preview_shows_the_same_targets_as_confirmation_without_registering(self):
+        original = self._actual_path()
+        entry = str(self.root / "bin")
+        code, empty = self.call(["command", "remove", "--preview", "--json"])
+        self.assertEqual((code, empty["change_required"], empty["reason"]), (0, False, "command_not_installed"))
+        existing, _ = with_command_path(original, entry)
+        for current, action in ((original, "추가"), (existing, "유지")):
+            with self.subTest(action=action):
+                if current != original:
+                    write_user_path(original, current)
+                code, screen = self.call(["command", "install", "--preview"])
+                self.assertEqual(code, 0, screen)
+                self.assertIn(f"설치 위치: {self.root}", screen)
+                self.assertIn(str(self.root / "bin" / "oneploom.exe"), screen)
+                self.assertIn(f"사용자 PATH: {entry} ({action})", screen)
+                self.assertNotIn("OtherTools", screen)
+                self.assertNotIn("y/n", screen)
+                self.assertFalse(self.root.exists())
+                self.assertEqual(list(self.data.iterdir()), [])
+                self.assertEqual(self._actual_path(), current)
 
     def test_json_prepare_apply_reuse_remove_and_repeated_remove(self):
         code, preview = self.call(["command", "install", "--preview", "--json"])
@@ -49,6 +71,15 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         self.assertFalse((self.data / "OnepLoom").exists())
         code, prepared = self.call(["command", "install", "--prepare", "--json"])
         self.assertEqual(code, 3, prepared)
+        self.assertNotIn("plan_ref", preview)
+        self.assertNotIn("OtherTools", str(preview))
+        self.assertEqual(preview["changes"], prepared["changes"])
+        code, saved = self.call(["command", "install", "--preview", "--json"])
+        self.assertEqual(code, 0, saved)
+        self.assertEqual(saved["changes"], prepared["changes"])
+        self.assertNotIn("plan_ref", saved)
+        code, blocked = self.call(["command", "remove", "--preview", "--json"])
+        self.assertEqual((code, blocked["reason"]), (3, "registration_pending"))
         self.assertEqual(prepared["changes"]["path_action"], "add")
         self.assertEqual(prepared["changes"]["environments_to_remove"], [])
         # 온라인으로 다시 받거나 같은 ZIP을 다른 위치에 풀어도 계획과 실제 내용은 같아야 한다.
@@ -61,12 +92,16 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         self.assertEqual(applied["cleanup"]["status"], "pending")
         self.assertTrue(Path(applied["command"]).is_file())
         with patch.object(management, "cleanup_registration", side_effect=AssertionError("preview must not clean")):
-            self.assertEqual(self.call(["command", "install", "--preview", "--json"])[0], 0)
+            code, ready = self.call(["command", "install", "--preview", "--json"])
+            self.assertEqual((code, ready["change_required"], ready["reason"]), (0, False, "command_ready"))
+            self.assertNotIn("changes", ready)
             self.assertEqual(self.call(["command", "install", "--prepare", "--json"])[0], 0)
         code, unchanged = self.call(["command", "install", "--json"])
         self.assertEqual((code, unchanged["reason"]), (0, "command_ready"))
         self.assertEqual(unchanged["cleanup"]["status"], "complete")
+        _, preview = self.call(["command", "remove", "--preview", "--json"])
         _, prepared = self.call(["command", "remove", "--prepare", "--json"])
+        self.assertEqual(preview["changes"], prepared["changes"])
         self.assertEqual(prepared["changes"]["path_action"], "remove")
         self.assertEqual(len(prepared["changes"]["environments_to_remove"]), 1)
         value["plan_ref"] = prepared["plan_ref"]
@@ -139,12 +174,17 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
             self.assertEqual(caught.exception.reason, "input_ended")
 
     def test_terminal_enter_installs_but_cannot_remove(self):
+        code, preview = self.call(["command", "install", "--preview"])
+        self.assertEqual(code, 0, preview)
         stdout = Terminal()
         with patch("sys.stdin", Terminal("\n")), redirect_stdout(stdout), patch.object(management, "notify_environment", return_value=True):
             self.assertEqual(management.main(["command", "install"], release_root=self.release), 0)
         command = self.root / "bin" / "oneploom.exe"
         self.assertTrue(command.is_file())
         rendered = stdout.getvalue()
+        for line in preview.splitlines():
+            if line.startswith("  "):
+                self.assertIn(line, rendered)
         self.assertIn("설치를 진행할까요? [y/n, Enter=진행]: ", rendered)
         self.assertLess(rendered.index("중단되면 같은 관리 명령"), rendered.index("설치를 진행할까요?"))
         self.assertIn("Python 실행 환경 생성: 완료", rendered)

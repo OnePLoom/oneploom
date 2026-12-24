@@ -120,10 +120,17 @@ def _check_version(operation, installed, selected):
         raise Problem("update_version", "같은 주 버전의 더 높은 버전을 선택하세요. 현재 등록은 유지했습니다.", 3)
 
 
-def inspect_request(operation, wheel, *, wheel_sha256, version):
-    """기록/폴더/환경을 만들지 않는 미리보기다. 명령 검사도 AI를 시작하지 않는다."""
+def _resolve_request(operation, wheel, *, wheel_sha256, version):
+    """미리보기와 실제 준비 모두 등록 파일이 생기기 전의 보류 계획부터 확인한다."""
     operation = CommandOperation(operation)
     root = registration_root()
+    pending = pending_plan(root)
+    if pending is not None:
+        record = pending.journal.record()
+        if record["operation"] != operation:
+            raise Problem("registration_pending", f"이전 작업이 남아 있습니다. 먼저 command {record['operation']} 명령으로 재개해 주세요.", 3)
+        _check_package(record, version, wheel_sha256)
+        return pending
     try:
         with protected_directory(root):
             root_identity = directory_identity(root)
@@ -190,20 +197,23 @@ def _check_package(record, version, wheel_sha256):
                       f"command {record['operation']} 명령을 다시 실행하세요.", 3)
 
 
+def inspect_request(operation, wheel, *, wheel_sha256, version):
+    """계획을 저장하거나 실행하지 않는다. 이미 일부 반영한 계획은 새 변경으로 표시하지 않는다."""
+    request = _resolve_request(operation, wheel, wheel_sha256=wheel_sha256, version=version)
+    if not isinstance(request, RegistrationPlan):
+        return request
+    if request.journal.effects():
+        raise Problem("registration_pending", f"이미 변경을 시작한 작업입니다. command {operation} 명령으로 재개해 주세요.", 3)
+    return request.journal.record()["context"] | {"status": "prepared"}
+
+
 def prepare_request(operation, wheel, *, wheel_sha256, version):
     """같은 사용자 관리 작업의 계획을 준비/재사용하며 사용자 응답 대기 중에는 잠그지 않는다."""
     with directory_ownership(local_app_data()):
-        root = registration_root()
-        pending = pending_plan(root)
-        if pending is not None:
-            record = pending.journal.record()
-            if record["operation"] != operation:
-                raise Problem("registration_pending", "다른 종류의 명령 관리 작업이 남아 있습니다. 먼저 해당 관리 명령으로 재개해 주세요.", 3)
-            _check_package(record, version, wheel_sha256)
-            return pending
-        context = inspect_request(operation, wheel, wheel_sha256=wheel_sha256, version=version)
-        if context["status"] == "unchanged":
+        context = _resolve_request(operation, wheel, wheel_sha256=wheel_sha256, version=version)
+        if isinstance(context, RegistrationPlan) or context["status"] == "unchanged":
             return context
+        root = Path(context["root"])
         task = registration_task(root, operation, context)
         db_id = uuid.uuid4().hex
         parent = record_parent()
