@@ -70,7 +70,17 @@ class DetachExecutionTests(UpdateFixture, unittest.TestCase):
         self.assertFalse((self.root / HANDLER).exists())
 
     def test_restore_preserves_installed_files_and_rejects_new_occupant(self):
-        before = {name: (self.root / name).read_bytes() for name in (DOCS, HANDLER, "AGENTS.md", HOOKS)}
+        before = {name: (self.root / name).read_bytes()
+                  for name in (DOCS, HANDLER, "AGENTS.md", HOOKS, bundle.EXPLAINER, bundle.NOTICE)}
+        move = removal.move
+
+        def move_and_check_notice(root, journal, name, *, undo):
+            move(root, journal, name, undo=undo)
+            # 어느 파일을 옮긴 직후에 멈춰도 남은 스킬과 처리기에는 고지가 있어야 한다.
+            if not (root / bundle.NOTICE).is_file():
+                self.assertFalse([path for path in bundle.ALL_FILES if (root / path).is_file()])
+
+        self.enterContext(patch.object(removal, "move", move_and_check_notice))
         self.host.side_effect = [None, Problem("host", "확인 실패", 3)]
         with self.assertRaisesRegex(Problem, "해제"):
             self.run_action()

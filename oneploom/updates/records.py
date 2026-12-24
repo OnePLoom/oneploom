@@ -15,9 +15,6 @@ from ..state.database import SCHEMA_VERSION, inspect_database, transaction
 from .comparison import Comparison, DETACH, OPERATION
 
 
-UNITS = ("harness", "git", "explainers")
-
-
 @dataclass(frozen=True)
 class Pending:
     task: str
@@ -71,16 +68,14 @@ def _record(db, task, event, details):
 
 
 def _units(plan):
-    for group in UNITS:
-        names = plan.paths(group)
-        if names:
-            changes = tuple(PlanChange(name, i, "delete" if plan.after[name] is None else
-                                       "create" if plan.observed[name] is None else "modify",
-                                       {"path": name, "before": plan.observed[name],
-                                        "after_sha256": sha256(plan.after[name]).hexdigest() if plan.after[name] is not None else None})
-                            for i, name in enumerate(names))
-            yield PlanUnit(group, "required", "required", "required", {"scope": group}, changes,
-                           apply_checks=("files", "host"), restore_checks=("files", "host"))
+    for group, names in plan.units():
+        changes = tuple(PlanChange(name, i, "delete" if plan.after[name] is None else
+                                   "create" if plan.observed[name] is None else "modify",
+                                   {"path": name, "before": plan.observed[name],
+                                    "after_sha256": sha256(plan.after[name]).hexdigest() if plan.after[name] is not None else None})
+                        for i, name in enumerate(names))
+        yield PlanUnit(group, "required", "required", "required", {"scope": group}, changes,
+                       apply_checks=("files", "host"), restore_checks=("files", "host"))
 
 
 def _prepare(db, plan, task, evidence, operation):
