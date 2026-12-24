@@ -129,6 +129,9 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
         self.assertNotIn("등록 결과 확인: 완료", interrupted_output.getvalue())
         environments = list((self.root / "envs").iterdir())
         self.assertIsNotNone(pending_plan(self.root))
+        with self.assertRaises(Problem) as interrupted_preview:
+            inspect_request("install", self.wheel, **self.options)
+        self.assertEqual(interrupted_preview.exception.reason, "registration_pending")
         resumed_output = io.StringIO()
         with Progress(resumed_output) as progress:
             self.assertEqual(execution.execute_registration(plan, progress=progress.update)["status"], "completed")

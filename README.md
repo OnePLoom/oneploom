@@ -134,7 +134,10 @@ oneploom update
 
 [배포 자료의 개발 빌드](CONTRIBUTING.md#배포-자료의-개발-빌드)로 만든 `oneploom-<version>.zip`을 새 폴더에 풀고 그 위치에서 실행한다. 아직 공개 릴리스나 전체 프로젝트 설치 안내는 아니다.
 
+설치 위치와 사용자 PATH에 어떤 변화가 생길지 먼저 보려면 명령 끝에 `--preview`를 붙인다. 미리보기는 계획을 저장하거나 변경을 적용하지 않는다. 아래 명령은 필요한 작업 하나를 골라 실행한다.
+
 ```powershell
+py -3 -B .\oneploom.py command install --preview
 py -3 -B .\oneploom.py command install
 py -3 -B .\oneploom.py command update
 py -3 -B .\oneploom.py command repair
@@ -143,7 +146,7 @@ py -3 -B .\oneploom.py command remove
 
 처음 설치하면 Windows가 알려주는 현재 사용자 프로그램 폴더 아래에 전용 Python 환경과 `oneploom` 명령을 준비하고 사용자 PATH에 명령 위치를 추가한다. 정상 등록은 재사용한다. 설치 확인은 `[y/n, Enter=진행]`, 갱신·손상 복구와 제거 확인은 `[y/n, Enter=취소]`다. 제거에는 `y` 또는 `yes`를 직접 입력해야 하며, 프로젝트와 WIKI는 보존한다. 사용 중이거나 사용자가 변경한 실행 환경도 보존하고 남은 위치를 안내한다.
 
-중단되면 같은 관리 명령으로 상태를 다시 확인한다. 새 PATH를 받지 못한 터미널에서는 새 창을 열거나 완료 안내의 명령 전체 경로를 사용한다. 관리 도구는 Codex의 모델/권한이나 전역 설정을 변경하지 않는다. `--preview`로 기록 없이 현재 상태를 확인할 수 있으며, 자동화의 준비/확인/적용 입력과 남은 검증은 [명령 관리](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/management.md)를 따른다.
+중단되면 같은 관리 명령으로 재개한다. 새 PATH를 받지 못한 터미널에서는 새 창을 열거나 완료 안내의 명령 전체 경로를 사용한다. 관리 도구는 Codex의 모델, 권한이나 전역 설정을 변경하지 않는다. 자동화의 준비와 적용 방법은 [명령 관리](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/management.md)에서 확인한다.
 
 명령 설치 후 Git 프로젝트에서 `oneploom`을 실행하면 자기 WIKI 연결과 하네스 준비를 안내한다. 내부 WIKI는 `docs` 같은 프로젝트 기준 경로를, 외부 WIKI는 실제 폴더 경로를 입력한다. 팀에서 clone한 경우도 같은 방법이다.
 
