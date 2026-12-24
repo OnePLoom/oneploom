@@ -127,6 +127,18 @@ class IntegrationTests(ConnectedFixture, unittest.TestCase):
         installation.apply(self.root, plan.reference(), evidence=self.evidence)
         self.assertEqual(file.read_bytes(), INSTRUCTIONS)
 
+    def test_rules_in_an_unselected_file_cannot_replace_a_missing_project_guide(self):
+        file = self.root / "README.md"
+        file.write_bytes(INSTRUCTIONS)
+        data = proposal(self.root, edits=[])
+        observed, _ = integration.read_source(self.root, file.name)
+        data["sources"].append({"path": file.name, "sha256": observed["sha256"]})
+        for finding in data["findings"]:
+            finding.update(disposition="reuse", edit_indexes=[],
+                           evidence=[{"path": file.name, "quote": "OnepLoom 조건부 작업"}])
+        self.assert_rejected("harness_analysis_invalid", lambda: self.plan(data))
+        self.assertIsNone(installation.read_installation(self.root))
+
     def test_reuse_review_cannot_replace_existing_user_rules(self):
         file = self.root / "AGENTS.md"
         original = "검증은 팀의 pytest 명령을 사용한다.\n들여쓰기는 공백 네 칸이다.\n"

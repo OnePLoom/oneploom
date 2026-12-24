@@ -136,6 +136,13 @@ class HostTests(unittest.TestCase):
                 host.check_installation(("codex",), self.root, ("--profile=team",), {})
             session.assert_called_once_with(("codex",), self.root, arguments=("--profile=team",))
 
+    def test_disabled_project_instructions_stop_before_the_first_analysis(self):
+        reader = self.registered_host()
+        self.responses["config/read"]["config"] = {"project_doc_max_bytes": 0}
+        with self.assertRaisesRegex(Problem, "project_doc_max_bytes"):
+            host.check_installation(("codex",), self.root, (), hooks.missing({}))
+        self.assertEqual(reader.request.call_count, 1)
+
     def test_missing_optional_settings_and_unreadable_policy_are_distinct(self):
         self.registered_host()
         expected = hooks.missing({})

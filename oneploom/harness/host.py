@@ -4,7 +4,7 @@ from pathlib import Path
 
 from ..codex.metadata import MetadataSession, listing
 from ..errors import Problem
-from . import bundle, hooks
+from . import bundle, hooks, integration
 
 
 def registrations(root, items, *, require_trust):
@@ -39,11 +39,49 @@ def _hook_flag(settings, name):
     return value
 
 
-def check_installation(command, root, arguments, expected):
+def _instruction_files(config):
+    try:
+        return integration.instruction_files(config["project_doc_fallback_filenames"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise Problem("harness_instructions_unavailable", "Codex의 project_doc_fallback_filenames에서 "
+                      "대체 지침의 파일명과 순서를 확인한 뒤 init을 다시 실행하세요.", 3) from error
+
+
+def fallback_files(command, root, arguments):
+    """우선 지침 두 파일이 모두 없을 때만 선택한 프로필에서 대체 파일명을 조회한다."""
+    with MetadataSession(command, root, arguments=arguments) as host:
+        config = host.request("config/read", {"cwd": str(root), "includeLayers": False})
+        return _instruction_files(config.get("config"))[len(integration.INSTRUCTION_FILES):]
+
+
+def _check_instructions(config, instructions):
+    limit = config.get("project_doc_max_bytes")
+    if limit == 0:
+        raise Problem("harness_instructions_unavailable", "Codex에서 프로젝트 지침 읽기가 꺼져 있습니다. "
+                      "사용할 프로필의 project_doc_max_bytes를 확인한 뒤 init을 다시 실행하세요.", 3)
+    if instructions is None:
+        return
+    name, size, absent = instructions
+    if name not in integration.INSTRUCTION_FILES:
+        selected = next((path for path in _instruction_files(config) if path not in absent), None)
+        if selected != name:
+            raise Problem("harness_instructions_unavailable", "현재 Codex가 검토한 지침을 선택하는지 확인할 수 없습니다. "
+                          "계획을 준비한 프로필을 사용하거나 적용 전 계획을 취소하고 다시 준비하세요.", 3)
+    if type(limit) is not int or limit < 0:
+        raise Problem("harness_instructions_unavailable", "Codex의 project_doc_max_bytes를 읽지 못했습니다. "
+                      "현재 CLI와 프로필을 확인한 뒤 init을 다시 실행하세요.", 3)
+    if size > limit:
+        raise Problem("harness_instructions_unavailable", f"프로젝트 지침은 {size}바이트이고 현재 Codex는 "
+                      f"{limit}바이트까지만 읽습니다. 프로필의 project_doc_max_bytes를 확인하세요. "
+                      "지침을 편집하려면 적용 전 계획을 취소하고 다시 준비하세요.", 3)
+
+
+def check_installation(command, root, arguments, expected, *, instructions=None):
     """최초 분석과 적용 때만 기존 등록과 충돌을 확인한다. 처리기는 실행하지 않는다."""
     try:
         with MetadataSession(command, root, arguments=arguments) as host:
             config = host.request("config/read", {"cwd": str(root), "includeLayers": False})["config"]
+            _check_instructions(config, instructions)
             if _hook_flag(config.get("features"), "hooks") is False:
                 raise hooks.conflict("Codex", "현재 설정에서 훅을 꺼 두었습니다.")
             policy = host.request("configRequirements/read")["requirements"]
