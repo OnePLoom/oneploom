@@ -187,16 +187,30 @@ def _result(journal, record, *, replayed=False):
     current = verified["intent"]["current"]
     retained = [{"environment": e["intent"]["relative"], "reason": e["result"]["reason"]}
                 for e in effects if e["kind"] == EffectKind.CLEANUP and not e["result"]["removed"]]
-    return {"status": "completed", "operation": record["operation"], "root": record["root"],
-            "command": str(Path(record["root"]) / "bin" / "oneploom.exe") if current and not replayed else None,
-            "previously_completed": replayed, "retained_environments": retained,
-            "retained": "사용자 복원본과 필요한 작업 기록은 보존합니다."}
+    result = {"status": "completed", "operation": record["operation"], "root": record["root"],
+              "command": str(Path(record["root"]) / "bin" / "oneploom.exe") if current and not replayed else None,
+              "previously_completed": replayed, "retained_environments": retained,
+              "retained": "사용자 복원본과 필요한 작업 기록은 보존합니다."}
+    if record["operation"] == "remove" and not replayed:
+        # 중단 전에 제거가 끝난 뒤 다른 항목이 추가되면 마지막 재개에서는 바꿀 것이 없다.
+        result["path_removed"] = any(e["path_changed"] and e["result"]["matched"]
+                                     for e in effects if e["kind"] == EffectKind.PATH)
+        result["removed_environments"] = sum(e["kind"] == EffectKind.CLEANUP and e["result"]["removed"] for e in effects)
+    return result
 
 
 def execute_registration(plan, *, progress=None, wheel=None):
     result = _apply_registration(plan, progress=progress, wheel=wheel)
     # 적용 잠금을 놓은 뒤 현재 등록을 다시 대조한다. 정리 실패로 적용을 되풀이하지 않는다.
-    return result | {"cleanup": cleanup_registration(Path(result["root"]), progress=progress)}
+    removed = set()
+    result["cleanup"] = cleanup_registration(Path(result["root"]), progress=progress, removed_environments=removed)
+    if "removed_environments" in result and removed:
+        # 사용 중이던 환경이 같은 요청의 마지막 정리에서 제거됐을 수 있다.
+        retained = result["retained_environments"]
+        remaining = [item for item in retained if item["environment"] not in removed]
+        result["removed_environments"] += len(retained) - len(remaining)
+        result["retained_environments"] = remaining
+    return result
 
 
 def _apply_registration(plan, *, progress=None, wheel=None):

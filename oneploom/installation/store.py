@@ -127,10 +127,20 @@ class RegistrationJournal:
 
     def effects(self):
         with self.transaction() as db:
-            rows = db.execute("SELECT id,kind,subject,intent_json,progress_json,result_json FROM command_effects "
-                              "WHERE task_id=? ORDER BY position", (self.task_id,)).fetchall()
-        return [dict(zip(("id", "kind", "subject", "intent", "progress", "result"),
-                         (*row[:3], *(json.loads(v) if v is not None else None for v in row[3:])))) for row in rows]
+            rows = db.execute(
+                "SELECT e.id,e.kind,e.subject,e.intent_json,e.progress_json,e.result_json, "
+                "       p.before_value IS NOT p.after_value OR p.before_type IS NOT p.after_type "
+                "FROM command_effects e LEFT JOIN command_path_effects p ON p.effect_id=e.id "
+                "WHERE e.task_id=? ORDER BY e.position", (self.task_id,)).fetchall()
+        effects = []
+        for identifier, kind, subject, intent, progress, result, changed in rows:
+            effect = {"id": identifier, "kind": kind, "subject": subject, "intent": json.loads(intent),
+                      "progress": json.loads(progress) if progress is not None else None,
+                      "result": json.loads(result) if result is not None else None}
+            if kind == EffectKind.PATH:
+                effect["path_changed"] = bool(changed)
+            effects.append(effect)
+        return effects
 
     def prepare_effect(self, attempt, kind, subject, intent, *, path_values=None):
         kind = EffectKind(kind)

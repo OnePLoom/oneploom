@@ -5,6 +5,7 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import tomllib
 
@@ -79,11 +80,16 @@ def analyze(root, *, codex_path=None, arguments=()):
         command = (*executable, "exec", *settings, "--cd", str(root), "--sandbox=read-only",
                    "--ephemeral", "--output-schema", str(schema_path), "-")
         try:
-            code = run_console(command, root, input_text=prompt, stdout=output)
+            # exec의 진행 로그에는 요청 원문과 실행 식별 정보가 섞인다. 최종 응답만 받는다.
+            code = run_console(command, root, input_text=prompt, stdout=output, stderr=subprocess.DEVNULL)
         except OSError as error:
             raise Problem("harness_analysis_start_failed", "Codex 분석을 시작하지 못했습니다. 현재 설치와 실행 권한을 확인하고 init을 다시 실행해 주세요.", 3) from error
         if code:
-            raise Problem("harness_analysis_failed", "Codex 분석이 완료되지 않았습니다. 앞선 Codex 안내에서 인증, 사용량 또는 옵션 오류를 확인하고 init을 다시 실행해 주세요. 파일 적용은 시작하지 않았습니다.", 3)
+            raise Problem("harness_analysis_failed",
+                          "Codex 분석이 끝나지 않았습니다. WIKI 연결은 유지했고 하네스 파일은 적용하지 않았습니다.\n"
+                          "이 터미널에서 codex login status를 실행하세요. 로그인이 필요하면 codex login을 실행하세요.\n"
+                          "이미 로그인했다면 사용 한도와 실행 옵션을 확인하세요.\n"
+                          "문제를 해결한 뒤 같은 명령을 실행하면 분석부터 이어집니다.", 3)
         try:
             output.seek(0)
             proposal = parse_json(output.read().decode("utf-8"))

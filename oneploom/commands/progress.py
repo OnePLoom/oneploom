@@ -22,7 +22,7 @@ def _supports_unicode(output):
     return True
 
 
-def _fit(text, width):
+def fit_line(text, width):
     """화면 제어 문자를 제거하고 한글의 표시 폭을 포함해 한 줄로 제한한다."""
     result, used = [], 0
     for char in text:
@@ -80,7 +80,7 @@ class Progress:
         if finished and total is not None and completed != total:
             raise ValueError("Unconfirmed installation step.")
         self._check_output()
-        label = _fit(label, len(label) * 2)[0]
+        label = fit_line(label, len(label) * 2)[0]
         with self._lock:
             try:
                 if label != self._label:
@@ -168,7 +168,7 @@ class Progress:
                 width = max(1, os.get_terminal_size(self.output.fileno()).columns - 1)
             except (OSError, ValueError):
                 width = 79
-            bar_size = max(0, min(BAR_WIDTH, width - _fit(text, width * 2)[1] - 3))
+            bar_size = max(0, min(BAR_WIDTH, width - fit_line(text, width * 2)[1] - 3))
             if bar_size and percentage is not None:
                 text += f" [{self._bar(bar_size)}]"
             self._frame += 1
@@ -177,7 +177,7 @@ class Progress:
                 self.output.write("\r" + " " * min(self._width, width) + "\r" + text + "\n")
                 self._width = 0
             else:
-                line, size = _fit(text, width)
+                line, size = fit_line(text, width)
                 self.output.write("\r" + line + " " * max(0, min(self._width, width) - size))
                 self._width = size
         else:

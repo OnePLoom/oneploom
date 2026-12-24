@@ -33,6 +33,34 @@ class AnalysisOutputTests(ConnectedFixture, unittest.TestCase):
         self.assertEqual(sorted(p.name for p in state.iterdir()), before)
         self.assertFalse((self.root / "AGENTS.md").exists())
 
+    def test_failed_analysis_never_relays_child_output_or_retries(self):
+        script = """
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from oneploom.errors import Problem
+from oneploom.harness import analysis
+child = "import sys; sys.stdin.read(); print('private-answer'); sys.stderr.write('private-input'); sys.exit(9)"
+exe = SimpleNamespace(command=(sys.executable, '-B', '-c', child))
+with patch.object(analysis, 'discover_codex', return_value=exe), patch.object(analysis.host, 'check_installation'), \
+     patch.object(analysis, 'run_console', wraps=analysis.run_console) as run:
+    try:
+        analysis.analyze(Path(sys.argv[1]))
+    except Problem as error:
+        assert error.reason == 'harness_analysis_failed' and error.code == 3
+        print(error)
+    run.assert_called_once()
+"""
+        source = Path(__file__).resolve().parents[2]
+        result = subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", script, str(self.root)],
+                                cwd=source, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, b"")
+        self.assertNotIn(b"private-", result.stdout)
+        self.assertIn(b"codex login status", result.stdout)
+        self.assertFalse((self.root / "AGENTS.md").exists())
+
     def test_forced_exit_releases_output_without_finally_or_next_launch(self):
         state = self.root / ".oneploom/state"
         sentinel = state / "integration-user-note.txt"

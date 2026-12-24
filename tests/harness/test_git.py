@@ -29,7 +29,7 @@ class GitArgumentsTests(unittest.TestCase):
 @unittest.skipUnless(os.name == "nt", "Windows 작업 사본의 Git 선택")
 class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
     def invoke(self, *options, code=0, terminal=None):
-        output = StringIO()
+        output = StringIO() if terminal is None else Terminal()
         stream = StringIO() if terminal is None else Terminal(terminal)
         with patch("sys.stdin", stream), redirect_stdout(output), patch.object(Path, "cwd", return_value=self.root):
             result = main([*options, *(["--json"] if terminal is None else [])])
@@ -99,6 +99,12 @@ class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
             self.invoke("init", terminal="yes\n\n")
         self.assertFalse(self.invoke("git", "status")["enabled"])
         before = (self.root / "AGENTS.md").read_bytes(), path.read_bytes()
+        keyboard = Terminal("y\n")
+        with patch("sys.stdin", keyboard), redirect_stdout(StringIO()) as out, patch.object(Path, "cwd", return_value=self.root):
+            self.assertEqual(main(["git", "on"]), 3, out.getvalue())
+            self.assertEqual(keyboard.tell(), 0)
+            self.assertNotIn("[y/n", out.getvalue())
+        self.assertFalse(self.invoke("git", "status")["enabled"])
         plan = self.invoke("git", "on", code=3)
         self.assertEqual(set(plan["changes"]), set(bundle.GIT_SKILLS.values()) - {bundle.GIT_SKILLS["pr"]})
         self.invoke("git", "on", "--apply", plan["plan"])

@@ -14,7 +14,7 @@ import zipfile
 from oneploom.commands import management
 from oneploom.errors import Problem
 from oneploom.installation.release import load_release
-from oneploom.platforms.windows.environment import with_command_path, write_user_path
+from oneploom.platforms.windows.environment import UserPath, read_user_path, with_command_path, write_user_path
 from tests.installation.fixtures import RegistrationFixture
 from tools.build_release import build_release
 
@@ -105,10 +105,26 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         self.assertEqual(prepared["changes"]["path_action"], "remove")
         self.assertEqual(len(prepared["changes"]["environments_to_remove"]), 1)
         value["plan_ref"] = prepared["plan_ref"]
-        code, removed = self.call(["command", "remove", "--apply", "--input", "-", "--json"], value)
+        # 이 요청에서 이미 항목을 제거했다. 재개할 때는 다른 프로그램이 추가한 항목을 남겨야 한다.
+        tokens = ["command", "remove", "--apply", "--input", "-", "--json"]
+        with patch("oneploom.installation.execution._cleanup", side_effect=KeyboardInterrupt()):
+            self.assertEqual(self.call(tokens, value)[0], 4)
+        current = read_user_path()
+        self.assertNotIn(str(self.root / "bin"), current.value)
+        edited = UserPath(current.value + r";C:\OtherApp", current.kind)
+        write_user_path(current, edited)
+        # 제거 시점에 사용 중이던 환경도 마지막 정리에서 제거가 확인되면 보존 수에 넣지 않는다.
+        with patch("oneploom.installation.execution.remove_environment",
+                   return_value={"removed": False, "reason": "environment_in_use"}):
+            code, removed = self.call(tokens, value)
+        self.assertFalse(Path(prepared["changes"]["environments_to_remove"][0]).exists())
+        self.assertEqual(read_user_path(), edited)
         self.assertEqual(code, 0, removed)
         self.assertEqual(removed["operation"], "command.remove")
         self.assertEqual(removed["retained_environments"], [])
+        self.assertIn("전용 실행 환경: 1개 제거, 0개 보존", removed["message"])
+        self.assertIn("사용자 PATH: OnepLoom 항목만 제거", removed["message"])
+        self.assertNotIn("OtherTools", str(removed))
         code, removed_again = self.call(["command", "remove", "--json"])
         self.assertEqual((code, removed_again["reason"]), (0, "command_not_installed"))
 
@@ -168,7 +184,7 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
                     self.assertEqual(management.confirm(Terminal(answer), output, "확인", default=operation == "install")[1], agreed)
                     self.assertIn("[y/n, Enter=진행]" if default else "[y/n, Enter=취소]", output.getvalue())
                     self.assertIn("확인 [y/n, Enter=", output.getvalue())
-                    self.assertEqual(len(output.getvalue().splitlines()), 2)
+                    self.assertEqual(output.getvalue().splitlines(), ["", f"확인 [y/n, Enter={'진행' if default else '취소'}]", "> "])
             with self.assertRaises(Problem) as caught:
                 management.confirm(Terminal(), Terminal(), "확인", default=operation == "install")
             self.assertEqual(caught.exception.reason, "input_ended")
@@ -185,7 +201,9 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         for line in preview.splitlines():
             if line.startswith("  "):
                 self.assertIn(line, rendered)
-        self.assertIn("설치를 진행할까요? [y/n, Enter=진행]: ", rendered)
+        self.assertIn("\n\n설치를 진행할까요? [y/n, Enter=진행]\n> ", rendered)
+        self.assertTrue(rendered.startswith("\n[OnepLoom 설치]\n\n"))
+        self.assertTrue(rendered.endswith("\n\n"))
         self.assertLess(rendered.index("중단되면 같은 관리 명령"), rendered.index("설치를 진행할까요?"))
         self.assertIn("Python 실행 환경 생성: 완료", rendered)
         self.assertIn("OnepLoom 패키지 설치: 완료", rendered)
@@ -207,6 +225,7 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         with patch("sys.stdin", Terminal("Y\n")), redirect_stdout(output), patch.object(management, "notify_environment", return_value=True):
             self.assertEqual(management.main(["command", "remove"], release_root=self.release), 0)
         self.assertIn(f"보존 위치: {self.root}", output.getvalue())
+        self.assertIn("전용 실행 환경: 0개 제거, 1개 보존", output.getvalue())
         self.assertIn(f"envs/{environment.name}: environment_changed", output.getvalue())
         self.assertIn("승인한 실행 환경 정리: 미완료", output.getvalue())
         self.assertNotIn("100% 승인한 실행 환경 정리", output.getvalue())

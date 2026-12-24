@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -294,6 +295,7 @@ class IntegrationTests(ConnectedFixture, unittest.TestCase):
             self.assertIn("--model=user-model", command)
             self.assertIn("--profile=team", command)
             self.assertIn("--sandbox=read-only", command)
+            self.assertEqual(options["stderr"], subprocess.DEVNULL)
             self.assertNotIn("--output-last-message", command)
             schema_path = Path(command[command.index("--output-schema") + 1])
             self.assertEqual(schema_path.name, "integration.schema.json")

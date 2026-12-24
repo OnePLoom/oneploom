@@ -10,11 +10,12 @@ from unittest.mock import patch
 
 from oneploom.cli import main
 from oneploom.errors import Problem
-from oneploom.harness import analysis, bundle, installation
+from oneploom.harness import analysis, bundle, installation, integration
 from oneploom.installation import editing
 from oneploom.updates.detach import compare_detach
 from oneploom.updates.origin import origin
 from tests.harness.fixtures import prepare, reviewed
+from tests.harness.test_integration import proposal
 from tests.projects.fixtures import ConnectRequestFixture
 
 
@@ -67,9 +68,13 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertIn("계정의 목록", out)
         self.assertFalse(self.catalog.exists())
         self.assertFalse((self.root / "AGENTS.md").exists())
-        code, out = self.invoke(["init"], "YeS\n", terminal=True)
+        self.assertIn("기본 스킬", out)
+        self.assertNotIn("  추가: .agents/skills/oneploom-reconstruct/SKILL.md", out)
+        code, out = self.invoke(["init"], "D\nYeS\n", terminal=True)
         self.assertEqual(code, 0, out)
-        additions = out.count("  추가: ")
+        additions = len(installation.read_installation(self.root).scope()["changes"])
+        self.assertEqual(out.count("이 하네스 준비를 적용할까요? [y/n, Enter=취소]\n> "), 2)
+        self.assertEqual(out.split("[전체 파일 목록과 검토 근거]")[1].count("  추가: "), additions)
         self.assertIn("  추가: .agents/skills/oneploom-reconstruct/SKILL.md", out)
         self.assertIn(f"하네스 파일 준비: {additions}/{additions}개 완료", out)
         self.assertTrue((self.root / ".agents/skills/oneploom-reconstruct/SKILL.md").is_file())
@@ -79,6 +84,39 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn("[y/n", out)
         self.assertEqual(self.files(), before)
+
+    def test_preview_details_and_eof_never_authorize_writes_or_repeat_the_analysis(self):
+        review = integration.validate(self.root, proposal(self.root))
+        with patch.object(analysis, "analyze", return_value=review):
+            code, out = self.invoke(["init", "--prepare"], terminal=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn("[설치 내용 확인]", out)
+        self.assertNotIn("plan_ref", out)
+        self.assertNotIn(bundle.BEGIN, out)
+        plan = installation.read_installation(self.root)
+        with patch.object(analysis, "analyze", side_effect=AssertionError("duplicate analysis")):
+            code, out = self.invoke(["start"], "d\n", terminal=True)
+        self.assertEqual(code, 3, out)
+        self.assertIn("[전체 파일 목록과 검토 근거]", out)
+        self.assertIn(bundle.BEGIN, out.split("[전체 파일 목록과 검토 근거]")[1])
+        self.assertIn("입력이 종료됐습니다", out)
+        self.assertEqual(installation.read_installation(self.root).reference(), plan.reference())
+        self.assertFalse((self.root / "AGENTS.md").exists())
+        self.assertFalse(self.catalog.exists())
+
+    def test_custom_proposal_and_existing_instruction_edits_are_visible_before_consent(self):
+        from oneploom.commands.initialize import _show_plan
+
+        data = proposal(self.root)
+        for action, addition in (("create", "\nLocal policy"), ("update", "")):
+            with self.subTest(action=action):
+                data["edits"][0]["after"] = bundle.instructions().decode() + addition
+                result = {"changes": [{"action": action, "path": "AGENTS.md"}], "review": data}
+                output = Terminal()
+                _show_plan(output, self.root, result, {"distribution": {}})
+                screen = output.getvalue()
+                for key in ("reason", "impact", "after"):
+                    self.assertIn(data["edits"][0][key].replace("\r\n", "\n"), screen)
 
     def test_start_prepares_assets_once_before_codex_and_does_not_launch_on_cancel(self):
         launch = SimpleNamespace(installation=SimpleNamespace(entry_path=Path("C:/Codex/codex.exe")))
@@ -98,6 +136,14 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertEqual(self.files(), before)
             self.assertEqual(run.call_count, 2)
+            launch.command = ("codex", "--add-dir", "private-location")
+            run.return_value = 1
+            code, out = self.invoke(["start"], terminal=True)
+            self.assertEqual((code, run.call_count), (1, 3))
+            self.assertIn("추가 쓰기 폴더가 거절됐다면", out)
+            self.assertNotIn("private-location", out)
+            self.assertTrue(out.endswith("\n\n"))
+            self.assertEqual(self.files(), before)
 
     def team_files(self):
         files = {**bundle.assets(), "AGENTS.md": b"Team rules\n" + bundle.instructions(),
@@ -204,6 +250,7 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
             check.side_effect = Problem("harness_host_unverified", "Codex 확인 필요", 3)
             code, out = self.invoke(["init", "--json"])
             self.assertEqual((code, json.loads(out)["reason"]), (3, "harness_host_unverified"))
+            self.assertIn("이 사본의 등록을 보류", json.loads(out)["message"])
             self.assertFalse(self.catalog.exists())
             self.assertFalse(installation.read_installation(self.root).completed)
             check.side_effect = None
@@ -288,6 +335,8 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(result["cleanup"], "pending")
         self.assertIn("projects add --project", result["message"])
         self.assertIn("oneploom을 다시 실행", result["message"])
+        self.assertIn("저장하고 확인", result["message"])
+        self.assertIn("아직 대화를 열지 않았습니다", result["message"])
         self.assertEqual(self.catalog.read_bytes(), b"invalid")
         self.assertTrue(target.read_bytes().startswith(b"Team settings"))
         self.assertTrue(installation.read_installation(self.root).completed)

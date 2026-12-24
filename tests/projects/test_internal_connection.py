@@ -46,7 +46,8 @@ class InternalSetupTests(ConnectRequestFixture, unittest.TestCase):
         stream = Terminal(terminal) if terminal is not None else io.StringIO(json.dumps(data or {}))
         if terminal is None:
             argv.extend(("--input", "-", "--json"))
-        output, errors = io.StringIO(), io.StringIO()
+        output = Terminal() if terminal is not None else io.StringIO()
+        errors = io.StringIO()
         with patch("sys.stdin", stream), redirect_stdout(output), redirect_stderr(errors):
             code = main(argv)
         self.assertEqual(errors.getvalue(), "")

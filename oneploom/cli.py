@@ -9,6 +9,7 @@ import sys
 
 from .errors import Problem
 from .commands.arguments import parse_args
+from .commands.prompts import show
 from .projects.selection import choose_project
 from .commands import connect as connect_command
 from .commands import documents
@@ -111,9 +112,7 @@ def _run(argv, runtime):
                 elif selected:
                     connection = resume_connection(root)
                 else:
-                    connection, setup_code = initialize.ensure_connection(root, sys.stdin, sys.stdout)
-                    if setup_code:
-                        return setup_code
+                    connection = initialize.ensure_connection(root, sys.stdin, sys.stdout)
                     parse_options(args.forwarded, root=root, wiki_root=connection.wiki_root, cwd=cwd)
                     setup_code = initialize.ensure_harness(root, sys.stdin, sys.stdout, codex_path=args.codex, arguments=args.forwarded)
                     if setup_code:
@@ -124,9 +123,26 @@ def _run(argv, runtime):
                 if not args.preview:
                     if not sys.stdin.isatty() or not sys.stdout.isatty():
                         raise Problem("terminal_required", "Codex 대화를 열려면 대화형 터미널에서 실행해 주세요. 확인만 하려면 --preview를 사용하세요.", 3)
-                    print(f"프로젝트: {root}\nWIKI: {connection.wiki_root}\nCodex: {launch.installation.entry_path}", flush=True)
-                    print("현재 Codex 설정과 이번 옵션을 인계합니다. 실제 접근 권한은 Codex에서 적용됩니다.", flush=True)
-                    return run_launch(launch)
+                    wiki = connection.wiki_root
+                    if wiki.is_relative_to(root):
+                        wiki = wiki.relative_to(root)
+                    title = {"start": "Codex 시작", "resume": "Codex 대화 재개", "reconstruct": "WIKI 복원"}[args.command]
+                    show(sys.stdout, f"\n[{title}]\n", f"  프로젝트: {root}", f"  WIKI: {wiki}")
+                    if args.command == "resume" and not args.session:
+                        show(sys.stdout, "  Codex 목록에서 이어갈 대화를 선택하세요.")
+                    if args.forwarded:
+                        show(sys.stdout, "  전달한 옵션은 이번 실행에만 사용합니다.")
+                    show(sys.stdout, "  접근 권한과 승인은 Codex 설정을 따릅니다.\n")
+                    sys.stdout.flush()
+                    code = run_launch(launch)
+                    if code:
+                        show(sys.stdout, f"\nCodex 종료 코드 {code}. 위의 Codex 안내를 확인하세요.")
+                        if "--add-dir" in launch.command:
+                            show(sys.stdout, "추가 쓰기 폴더가 거절됐다면 대화 시작 전에 멈춘 상태입니다. WIKI 연결은 유지됩니다.",
+                                 "내부 WIKI도 작업 기록용 폴더가 필요합니다. 외부 WIKI는 문서 폴더에도 쓸 수 있어야 합니다.",
+                                 "Windows 샌드박스와 허용된 작업 폴더를 확인한 뒤 같은 명령으로 다시 시작하세요.")
+                    print()
+                    return code
                 # 인자에는 사용자가 준 비밀값이 있을 수 있어 결과에 원문을 복제하지 않는다.
                 result = {"operation": args.command, "stage": "prepare", "status": "ready",
                           "message": "Codex에 인계할 대상과 옵션을 준비했습니다. Codex 옵션의 유효성과 실제 WIKI 접근은 아직 확인하지 않았습니다.",
@@ -180,12 +196,15 @@ def _run(argv, runtime):
     if json_output:
         print(json.dumps(result, ensure_ascii=False))
     else:
-        print(result["message"], file=sys.stdout if code in (0, 3, 4, 5) else sys.stderr)
+        output = sys.stdout if code in (0, 3, 4, 5) else sys.stderr
+        show(output, ("\n" if output.isatty() else "") + result["message"])
         if "projects" in result:
             for value in result["projects"]:
                 print(value)
         if result["operation"] == "docs" and "roots" in result:
             documents.print_result(result)
+        if output.isatty():
+            print(file=output)
     return code
 
 

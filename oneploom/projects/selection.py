@@ -2,7 +2,7 @@
 
 from pathlib import PureWindowsPath
 
-from ..commands.prompts import choose_number
+from ..commands.prompts import choose_number, show
 from ..errors import Problem
 
 
@@ -12,7 +12,8 @@ def choose_project(paths, stream, output):
         raise Problem("project_selection_required", "등록된 프로젝트가 없습니다. start --project PATH로 대상을 지정해 주세요.", 3)
     if not stream.isatty():
         raise Problem("project_selection_required", "프로젝트 선택이 필요합니다. start --project PATH로 대상을 지정해 주세요.", 3)
+    show(output, "\n[프로젝트 선택]\n")
     for number, path in enumerate(paths, 1):
-        print(f"{number}. {PureWindowsPath(path).name} — {path}", file=output)
+        show(output, f"{number}. {PureWindowsPath(path).name} — {path}")
     index = choose_number(stream, output, "프로젝트", len(paths), missing="project_selection_required")
     return paths[index]
