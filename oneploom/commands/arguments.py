@@ -83,7 +83,9 @@ def parse_args(argv):
     initialize.add_argument("--json", action="store_true", help="질문 없이 JSON 결과 반환")
     initialize.set_defaults(select=False)
     git = commands.add_parser("git", help="작업 사본의 Git 자동화, 선택 커밋과 GitHub 이슈 및 PR 관리", allow_abbrev=False)
-    git.add_argument("action", choices=("on", "off", "status", "issue", "commit", "pr"))
+    git.add_argument("action", choices=("on", "off", "status", "code", "wiki", "issue", "commit", "pr"))
+    git.add_argument("sharing", nargs="?", choices=("local", "allow"),
+                     help="code 또는 wiki의 게시 제한. 생략하면 연결 상태만 확인")
     git.add_argument("--project", action="append", metavar="PATH")
     git.add_argument("--json", action="store_true")
     git.add_argument("--input", metavar="FILE", help="작업 요청 JSON 파일 또는 표준 입력(-)")
@@ -200,6 +202,8 @@ def parse_args(argv):
             if args.input:
                 args.input = args.input[0]
         if args.command == "git":
+            if args.sharing and args.action not in ("code", "wiki"):
+                parser.error("sharing requires code or wiki")
             if args.recent and args.action != "status":
                 parser.error("recent requires git status")
             if args.action == "pr":

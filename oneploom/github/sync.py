@@ -7,14 +7,8 @@ from ..errors import Problem
 from ..platforms.windows.ownership import directory_ownership
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import load_connection
+from ..projects.sharing import check_publication
 from . import branches, client, drafts, issues, records
-
-
-def _directories(root, roles):
-    paths = {"code": root}
-    if "wiki" in roles:
-        paths["wiki"] = load_connection(root).wiki_root
-    return paths
 
 
 def _issue(root, reference, *, content):
@@ -48,6 +42,8 @@ def _resume(root, base, work, targets, existing):
         raise Problem("pr_resume_changed", "기존 작업과 남은 PR의 대상 또는 버전이 다릅니다. "
                       "저장한 작업과 현재 브랜치를 다시 대조하세요.", 3)
     observed = _observe(root, other, previous[other], numbers[other])
+    if observed.get("conflict"):
+        raise branches.conflict([other])
     if observed["state"] not in ("open", "merged"):
         raise Problem("pr_resume_unconfirmed", "먼저 제출한 PR을 확인할 수 없습니다. 기존 PR의 버전과 상태를 확인하세요.", 3)
     targets[other] = previous[other]
@@ -65,16 +61,19 @@ def _with_related(body, targets, pulls):
 
 def _prepare(root, base, request):
     items = {role: data for role, data in request.items() if role != "issue" and isinstance(data, dict)}
-    paths = _directories(root, items)
-    if request["wiki"] == "same":
-        wiki = load_connection(root).wiki_root
-        if not branches.shares_root(root, wiki):
-            raise Problem("pr_wiki_scope", "같은 저장소의 WIKI인지 확인하고 별도 저장소이면 게시 범위를 지정하세요.", 3)
+    same = request["wiki"] == "same"
+    limited = check_publication(base, {"code", "wiki"} if same else items.keys())
+    wiki = load_connection(root).wiki_root
+    paths = {"code": root, "wiki": wiki}
+    if same and not branches.shares_root(root, wiki):
+        raise Problem("pr_wiki_scope", "같은 저장소의 WIKI인지 확인하고 별도 저장소이면 게시 범위를 지정하세요.", 3)
     targets, existing, contents, templates = {}, {}, {}, {}
     for role in ("code", "wiki"):
         if role not in items:
             continue
-        target, repo = branches.prepare(paths[role], items[role])
+        target, repo = branches.prepare(paths[role], items[role], role=role)
+        if role == "code" and not same:
+            branches.check_wiki_history(root, wiki, target)
         if any(other["id"] == target["id"] for other in targets.values()):
             raise Problem("pr_same_repository", "같은 저장소를 두 번 지정했습니다. 제출 범위와 WIKI 연결을 확인하세요.", 3)
         targets[role] = target
@@ -83,6 +82,8 @@ def _prepare(root, base, request):
         records.check_request(submitted, pull["number"] if pull else None)
         if pull:
             existing[role] = branches.review(target, pull)
+            if existing[role].get("conflict"):
+                raise branches.conflict([role])
             if existing[role]["state"] != "open":
                 raise Problem("pr_changed", "기존 PR과 요청한 버전이 다릅니다. 최신 변경을 먼저 확인하세요.", 3)
         else:
@@ -98,16 +99,20 @@ def _prepare(root, base, request):
             raise Problem("pr_issue_changed", "기존 이슈의 연결과 공개 범위를 다시 확인하세요.", 3)
         if item["state"] != "OPEN":
             raise Problem("pr_issue_closed", "닫힌 이슈를 새 작업에 연결하지 않습니다. 대상 번호를 확인하세요.", 3)
-        drafts.link_issue(targets, contents, issue)
-    for draft in contents.values():
-        draft["body"] = _with_related(draft["body"], targets, existing)
-    drafts.check_pulls(root, targets, contents)
+        if reference["role"] not in limited and not (reference["role"] == "wiki" and request["wiki"] == "local"):
+            drafts.link_issue(targets, contents, issue)
+    if not limited:
+        for draft in contents.values():
+            draft["body"] = _with_related(draft["body"], targets, existing)
+    drafts.check_pulls(root, targets, contents, limited=limited)
     companion = None
     if len(targets) == 1 and contents and request["wiki"] != "same":
         role, draft = next(iter(contents.items()))
-        companion = drafts.check_companion(root, role, targets[role]["repo"], draft)
+        companion = drafts.check_companion(root, role, targets[role]["repo"], draft,
+                                           local=bool(limited) or request["wiki"] == "local")
     # 조회 중에 바뀔 수 있는 CI 결과는 게시 승인 범위와 구분한다.
     snapshot = [targets, contents, templates, issue, item, request.get("resume"), companion,
+                request["wiki"] if isinstance(request["wiki"], str) else "separate",
                 {k: (pr["number"], pr["state"], pr["merge_sha"]) for k, pr in existing.items()}]
     digest = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
     return targets, contents, existing, issue, digest
@@ -147,6 +152,10 @@ def _report(work, results, issue, *, interrupted=None, lookup_errors=None):
     else:
         status = "review"
         message = "열린 PR을 확인했습니다. 변경 내용과 검사 결과를 검토하세요."
+    conflicts = [role for role, pr in results.items() if pr.get("conflict")]
+    if conflicts:
+        status = "incomplete"
+        message = str(branches.conflict(conflicts))
     lines = [message]
     if issue_failure:
         status = "incomplete"
@@ -160,6 +169,14 @@ def _report(work, results, issue, *, interrupted=None, lookup_errors=None):
         if role in lookup_errors:
             lines.append(f"  {label} PR 조회 실패. {lookup_errors[role]}")
         elif pr["state"] in ("open", "merged"):
+            if pr["state"] == "open" and not pr.get("conflict"):
+                match pr.get("mergeability"):
+                    case "BEHIND":
+                        lines.append(f"  {label} 최신 기준 브랜치 반영이 필요합니다. 팀 절차로 반영한 뒤 다시 확인하세요.")
+                    case "BLOCKED":
+                        lines.append(f"  {label} 병합 조건이 충족되지 않았습니다. GitHub에서 보호 규칙을 확인하세요.")
+                    case "UNKNOWN" | None:
+                        lines.append(f"  {label} 병합 가능 여부가 아직 확인되지 않았습니다.")
             lines.append(f"  {label} {_ci_guidance(pr.get('checks'))}")
     if interrupted:
         lines.append(str(interrupted))
@@ -170,6 +187,8 @@ def _report(work, results, issue, *, interrupted=None, lookup_errors=None):
               "message": "\n".join(lines)}
     if interrupted or lookup_errors:
         result["reason"] = (interrupted or next(iter(lookup_errors.values()))).reason
+    elif conflicts:
+        result["reason"] = "pr_conflict"
     if issue_failure:
         result["issue_reason"] = issue_failure.reason
     return result, 3 if status in ("partial", "incomplete") else 0
@@ -208,12 +227,12 @@ def _publish(root, base, targets, contents, existing, issue):
         for role, data in contents.items():
             target = targets[role]
             # 두 곳을 새로 게시하는 경우 첫 PR 주소는 생성 응답을 받은 뒤에만 알 수 있다.
-            body = _with_related(data["body"], targets, results)
+            body = _with_related(data["body"], targets, results) if len(contents) == 2 else data["body"]
             records.start_request(base, work, target)
             number = client.create(target, data["title"], body)
             records.connect(base, work, role, number)
             results[role] = branches.observe(target, number)
-            if results[role]["state"] != "open":
+            if results[role]["state"] != "open" or results[role].get("conflict"):
                 break
         for role, pr in existing.items():
             results[role] = branches.observe(targets[role], pr["number"])

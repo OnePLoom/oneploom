@@ -43,7 +43,7 @@ def graphql(query, variables, *, check_data=None):
 
 FIELDS = """
     number state headRefName headRefOid headRepository { id } baseRefName baseRefOid
-    mergeCommit { oid } reviewDecision mergeStateStatus isDraft
+    mergeCommit { oid } reviewDecision mergeStateStatus mergeable isDraft
     commits(last:1) { nodes { commit { oid statusCheckRollup { state } } } }
 """
 
@@ -54,6 +54,10 @@ query($owner:String!,$name:String!,$head:String!,$base:String!,$headRef:String!,
     pullRequestTemplates @include(if:$templates) { filename body }
     base:ref(qualifiedName:$baseRef) { target { oid } }
     head:ref(qualifiedName:$headRef) { target { oid } }
+    opened:pullRequests(first:20,headRefName:$head,states:[OPEN]) @include(if:$templates) {
+      pageInfo { hasNextPage }
+      nodes { headRepository { id } baseRefName }
+    }
     pulls:pullRequests(first:20,headRefName:$head,baseRefName:$base,orderBy:{field:CREATED_AT,direction:DESC}) {
       pageInfo { hasNextPage }
       nodes { %s }

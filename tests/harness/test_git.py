@@ -20,7 +20,8 @@ class GitArgumentsTests(unittest.TestCase):
         from oneploom.commands.arguments import parse_args
         for args in (["pr"], ["issue"], ["commit"], ["commit", "--check", "1"], ["off", "--apply", "a" * 64], ["pr", "--check", "1", "--input", "-"],
                      ["pr", "--check", "1", "--apply", "a" * 64], ["status", "--input", "-"],
-                     ["on", "--recent"], ["pr", "--check", "1", "--recent"]):
+                     ["on", "--recent"], ["pr", "--check", "1", "--recent"], ["on", "local"],
+                     ["wiki", "--recent"], ["code", "local", "--apply", "a" * 64], ["wiki", "off"]):
             with self.subTest(args=args), self.assertRaises(Problem):
                 parse_args(["git", *args])
 
@@ -34,6 +35,31 @@ class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
             result = main([*options, *(["--json"] if terminal is None else [])])
         self.assertEqual(result, code, output.getvalue())
         return json.loads(output.getvalue()) if terminal is None else output.getvalue()
+
+    def test_sharing_is_per_role_and_does_not_depend_on_git_automation(self):
+        with patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed):
+            self.invoke("init", terminal="y\nY\n")
+        with patch("oneploom.github.client.graphql") as network:
+            self.assertEqual(self.invoke("git", "wiki")["scope"], "folder")
+            self.assertEqual(self.invoke("git", "code")["origin"], "none")
+            self.assertFalse(self.invoke("git", "code")["has_commit"])
+            self.invoke("git", "wiki", "local")
+            self.invoke("git", "off")
+            self.invoke("git", "code", "local")
+            self.assertEqual(self.invoke("git", "status")["local_only"], ["code", "wiki"])
+            self.invoke("git", "code", "allow")
+            self.invoke("git", "on", terminal="y\n")
+            self.assertEqual(self.invoke("git", "status")["local_only"], ["wiki"])
+            self.invoke("git", "wiki", "allow")
+            self.assertEqual(self.invoke("git", "status")["local_only"], [])
+            network.assert_not_called()
+        self.assertFalse((self.wiki / ".git").exists())
+        with self.tx(write=True) as db:
+            db.execute("DROP TABLE git_local_only")
+        self.assertIsNone(self.invoke("git", "status")["local_only"])
+        self.assertEqual(self.invoke("git", "wiki", "local", code=3)["reason"], "git_sharing_unknown")
+        with self.tx() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_schema WHERE name='git_local_only'").fetchone())
 
     def test_first_install_then_disable_keeps_shared_file(self):
         with patch("oneploom.commands.initialize.analysis.analyze", side_effect=reviewed):

@@ -1,5 +1,6 @@
 """프로젝트의 실제 이슈 양식과 게시 기록을 대조한다."""
 
+from contextlib import nullcontext
 import hashlib
 import json
 
@@ -8,6 +9,7 @@ from ..errors import Problem
 from ..platforms.windows.ownership import directory_ownership
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import load_connection
+from ..projects.sharing import check_publication
 from . import boards, branches, client, drafts, records
 
 
@@ -150,7 +152,7 @@ def _result(issue, *, status="existing"):
             "url": issue["url"], "message": "확인한 이슈  " + issue["url"]}, 0
 
 
-def _create(root, base, name, data, approval, *, structured=False):
+def _create(root, base, name, data, approval, *, structured=False, limited=()):
     info = _query(name, PREPARE)
     repo = info["repository"]
     draft, template = _draft(repo, data)
@@ -164,7 +166,7 @@ def _create(root, base, name, data, approval, *, structured=False):
         return _result(issue)
     if not repo["viewerCanCreateIssues"]:
         raise Problem("issue_forbidden", "현재 계정의 이슈 등록 권한을 확인하세요.", 3)
-    companion = drafts.check_companion(root, data["role"], name, draft)
+    companion = drafts.check_companion(root, data["role"], name, draft, local=bool(limited))
     snapshot = [info["viewer"], name, repo["visibility"], draft, template, data["role"], companion]
     plan = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
     if approval is None:
@@ -188,18 +190,20 @@ def _create(root, base, name, data, approval, *, structured=False):
 
 def run(root, base, args, stream):
     data = _request(args.input, stream)
-    directory = root if data["role"] == "code" else load_connection(root).wiki_root
-    _, name = branches.checkout(directory)
-    if data["repo"].casefold() != name.casefold():
-        raise Problem("issue_origin", "현재 origin과 요청한 이슈 저장소가 다릅니다.", 3)
-    if "number" in data:
+    writing = "number" not in data or "project" in data
+    applying = writing and args.apply is not None
+    with (directory_ownership(root) if applying else nullcontext(),
+          protected_state_exclusion(root) if applying else nullcontext()):
+        limited = check_publication(base, {data["role"]}) if writing else ()
+        directory = root if data["role"] == "code" else load_connection(root).wiki_root
+        _, name = branches.checkout(directory)
+        if data["repo"].casefold() != name.casefold():
+            raise Problem("issue_origin", "현재 origin과 요청한 이슈 저장소가 다릅니다.", 3)
+        if "number" not in data:
+            return _create(root, base, name, data, args.apply, structured=args.json, limited=limited)
+        if args.apply is not None and "project" not in data:
+            raise Problem("issue_read_only", "이슈 번호 조회에는 적용 옵션을 사용하지 않습니다.", 2)
         current = lookup(name, data["number"])
         if "project" in data:
             return boards.attach(current, data["project"], args.apply, structured=args.json)
-        if args.apply is not None:
-            raise Problem("issue_read_only", "이슈 번호 조회에는 적용 옵션을 사용하지 않습니다.", 2)
         return _result(current["issue"])
-    if args.apply is None:
-        return _create(root, base, name, data, None, structured=args.json)
-    with directory_ownership(root), protected_state_exclusion(root):
-        return _create(root, base, name, data, args.apply)

@@ -96,7 +96,7 @@ def _references_private_target(text, target):
     return any(sha.startswith(short) for short in _COMMIT.findall(text) for sha in commits)
 
 
-def check_companion(root, role, name, draft):
+def check_companion(root, role, name, draft, *, local=False):
     """한 곳만 게시해도 연결된 다른 저장소의 참조를 그대로 내보내지 않는다."""
     text = checked_text(draft)
     revisions = set(_COMMIT.findall(text))
@@ -107,6 +107,12 @@ def check_companion(root, role, name, draft):
         git, peer = branches.checkout(directory)
     except Problem as error:
         rest = re.sub(re.escape(name.casefold()) + r"(?![\w.-])", "", text)
+        if error.reason == "git_folder":
+            revisions.clear()
+        elif error.reason == "git_no_origin" and revisions:
+            if _matches_history(GitQuery(directory), revisions):
+                raise Problem("pr_private", "로컬 저장소의 커밋 참조를 제목과 본문에서 제거하세요.", 3) from error
+            revisions.clear()
         if revisions or re.search(r"github\.com[/:][\w.-]+/[\w.-]+|[\w.-]+/[\w.-]+#\d+", rest):
             raise Problem("pr_peer_unknown", "연결된 저장소를 확인할 수 없습니다. 외부 참조를 제외하거나 "
                           "연결과 공개 범위를 먼저 확인하세요.", 3) from error
@@ -114,8 +120,8 @@ def check_companion(root, role, name, draft):
     if peer.casefold() == name.casefold():
         return
     referenced = _references_private_target(text, {"repo": peer}) or _matches_history(git, revisions)
-    if referenced and not client.is_public(peer):
-        raise Problem("pr_private", "연결된 비공개 저장소의 참조를 제목과 본문에서 제거하세요. "
+    if referenced and (local or not client.is_public(peer)):
+        raise Problem("pr_private", "비공개 또는 로컬 전용 저장소의 참조를 제목과 본문에서 제거하세요. "
                       "저장소 사이의 연결은 로컬에 보관합니다.", 3)
     return peer.casefold()
 
@@ -132,18 +138,18 @@ def link_issue(targets, contents, issue):
                 raise Problem("pr_private", "다른 비공개 저장소의 이슈는 로컬에서만 연결하세요.", 3)
 
 
-def check_pulls(root, targets, drafts):
+def check_pulls(root, targets, drafts, *, limited=()):
     for role, draft in drafts.items():
         text = checked_text(draft)
         if len(targets) > 1 and re.search(r"\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\s*:?\s*(?:\S*#\d+|https?://)", text):
             raise Problem("pr_closing", "두 PR의 검토가 끝나기 전에 이슈가 닫힐 수 있습니다. 일반 참조를 사용하세요.", 3)
         for other, value in targets.items():
-            if other == role or value["visibility"] == "PUBLIC":
+            if other == role or (other not in limited and value["visibility"] == "PUBLIC"):
                 continue
             referenced = _references_private_target(text, value)
             if not referenced and (revisions := set(_COMMIT.findall(text))):
                 directory = root if other == "code" else load_connection(root).wiki_root
                 referenced = _matches_history(GitQuery(directory), revisions)
             if referenced:
-                raise Problem("pr_private", "다른 저장소의 비공개 참조를 제목과 본문에서 제거하세요. "
+                raise Problem("pr_private", "다른 저장소의 비공개 또는 로컬 전용 참조를 제목과 본문에서 제거하세요. "
                               "연결은 로컬에 보관합니다.", 3)
