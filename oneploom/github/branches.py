@@ -1,5 +1,6 @@
 """선택한 작업 사본과 실제 GitHub 브랜치가 같은 변경을 가리키는지 확인한다."""
 
+from dataclasses import dataclass
 import re
 
 from ..errors import Problem
@@ -118,7 +119,16 @@ def check_wiki_history(root, wiki, target):
                       "변경과 이력 범위를 검토하세요. 이미 push한 내용은 원격에 남습니다.", 3)
 
 
-def prepare(directory, request, *, role):
+@dataclass(frozen=True)
+class Branch:
+    git: GitQuery
+    name: str
+    head: str
+    base: str
+    sha: str
+
+
+def select(directory, request):
     git, name = checkout(directory)
     if name.casefold() != request["repo"].casefold():
         raise Problem("pr_remote_changed", "요청한 저장소와 현재 origin이 다릅니다. 공개 대상을 다시 확인하세요.", 3)
@@ -127,7 +137,12 @@ def prepare(directory, request, *, role):
     base = request["base"]
     if not head or head == base or git.run("check-ref-format", "refs/heads/" + base, allowed=(0, 1)).returncode:
         raise Problem("pr_branch", "작업 브랜치에서 실제 병합 대상 브랜치를 지정하세요.", 3)
-    repo = client.repository(name, head=head, base=base, templates=True)
+    return Branch(git, name, head, base, sha)
+
+
+def prepare(branch, repo, *, role):
+    git, name = branch.git, branch.name
+    head, base, sha = branch.head, branch.base, branch.sha
     if not repo["head"] or not repo["base"] or repo["head"]["target"]["oid"] != sha:
         raise Problem("pr_head_changed", "원격 작업 브랜치와 현재 커밋, 병합 대상을 확인하세요. "
                       "원격에 없는 변경은 먼저 검토하고 직접 push해야 합니다.", 3)
@@ -147,7 +162,7 @@ def prepare(directory, request, *, role):
         raise Problem("pr_empty", "제출할 파일 변경이 없습니다. 해당 저장소를 제외하거나 기존 작업 번호로 조회하세요.", 3)
     target = {"repo": name, "id": repo["id"], "visibility": repo["visibility"],
               "head": head, "sha": sha, "base": base, "base_sha": base_sha}
-    return target, repo
+    return target
 
 
 def _candidates(repo, target, *, recovering=False):
@@ -179,13 +194,10 @@ def find_pull(repo, target, *, recovering=False):
     return None
 
 
-def observe(target, number):
-    name = target["repo"]
+def observe(target, number, repo):
     if number:
-        repo = client.repository(name, number=number)
         pr = repo["pullRequest"]
     else:
-        repo = client.repository(name, head=target["head"], base=target["base"])
         # 번호를 받기 전에 응답이 끊겼다면 이후 병합되거나 닫힌 결과도 조회한다.
         candidates = _candidates(repo, target, recovering=True)
         pr = candidates[0] if candidates else None

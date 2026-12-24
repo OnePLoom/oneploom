@@ -30,8 +30,9 @@ class GitHubTests(unittest.TestCase):
     def test_check_without_number_does_not_request_template_bodies(self):
         side = target("code")
         repo = dict(side, nameWithOwner=side["repo"], pulls={"nodes": [pull(side)], "pageInfo": {"hasNextPage": False}})
-        with patch.object(client, "graphql", return_value={"repository": repo}) as query:
-            self.assertEqual(branches.observe(side, None)["state"], "open")
+        with patch.object(client, "graphql", return_value={"code": repo}) as query, \
+                patch.object(branches, "checkout", return_value=(None, side["repo"])):
+            self.assertEqual(sync._observe(None, "code", side, None)["state"], "open")
         document, variables = query.call_args.args
         self.assertIn("pullRequestTemplates @include(if:$templates)", document)
         self.assertFalse(variables["templates"])
@@ -113,12 +114,16 @@ class GitHubTests(unittest.TestCase):
         git.run.return_value.stdout = b"abcd1234\n"
         draft = {"title": "근거", "body": "https://github.com/team/other/pull/1"}
         with patch.object(branches, "checkout", return_value=(git, "team/source")), \
-                patch.object(client, "graphql", return_value={"repository": None}) as query:
-            drafts.check_companion(None, "wiki", "team/notes", draft)
+                patch.object(client, "graphql", return_value={"companion": None}) as query:
+            queries = {}
+            drafts.check_companion(None, "wiki", "team/notes", draft, queries=queries)
+            self.assertFalse(queries)
             query.assert_not_called()
             for ref in ("team/source#1", "https://github.com/team/%73ource", "ABCD123"):
                 with self.subTest(ref=ref), self.assertRaises(Problem) as error:
-                    drafts.check_companion(None, "wiki", "team/notes", dict(draft, title=ref))
+                    queries = {}
+                    drafts.check_companion(None, "wiki", "team/notes", dict(draft, title=ref), queries=queries)
+                    client.repositories(queries)
                 self.assertEqual(error.exception.reason, "pr_private")
                 self.assertEqual(query.call_args.args[1], {"owner": "team", "name": "source"})
 
@@ -149,7 +154,7 @@ class GitHubTests(unittest.TestCase):
         saved = ({"code": side}, {"code": 3}, None)
         with patch.object(sync.records, "read", return_value=saved), \
                 patch.object(branches, "checkout", return_value=(None, side["repo"])), \
-                patch.object(client, "repository", return_value=dict(side, pullRequest=active)) as lookup:
+                patch.object(client, "repositories", return_value={"code": dict(side, pullRequest=active)}) as lookup:
             for state, guidance, action in cases:
                 with self.subTest(state=state):
                     commit["statusCheckRollup"] = {"state": state} if state else None
@@ -199,7 +204,7 @@ class GitHubTests(unittest.TestCase):
         def check(code, wiki):
             with patch.object(sync.records, "read", return_value=saved), \
                     patch.object(sync, "_observe", side_effect=[code, wiki]), \
-                    patch.object(sync, "_issue", side_effect=Problem("issues_disabled", "이슈 기능이 꺼져 있습니다.")):
+                    patch.object(sync, "_issue_query", side_effect=Problem("issues_disabled", "이슈 기능이 꺼져 있습니다.")):
                 result, exit_code = sync._check(None, None, 1)
             self.assertEqual((exit_code, result["status"], result["issue_reason"]), (3, "incomplete", "issues_disabled"))
             self.assertNotIn(saved[2]["url"], json.dumps(result))
@@ -227,12 +232,11 @@ class GitHubTests(unittest.TestCase):
         closed = pull(side, "CLOSED")
         rows = [closed]
         repo = dict(side, pulls={"nodes": rows, "pageInfo": {"hasNextPage": False}})
-        with patch.object(client, "repository", return_value=repo):
-            self.assertEqual(branches.observe(side, None)["state"], "closed")
-            rows.append(dict(pull(side), number=4))
-            with self.assertRaises(Problem) as error:
-                branches.observe(side, None)
-            self.assertEqual(error.exception.reason, "pr_ambiguous")
+        self.assertEqual(branches.observe(side, None, repo)["state"], "closed")
+        rows.append(dict(pull(side), number=4))
+        with self.assertRaises(Problem) as error:
+            branches.observe(side, None, repo)
+        self.assertEqual(error.exception.reason, "pr_ambiguous")
         self.assertEqual(branches.review(side, dict(closed, commits={"nodes": []}))["state"], "unconfirmed")
 
     def test_resume_needs_one_remaining_repository_and_the_original_work(self):
@@ -247,12 +251,12 @@ class GitHubTests(unittest.TestCase):
         git.ready_head.return_value = "head"
         git.run.return_value = SimpleNamespace(stdout=b"head\n", returncode=0)
         remote = {"head": {"target": {"oid": "old"}}, "base": {"target": {"oid": "base"}}}
-        with patch.object(branches, "checkout", return_value=(git, "team/code")), \
-                patch.object(client, "repository", return_value=remote), patch.object(client, "create") as create:
+        with patch.object(branches, "checkout", return_value=(git, "team/code")), patch.object(client, "create") as create:
             for sha, reason in (("old", "pr_head_changed"), ("head", "pr_empty")):
                 remote["head"]["target"]["oid"] = sha
                 with self.assertRaises(Problem) as error:
-                    branches.prepare(None, {"repo": "team/code", "base": "main"}, role="code")
+                    branch = branches.select(None, {"repo": "team/code", "base": "main"})
+                    branches.prepare(branch, remote, role="code")
                 self.assertEqual(error.exception.reason, reason)
             create.assert_not_called()
 
@@ -267,18 +271,36 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
             db.execute("INSERT INTO git_settings VALUES(1,1)")
         self.pulls = {}
         self.created = []
+        self.reads = []
+        self.remote_branches = {role: target(role) for role in ("code", "wiki")}
         self.request = {r: {"repo": target(r)["repo"], "base": "main", "title": "검토", "body": "사용자 입력"}
                         for r in ("code", "wiki")}
 
     def repository(self, role):
-        item = target(role)
-        return {"id": role, "visibility": item["visibility"], "pullRequestTemplates": [],
+        item = self.remote_branches[role]
+        return {"id": role, "nameWithOwner": item["repo"], "visibility": item["visibility"], "pullRequestTemplates": [],
+                "head": {"target": {"oid": item["sha"]}}, "base": {"target": {"oid": item["base_sha"]}},
                 "pulls": {"nodes": [self.pulls[role]] if role in self.pulls else [], "pageInfo": {"hasNextPage": False}},
                 "pullRequest": self.pulls.get(role)}
 
-    def prepare_branch(self, directory, item, *, role):
-        self.assertEqual(role, item["repo"].split("/")[1])
-        return target(role), self.repository(role)
+    def checkout(self, directory):
+        role = "code" if directory == self.root else "wiki"
+        item = target(role)
+        git = unittest.mock.Mock()
+        git.ready_head.return_value = item["sha"]
+        git.run.side_effect = lambda command, *args, **kwargs: SimpleNamespace(
+            stdout=item["head"].encode() if command == "branch" else b"", returncode=int(command == "diff"))
+        return git, item["repo"]
+
+    def remote(self, query, variables, **kwargs):
+        aliases = {key for key in ("code", "wiki", "issue", "companion") if key + ":repository(" in query}
+        self.reads.append((aliases, variables))
+        result = {key: self.repository(key) for key in aliases if key in ("code", "wiki")}
+        if "issue" in aliases:
+            result["issue"] = self.issue
+        if "companion" in aliases:
+            result["companion"] = self.peer
+        return result
 
     def create(self, side, title, body):
         role = side["id"]
@@ -291,9 +313,8 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
 
     def run_request(self, *, apply=None, check=None, structured=True):
         args = SimpleNamespace(input="-", apply=apply, check=check, json=structured)
-        with patch.object(branches, "prepare", side_effect=self.prepare_branch), \
-                patch.object(branches, "checkout", side_effect=lambda p: (None, "team/code" if p == self.root else "team/wiki")), \
-                patch.object(client, "repository", side_effect=lambda name, **kwargs: self.repository(name.split("/")[1])), \
+        with patch.object(branches, "checkout", side_effect=self.checkout), \
+                patch.object(client, "graphql", side_effect=self.remote), \
                 patch.object(client, "create", side_effect=self.create):
             return sync.synchronize(self.root, self.base_plan, args, StringIO(json.dumps(self.request)))
 
@@ -313,11 +334,12 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         for scope in (self.request["wiki"], "unchanged"):
             self.request["wiki"] = scope
             self.request["code"]["body"] = "WIKI 문법 예시를 보완했습니다."
-            with patch.object(client, "graphql") as query:
-                preview, _ = self.run_request()
-                self.assertEqual(preview["create"]["code"]["body"], self.request["code"]["body"])
-                self.assertIn("비공개", preview["message"])
-                query.assert_not_called()
+            preview, _ = self.run_request()
+            self.assertEqual(preview["create"]["code"]["body"], self.request["code"]["body"])
+            self.assertIn("비공개", preview["message"])
+            aliases, variables = self.reads[-1]
+            self.assertNotIn("companion", aliases)
+            self.assertNotIn(self.request["code"]["body"], variables.values())
         self.assertFalse(self.created)
 
     def test_earlier_database_allows_status_but_never_assumes_a_missing_number_is_unsent(self):
@@ -419,7 +441,7 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
             self.run_request(apply=resume["plan"])
         self.assertEqual(error.exception.reason, "pr_resume_unconfirmed")
         self.pulls["code"]["headRefOid"] = target("code")["sha"]
-        with patch.object(self, "prepare_branch", return_value=(dict(target("wiki"), sha="changed"), self.repository("wiki"))):
+        with patch.dict(self.remote_branches["wiki"], base_sha="b" * 40):
             with self.assertRaises(Problem) as error:
                 self.run_request(apply=resume["plan"])
             self.assertEqual(error.exception.reason, "pr_resume_changed")
@@ -460,7 +482,7 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         repo = self.repository("wiki")
         repo["pulls"]["nodes"].append(dict(pull(target("wiki"), "CLOSED"), number=4))
         with patch.dict(self.request, code="unchanged"):
-            with patch.object(self, "prepare_branch", return_value=(target("wiki"), repo)), self.assertRaises(Problem) as ambiguous:
+            with patch.object(self, "repository", return_value=repo), self.assertRaises(Problem) as ambiguous:
                 self.run_request()
             self.assertEqual(ambiguous.exception.reason, "pr_ambiguous")
             plan = self.run_request()[0]["plan"]
@@ -550,22 +572,16 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
     def test_only_code_is_published_but_linked_wiki_becomes_private(self):
         self.request["wiki"] = "unchanged"
         self.request["code"]["body"] = "https://github.com/team/wiki/pull/3"
-        peer = {"nameWithOwner": "team/wiki", "visibility": "PUBLIC"}
-        with patch.object(client, "graphql", return_value={"repository": peer}):
-            preview, _ = self.run_request()
-            peer["visibility"] = "PRIVATE"
-            with self.assertRaises(Problem) as error:
-                self.run_request(apply=preview["plan"])
-            self.assertEqual(error.exception.reason, "pr_private")
+        self.peer = {"id": "wiki", "nameWithOwner": "team/wiki", "visibility": "PUBLIC"}
+        preview, _ = self.run_request()
+        self.peer["visibility"] = "PRIVATE"
+        with self.assertRaises(Problem) as error:
+            self.run_request(apply=preview["plan"])
+        self.assertEqual(error.exception.reason, "pr_private")
         self.assertFalse(self.created)
 
     def test_change_between_submissions_leaves_the_second_request_unsent_and_resumable(self):
-        prepare = self.prepare_branch
-        wiki = target("wiki")
-
-        def live_branch(directory, item, *, role):
-            side, repo = prepare(directory, item, role=role)
-            return (dict(wiki) if role == "wiki" else side), repo
+        wiki = self.remote_branches["wiki"]
 
         def publish(side, title, body):
             role = side["id"]
@@ -575,7 +591,6 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
                 wiki["base_sha"] = "b" * 40
             return 3
 
-        self.prepare_branch = live_branch
         self.create = publish
         plan = self.run_request()[0]["plan"]
         stopped, code = self.run_request(apply=plan)
@@ -594,7 +609,12 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual((code, result["status"]), (0, "review"))
         self.assertEqual(self.created, ["code", "wiki"])
 
-    def test_new_template_after_first_submission_requires_review_before_sending_the_second(self):
+    def test_pair_and_resume_read_the_first_pull_issue_and_pending_template_together(self):
+        self.request["issue"] = {"role": "wiki", "repo": "team/wiki", "number": 8}
+        self.issue = {"id": "wiki", "nameWithOwner": "team/wiki", "visibility": "PRIVATE",
+                      "hasIssuesEnabled": True, "isArchived": False,
+                      "issue": {"number": 8, "id": "i", "state": "OPEN", "title": "요청", "body": "내용",
+                                "url": "https://github.com/team/wiki/issues/8"}}
         repository = self.repository
 
         def with_new_template(role):
@@ -605,14 +625,32 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
 
         self.repository = with_new_template
         preview, _ = self.run_request()
+        self.reads.clear()
         stopped, code = self.run_request(apply=preview["plan"])
         self.assertEqual(self.created, ["code"])
-        self.assertEqual((code, stopped["status"]), (3, "incomplete"))
+        self.assertEqual((code, stopped["status"], stopped["reason"]), (3, "incomplete", "pr_plan_changed"))
         self.assertIsNone(sync.records.submission(self.base_plan, target("wiki")))
-        self.request.update(code="unchanged", resume=stopped["work"])
+
+        # 게시 전에는 한 요청으로 대조한다. 중단 뒤에는 한쪽이 실패해도 다른 결과를 알 수 있게 따로 읽는다.
+        pair = {"code", "wiki", "issue"}
+        self.assertEqual([roles for roles, _ in self.reads], [pair, pair, {"code"}, {"issue"}])
+        pending = self.reads[1][1]
+        self.assertEqual((pending["code_number"], pending["issue_number"]), (3, 8))
+        self.assertTrue(pending["wiki_templates"] and pending["issue_content"])
+        self.request = {"code": "unchanged", "wiki": self.request["wiki"], "resume": stopped["work"]}
+        self.reads.clear()
         retry, _ = self.run_request()
+        self.assertEqual(self.reads, [(pair, pending)])
         self.assertEqual(retry["reuse"]["code"]["number"], 3)
         self.assertEqual(set(retry["create"]), {"wiki"})
+
+        # 불완전한 조회로 기존 번호를 잃거나 남은 쪽을 전송하지 않는다.
+        with patch.object(self, "remote", return_value={"issue": self.issue, "wiki": self.repository("wiki")}):
+            with self.assertRaises(Problem) as error:
+                self.run_request(apply=retry["plan"])
+        self.assertEqual(error.exception.reason, "repository_changed")
+        self.assertEqual(self.created, ["code"])
+        self.assertEqual(sync.records.read(self.base_plan, stopped["work"])[1]["code"], 3)
 
     def test_final_report_rechecks_first_pull_even_if_second_response_is_lost(self):
         publish = self.create
@@ -645,23 +683,27 @@ class WorkTests(ConnectRequestFixture, unittest.TestCase):
         self.request["issue"] = {"role": "wiki", "repo": "team/wiki", "number": 8}
         issue = {"number": 8, "id": "i", "state": "OPEN", "url": "https://github.com/team/wiki/issues/8",
                  "title": "요구 확인", "body": "기준 검토"}
-        repo = {"id": "wiki", "visibility": "PRIVATE", "issue": issue}
+        repo = {"id": "wiki", "nameWithOwner": "team/wiki", "visibility": "PRIVATE", "issue": issue,
+                "hasIssuesEnabled": True, "isArchived": False}
+        self.issue = repo
         self.pulls["wiki"] = pull(target("wiki"))
-        with patch.object(sync.issues, "lookup", return_value=repo):
-            preview, _ = self.run_request()
-            self.assertNotIn("team/wiki", preview["create"]["code"]["body"])
-            issue["body"] = "다른 기준"
-            with self.assertRaises(Problem) as error:
-                self.run_request(apply=preview["plan"])
-            self.assertEqual(error.exception.reason, "pr_plan_changed")
-            self.assertFalse(self.created)
-            current, _ = self.run_request()
-            result, _ = self.run_request(apply=current["plan"])
-            self.assertEqual(result["issue"]["url"], issue["url"])
-            self.assertEqual(sync.records.recent(self.base_plan)[0]["issue"], issue["url"])
-            self.pulls["code"].update(state="MERGED", mergeCommit={"oid": "new-code"})
-            self.assertEqual(self.run_request(check=result["work"])[0]["status"], "partial")
-            self.pulls["wiki"].update(state="MERGED", mergeCommit={"oid": "new-wiki"})
-            self.assertEqual(self.run_request(check=result["work"])[0]["status"], "merged")
-            repo["visibility"] = "PUBLIC"
-            self.assertEqual(self.run_request(check=result["work"])[0]["status"], "incomplete")
+        preview, _ = self.run_request()
+        self.assertNotIn("team/wiki", preview["create"]["code"]["body"])
+        with patch.dict(repo, visibility="PUBLIC"), self.assertRaises(Problem) as inconsistent:
+            self.run_request()
+        self.assertEqual(inconsistent.exception.reason, "pr_identity")
+        issue["body"] = "다른 기준"
+        with self.assertRaises(Problem) as error:
+            self.run_request(apply=preview["plan"])
+        self.assertEqual(error.exception.reason, "pr_plan_changed")
+        self.assertFalse(self.created)
+        current, _ = self.run_request()
+        result, _ = self.run_request(apply=current["plan"])
+        self.assertEqual(result["issue"]["url"], issue["url"])
+        self.assertEqual(sync.records.recent(self.base_plan)[0]["issue"], issue["url"])
+        self.pulls["code"].update(state="MERGED", mergeCommit={"oid": "new-code"})
+        self.assertEqual(self.run_request(check=result["work"])[0]["status"], "partial")
+        self.pulls["wiki"].update(state="MERGED", mergeCommit={"oid": "new-wiki"})
+        self.assertEqual(self.run_request(check=result["work"])[0]["status"], "merged")
+        repo["visibility"] = "PUBLIC"
+        self.assertEqual(self.run_request(check=result["work"])[0]["status"], "incomplete")

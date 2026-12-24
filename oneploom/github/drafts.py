@@ -96,7 +96,14 @@ def _references_private_target(text, target):
     return any(sha.startswith(short) for short in _COMMIT.findall(text) for sha in commits)
 
 
-def check_companion(root, role, name, draft, *, local=False):
+def _require_public(name, repo):
+    if (not isinstance(repo, dict) or (repo.get("nameWithOwner") or "").casefold() != name.casefold()
+            or repo.get("visibility") != "PUBLIC"):
+        raise Problem("pr_private", "비공개 또는 로컬 전용 저장소의 참조를 제목과 본문에서 제거하세요. "
+                      "저장소 사이의 연결은 로컬에 보관합니다.", 3)
+
+
+def check_companion(root, role, name, draft, *, queries, local=False):
     """한 곳만 게시해도 연결된 다른 저장소의 참조를 그대로 내보내지 않는다."""
     text = checked_text(draft)
     revisions = set(_COMMIT.findall(text))
@@ -120,9 +127,10 @@ def check_companion(root, role, name, draft, *, local=False):
     if peer.casefold() == name.casefold():
         return
     referenced = _references_private_target(text, {"repo": peer}) or _matches_history(git, revisions)
-    if referenced and (local or not client.is_public(peer)):
-        raise Problem("pr_private", "비공개 또는 로컬 전용 저장소의 참조를 제목과 본문에서 제거하세요. "
-                      "저장소 사이의 연결은 로컬에 보관합니다.", 3)
+    if referenced:
+        if local:
+            _require_public(peer, None)
+        queries["companion"] = client.RepositoryQuery(peer, "id nameWithOwner visibility", {}, _require_public)
     return peer.casefold()
 
 
