@@ -12,7 +12,7 @@ from ..harness import bundle, hook_edits, hooks
 from ..harness.integration import read_source
 from ..plans.validation import json_object
 from .merge import conflict, merge, merge_instructions, text
-from .origin import Origin, origin
+from .origin import Origin, origin, upgrade_available
 
 
 OPERATION = "project.update"
@@ -40,6 +40,14 @@ class Comparison:
     after: dict
     operation: str = OPERATION
     instruction_review: tuple[str, str] | None = None
+
+    def paths(self, group):
+        # 배치할 때는 고지부터, 해제할 때는 해당 묶음의 다른 파일부터 처리한다.
+        names = sorted(name for name in self.after if unit(name) == group)
+        if bundle.NOTICE in names:
+            names.remove(bundle.NOTICE)
+            names.insert(len(names) if self.operation == DETACH else 0, bundle.NOTICE)
+        return names
 
     def details(self):
         # 중단된 요청도 같은 비교 기록을 사용한다. 각 설치의 원본은 binding에서 확인한다.
@@ -108,10 +116,16 @@ def compare(root, release, *, pending=None):
     observed, bodies = {}, {}
     for name in (*basis.assets, HOOKS, CONFIG, "AGENTS.override.md", "AGENTS.md"):
         observed[name], bodies[name] = read_source(root, name)
+    if upgrade_available(basis.versions, release.version):
+        observed[bundle.NOTICE], bodies[bundle.NOTICE] = read_source(root, bundle.NOTICE)
     if pending:
         # 중단 후 현재 파일을 새 사용자 편집으로 섞지 않는다. 실제 대조는 실행 직전에 한 번 더 한다.
         for name, original in pending.images.items():
             expected = pending.details["inputs"].get(name)
+            if name == bundle.NOTICE and name in bodies and expected is None and original == b"":
+                # 없는 상태에서 시작한 파일이다. 현재 파일의 소유와 실제 반영은 재개 시 대조한다.
+                observed[name], bodies[name] = None, None
+                continue
             if (name not in bodies or not expected or sha256(original).hexdigest() != expected["sha256"]):
                 raise Problem("update_image_invalid", "직전 파일 사본이 계획과 일치하지 않습니다. 기록을 보존해 주세요.", 3)
             bodies[name], observed[name] = original, expected
@@ -121,6 +135,11 @@ def compare(root, release, *, pending=None):
     instructions, rules = merge_instructions(active, basis.template, bodies[active], template, managed=basis.managed_block)
     proposed = {active: instructions}
     proposed[HOOKS], hooks = _hooks(basis, bodies[HOOKS], bodies[CONFIG])
+    if bundle.NOTICE in bodies:
+        notice = bundle.notice(bodies[bundle.NOTICE])
+        if observed[bundle.NOTICE] is None:
+            proposed[bundle.NOTICE] = notice
+            bodies[bundle.NOTICE] = b""
     for name, previous in basis.assets.items():
         current = bodies[name]
         if current is None:

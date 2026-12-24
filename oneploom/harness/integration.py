@@ -129,6 +129,8 @@ def validate(root, proposal, *, observed_sources=None):
             if not isinstance(change, dict) or set(change) != {"path", "before", "after", "reason", "impact"}:
                 raise _InvalidProposal("변경 구간의 필수 필드 구성이 맞지 않습니다.")
             name = _relative(change["path"])
+            if PurePosixPath(name).name.casefold() == "license":
+                raise _InvalidProposal("LICENSE에 하네스 지침을 추가할 수 없습니다. 지침은 AGENTS.md에 따로 두세요.")
             if name not in editable or name not in sources:
                 raise _InvalidProposal("검토한 유효 지침 또는 기존 자산 밖의 수정을 제안했습니다.")
             if name in bundle.assets() and sources[name] is None:

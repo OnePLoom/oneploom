@@ -91,6 +91,31 @@ class GitOptionTests(ConnectRequestFixture, unittest.TestCase):
         self.invoke("git", "on", terminal="y\n")
         self.assertTrue(self.invoke("git", "status")["enabled"])
 
+    def test_interrupted_addition_requires_confirmation_for_the_current_file_only(self):
+        plan = prepare(self.root)
+        installation.apply(self.root, plan.reference(), evidence=self.evidence)
+        notice = self.root / bundle.NOTICE
+        notice.unlink()
+        first = self.invoke("git", "on", code=3)
+        with patch("oneploom.installation.editing._write_body", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                installation.apply(self.root, installation.read_installation(self.root, git=True).reference(),
+                                   evidence=self.evidence, git=True)
+        self.assertEqual(notice.read_bytes(), b"")
+        current = self.invoke("git", "on", code=3)
+        self.assertNotEqual(first["plan"], current["plan"])
+        self.assertIn(bundle.NOTICE, current["message"].replace("\\", "/"))
+        self.invoke("git", "on", terminal="y\n\n")
+        self.assertFalse(self.invoke("git", "status")["enabled"])
+        notice.write_bytes(b"local edit")
+        self.assertEqual(self.invoke("git", "on", "--apply", current["plan"], code=3)["reason"], "harness_plan_changed")
+        self.assertEqual(notice.read_bytes(), b"local edit")
+        confirmed = self.invoke("git", "on", code=3)
+        self.assertNotIn("local edit", json.dumps(confirmed))
+        self.invoke("git", "on", "--apply", confirmed["plan"])
+        self.assertEqual(notice.read_bytes(), bundle.notice(None))
+        self.assertTrue(self.invoke("git", "status")["enabled"])
+
     def test_existing_team_file_does_not_grant_consent_and_reuses_without_analysis(self):
         path = self.root / bundle.GIT_SKILLS["pr"]
         path.parent.mkdir(parents=True)

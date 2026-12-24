@@ -3,6 +3,7 @@
 import hashlib
 from importlib.resources import files
 
+from ..errors import Problem
 from ..projects.config import parse_json
 from . import FOLLOWUP_HANDLER, hook_edits, hooks as recovery
 
@@ -13,9 +14,21 @@ GIT_SKILLS = {role: f".agents/skills/oneploom-{role}/SKILL.md" for role in ("iss
 EXPLAINER = ".agents/skills/oneploom-explain/SKILL.md"
 BASE_FILES = frozenset((*BASE_SKILLS.values(), FOLLOWUP_HANDLER))
 ALL_FILES = BASE_FILES.union(GIT_SKILLS.values(), (EXPLAINER,))
+NOTICE = "oneploom/LICENSE"
 BEGIN = "<!-- oneploom:begin -->"
 END = "<!-- oneploom:end -->"
 HOOKS = recovery.HOOKS
+
+
+def notice(current):
+    """팀 파일과 같으면 그대로 쓰고 다른 경우에는 원문을 덮지 않는다."""
+    from ..installation.release import read_notice
+
+    original = read_notice()
+    if current is not None and current.replace(b"\r\n", b"\n") != original:
+        raise Problem("harness_notice_conflict", f"{NOTICE}에 다른 내용이 있습니다. 기존 파일을 보존했습니다. "
+                      "팀의 파일을 별도로 보관하고 OnepLoom 고지 위치를 확인한 뒤 다시 실행하세요.", 3)
+    return original
 
 
 def git_assets():

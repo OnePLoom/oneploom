@@ -50,6 +50,9 @@ def build_release(source: Path, wheel: Path, output: Path) -> Path:
         if (len(names) != len(set(names)) or set(names) - set(runtime) - allowed_metadata
                 or not set(runtime) <= set(names)):
             raise ValueError("패키지의 제품 파일 목록이 소스와 다릅니다.")
+        notice = f"{info}/licenses/LICENSE"
+        if not bodies["LICENSE"].decode("utf-8").strip() or notice not in names or archive.read(notice) != bodies["LICENSE"]:
+            raise ValueError("패키지의 저작권 고지와 허가문이 원본과 다릅니다.")
         metadata = BytesParser().parsebytes(archive.read(f"{info}/METADATA"))
         if metadata["Name"] != "oneploom" or metadata["Version"] != version:
             raise ValueError("패키지 식별이 다릅니다.")

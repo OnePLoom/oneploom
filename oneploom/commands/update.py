@@ -4,6 +4,7 @@ from difflib import unified_diff
 from pathlib import Path
 
 from ..errors import Problem
+from ..harness import bundle
 from ..installation.release import load_release
 from ..projects.discovery import resolve_project
 from ..updates import execution
@@ -72,7 +73,10 @@ def _summary(review, result, root):
     for item in changes:
         status = "이미 반영" if item["applied"] else "미반영"
         lines.append(f"\n  {_LABELS[item['unit']]} · {item['path']} ({status})")
-        show_diff(item)
+        if item["path"] == bundle.NOTICE:
+            lines.append("    OnepLoom의 저작권 고지와 MIT 허가문을 추가합니다.")
+        else:
+            show_diff(item)
     lines += ["", "위 차이는 갱신 방향입니다. 팀이 수정한 규칙과 함께 사용할 수 있는지 확인해 주세요.",
               "다른 대화와 처리기를 먼저 종료하세요. 이 프로젝트에만 적용하며 WIKI와 프로그램은 바꾸지 않습니다.",
               "실패하면 즉시 멈추고 안전한 경우 실패한 묶음만 복원합니다. 완료한 묶음은 재시도에 사용합니다.",

@@ -64,15 +64,21 @@ class ManagementTests(ManagementFixture, unittest.TestCase):
         self.host.assert_not_called()
 
     def test_enter_cancels_without_running_codex_then_explicit_yes_applies(self):
+        notice = self.root / bundle.NOTICE
+        notice.unlink()
         original = self.files()
         code, _, prompt = self.invoke(answer="\n")
         self.assertEqual(code, 4)
         self.assertIn("Enter=취소", prompt)
         self.assertIn("+Update", prompt)
+        self.assertIn(bundle.NOTICE, prompt)
+        self.assertIn("MIT", prompt)
+        self.assertNotIn("Permission is hereby granted", prompt)
         self.assertEqual(original, self.files())
         self.host.assert_not_called()
         code, result, _ = self.invoke(answer="Y\n")
         self.assertEqual((code, result["status"]), (0, "applied"))
+        self.assertEqual(notice.read_bytes(), bundle.notice(None))
         self.assertEqual(self.invoke("--check")[1]["status"], "current")
 
     def test_json_requires_exact_choice_and_closed_sessions_before_apply(self):

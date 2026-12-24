@@ -31,6 +31,7 @@ class ReleasePackageTests(unittest.TestCase):
     def make_wheel(self, extra=None):
         files = {name: (self.source / name).read_bytes() for name in self.files if name.startswith("oneploom/")}
         info = "oneploom-1.0.0.dev0.dist-info"
+        files[f"{info}/licenses/LICENSE"] = (self.source / "LICENSE").read_bytes()
         files[f"{info}/METADATA"] = b"Metadata-Version: 2.4\nName: oneploom\nVersion: 1.0.0.dev0\n\n"
         files[f"{info}/WHEEL"] = b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
         files[f"{info}/entry_points.txt"] = b"[console_scripts]\noneploom = oneploom.cli:main\n"
@@ -38,7 +39,8 @@ class ReleasePackageTests(unittest.TestCase):
         files.update(extra or {})
         with zipfile.ZipFile(self.wheel, "w") as archive:
             for name, body in files.items():
-                archive.writestr(name, body)
+                if body is not None:
+                    archive.writestr(name, body)
 
     def test_release_contains_same_runtime_and_no_project_bundle_or_private_files(self):
         for name in (".harness/active.md", ".oneploom/state/state.db", ".agents/skills/x/SKILL.md",
@@ -98,7 +100,9 @@ class ReleasePackageTests(unittest.TestCase):
         self.assertFalse((self.root / "out").exists())
 
     def test_wheel_extra_files_or_different_runtime_cannot_enter_release(self):
-        for extra in ({".private/data.txt": b"PRIVATE_VALUE"}, {"oneploom/cli.py": b"other runtime"},
+        notice = "oneploom-1.0.0.dev0.dist-info/licenses/LICENSE"
+        for extra in ({notice: None}, {notice: b"different license"},
+                      {".private/data.txt": b"PRIVATE_VALUE"}, {"oneploom/cli.py": b"other runtime"},
                       {"oneploom-1.0.0.dev0.dist-info/METADATA": b"Name: other\nVersion: 1.0.0.dev0\n"}):
             with self.subTest(files=list(extra)):
                 self.make_wheel(extra)

@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout, redirect_stderr
 import csv
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ import zipfile
 
 from oneploom.commands import management
 from oneploom.errors import Problem
+from oneploom.harness import bundle
 from oneploom.installation.release import load_release
 from oneploom.platforms.windows.environment import UserPath, read_user_path, with_command_path, write_user_path
 from tests.installation.fixtures import RegistrationFixture
@@ -155,6 +157,33 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         (self.release / "lib/oneploom/_version.py").write_text("changed", encoding="utf-8")
         with self.assertRaises(Problem):
             load_release(self.release)
+        self.assertFalse(self.root.exists())
+
+    def test_project_copy_checks_the_actual_notice_against_its_distribution(self):
+        site = self.area / "site-packages"
+        with zipfile.ZipFile(self.wheel) as archive:
+            archive.extractall(site)
+        info = site / f"oneploom-{self.options['version']}.dist-info"
+        original = bundle.notice(None)
+        for source, path in ((self.release / "lib", self.release / "LICENSE"), (site, info / "licenses/LICENSE")):
+            with self.subTest(source=source.name), patch("oneploom.installation.release.__file__",
+                                                      str(source / "oneploom/installation/release.py")):
+                self.assertEqual(bundle.notice(None), original)
+                path.write_bytes(b"local replacement")
+                with self.assertRaises(Problem) as caught:
+                    bundle.notice(None)
+                self.assertEqual(caught.exception.reason, "harness_notice_missing")
+                self.assertNotIn("local replacement", str(caught.exception))
+
+    def test_individually_valid_files_cannot_give_installer_and_command_different_notices(self):
+        manifest = self.release / "release.json"
+        data = json.loads(manifest.read_bytes())
+        other = b"terms for a different release"
+        (self.release / "LICENSE").write_bytes(other)
+        data["files"]["LICENSE"] = hashlib.sha256(other).hexdigest()
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        code, result = self.call(["command", "install", "--json"])
+        self.assertEqual((code, result["reason"]), (3, "invalid_release"))
         self.assertFalse(self.root.exists())
 
     def test_invalid_asset_names_return_release_error_without_installing(self):

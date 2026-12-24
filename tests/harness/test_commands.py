@@ -189,6 +189,7 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
             check.assert_not_called()
         self.assertEqual(json.loads(self.catalog.read_bytes()), [])
         self.assertEqual(files, {name: (self.root / name).read_bytes() for name in files})
+        self.assertFalse((self.root / bundle.NOTICE).exists())
         self.assertFalse(compare_detach(self.root).after)
         self.assert_rejected("update_baseline_unknown", lambda: origin(self.root))
 

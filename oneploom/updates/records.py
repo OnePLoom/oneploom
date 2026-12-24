@@ -12,7 +12,7 @@ from ..plans.review import read_review, save_review
 from ..plans.store import prepare_plan, read_current_decision
 from ..plans.validation import json_object, validate_decisions
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
-from .comparison import Comparison, DETACH, OPERATION, unit
+from .comparison import Comparison, DETACH, OPERATION
 
 
 UNITS = ("harness", "git", "explainers")
@@ -25,6 +25,7 @@ class Pending:
     images: dict
     revision: int
     steps: dict
+    created: dict
     restoring: bool
     cleaning: bool
 
@@ -47,7 +48,7 @@ def read_pending(path, *, operation=OPERATION):
         if (not decision or decision[3:5] != (PlanDecision.APPROVED, review.sha256)
                 or scope["request"].get("operation") != operation or set(images) != set(details["outputs"])):
             raise Problem("update_record_invalid", "기록된 승인 또는 변경 사본을 확인할 수 없습니다. 현재 자료를 보존하세요.", 3)
-        steps = {}
+        steps, created = {}, {}
         revision = 0
         restoring = cleaning = False
         for revision, event, data in db.execute("SELECT id,event,details FROM harness_events WHERE task_id=? ORDER BY id", (task,)):
@@ -56,8 +57,13 @@ def read_pending(path, *, operation=OPERATION):
             if event == "restore":
                 restoring = True
             if event in ("writing", "written", "undoing", "undone"):
-                steps[json.loads(data)["path"]] = event
-        return Pending(task, details, images, revision, steps, restoring, cleaning)
+                item = json.loads(data)
+                steps[item["path"]] = event
+                if "created" in item:
+                    created[item["path"]] = item["created"]
+                if event == "undone":
+                    created.pop(item["path"], None)
+        return Pending(task, details, images, revision, steps, created, restoring, cleaning)
 
 
 def _record(db, task, event, details):
@@ -66,9 +72,10 @@ def _record(db, task, event, details):
 
 def _units(plan):
     for group in UNITS:
-        names = sorted(k for k in plan.after if unit(k) == group)
+        names = plan.paths(group)
         if names:
-            changes = tuple(PlanChange(name, i, "delete" if plan.after[name] is None else "modify",
+            changes = tuple(PlanChange(name, i, "delete" if plan.after[name] is None else
+                                       "create" if plan.observed[name] is None else "modify",
                                        {"path": name, "before": plan.observed[name],
                                         "after_sha256": sha256(plan.after[name]).hexdigest() if plan.after[name] is not None else None})
                             for i, name in enumerate(names))
@@ -102,6 +109,7 @@ def _prepare(db, plan, task, evidence, operation):
 class Journal:
     task: str
     plan: Comparison
+    created: dict
 
     def write(self):
         basis = self.plan.origin
@@ -129,7 +137,10 @@ class Journal:
                            "ON CONFLICT(singleton) DO UPDATE SET task_id=excluded.task_id, version=excluded.version,"
                            "source_json=excluded.source_json, sha256=excluded.sha256",
                            (self.task, self.plan.release["version"], source, sha256(source.encode()).hexdigest()))
-            _record(db, self.task, outcome, {"verified": ["files", "host"]})
+            result = {"verified": ["files", "host"]}
+            if self.created and not restore:
+                result["created"] = self.created
+            _record(db, self.task, outcome, result)
             db.execute("DELETE FROM harness_images WHERE task_id=?", (self.task,))
             if db.execute("UPDATE harness_updates SET outcome=? WHERE task_id=? AND outcome IS NULL",
                           (outcome, self.task)).rowcount != 1:
@@ -138,7 +149,7 @@ class Journal:
 
 def begin(plan, pending, action, evidence, reference):
     operation = plan.operation
-    journal = Journal(pending.task if pending else str(uuid4()), plan)
+    journal = Journal(pending.task if pending else str(uuid4()), plan, dict(pending.created) if pending else {})
     with journal.write() as db:
         if not pending:
             _prepare(db, plan, journal.task, evidence, operation)
