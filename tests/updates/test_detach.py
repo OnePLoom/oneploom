@@ -60,6 +60,32 @@ class DetachPlanTests(UpdateFixture, unittest.TestCase):
             path.write_bytes(body)
         self.install()
         self.assertEqual(set(compare_detach(self.root).after), {"AGENTS.md", HOOKS})
+        self.assertEqual((self.root / bundle.NOTICE).read_bytes(), bundle.notice(None))
+
+    def test_team_notice_is_reused_verbatim_without_acquiring_ownership(self):
+        path = self.root / bundle.NOTICE
+        path.parent.mkdir()
+        team = bundle.notice(None).replace(b"\n", b"\r\n")
+        path.write_bytes(team)
+        self.install()
+        self.assertNotIn(bundle.NOTICE, compare_detach(self.root).after)
+        self.assertEqual(path.read_bytes(), team)
+
+    def test_detach_keeps_replaced_or_edited_notice_and_any_copy_needed_by_a_shared_skill(self):
+        self.install()
+        path = self.root / bundle.NOTICE
+        original = path.read_bytes()
+        path.write_bytes(b"team changes")
+        self.assertNotIn(bundle.NOTICE, compare_detach(self.root).after)
+        path.write_bytes(original)
+        skill = self.root / bundle.EXPLAINER
+        skill.parent.mkdir(parents=True)
+        skill.write_bytes(self.original[bundle.EXPLAINER])
+        self.assertNotIn(bundle.NOTICE, compare_detach(self.root).after)
+        skill.unlink()
+        path.rename(path.with_name("old"))
+        path.write_bytes(original)
+        self.assertNotIn(bundle.NOTICE, compare_detach(self.root).after)
 
     def test_same_name_replacement_and_customization_stop_planning(self):
         self.install()

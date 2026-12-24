@@ -96,6 +96,7 @@ def make_wheel(directory, *, version=__version__):
     if version != __version__:
         files["oneploom/_version.py"] = f'__version__ = "{version}"\n'.encode()
     info = f"oneploom-{version}.dist-info"
+    files[f"{info}/licenses/LICENSE"] = (source / "LICENSE").read_bytes()
     files[f"{info}/METADATA"] = f"Metadata-Version: 2.3\nName: oneploom\nVersion: {version}\nRequires-Python: >=3.13\n\n".encode()
     files[f"{info}/WHEEL"] = b"Wheel-Version: 1.0\nGenerator: oneploom-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
     files[f"{info}/entry_points.txt"] = b"[console_scripts]\noneploom = oneploom.cli:main\n"

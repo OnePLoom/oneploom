@@ -1,9 +1,11 @@
 """프로젝트별 선택과 명시적으로 요청한 GitHub 작업을 구분한다."""
 
+from hashlib import sha256
 from importlib import import_module
 
 from ..errors import Problem
 from ..harness import bundle, installation
+from ..plans.validation import json_object
 from ..platforms.windows.ownership import directory_ownership
 from ..projects import sharing
 from ..projects.exclusion import protected_state_exclusion
@@ -48,18 +50,30 @@ def _choose(root, base, action, restriction=None):
                 db.execute("DELETE FROM git_local_only WHERE role=?", (action,))
 
 
-def _activate(root, base, *, approval=None, terminal=None):
+def _activate(root, base, *, approval=None, terminal=None, stream=None, output=None):
     plan = installation.prepare(root, git=True)
+    recovery = installation.recovery_reference(root, git=True, if_needed=True) if plan.started else None
+    reference = plan.review.sha256
+    message = "기존 파일은 보존합니다."
+    if recovery:
+        reference = sha256(json_object({"plan": plan.reference(), "recovery": recovery}).encode()).hexdigest()
+        message = (f"중단된 파일 {recovery['path']}의 현재 내용을 확인해 주세요. "
+                   "승인하면 현재 본문을 로컬 DB에 보존한 뒤 처음 설치하려던 내용으로 다시 저장합니다.")
+        if terminal is not None:
+            show(output, "", message)
+            terminal, yes = confirm(stream, output, "현재 내용을 보관하고 다시 저장할까요?", default=False)
+            if not yes:
+                return {"operation": "git", "status": "unchanged", "message": "현재 파일과 중단 기록을 유지했습니다."}, 0
     if terminal is None and approval is None:
         changes = [] if plan.completed else [c["details"]["path"] for c in plan.scope()["changes"]]
-        return {"operation": "git", "status": "needs_input", "plan": plan.review.sha256, "changes": changes,
-                "message": "기존 파일은 보존합니다. 변경 범위를 확인한 뒤 git on --apply에 계획 식별값을 전달하세요."}, 3
-    if terminal is None and approval != plan.review.sha256:
+        return {"operation": "git", "status": "needs_input", "plan": reference, "changes": changes,
+                "message": message + " 변경 범위를 확인한 뒤 git on --apply에 계획 식별값을 전달하세요."}, 3
+    if terminal is None and approval != reference:
         raise Problem("harness_plan_changed", "기존 계획과 다릅니다. oneploom git on --json으로 다시 확인하세요.", 3)
     if not plan.completed:
         evidence = ({"channel": "terminal", "response": terminal} if terminal is not None else
                     {"channel": "agent", "response": "Git 자동화 추가 요청과 표시한 변경 범위를 확인함"})
-        installation.apply(root, plan.reference(), git=True, evidence=evidence)
+        installation.apply(root, plan.reference(), git=True, evidence=evidence, recovery=recovery)
     if not installation.available_git_skills(root, installation.read_installation(root, git=True)):
         raise Problem("git_skills_unavailable", "사용 가능한 기본 Git 스킬이 없습니다. 팀의 기존 절차를 사용하세요.", 3)
     _choose(root, base, "on")
@@ -70,12 +84,13 @@ def offer(root, stream, output):
     show(output, "\n[선택 기능  Git 자동화]\n",
          "  Codex에서 이슈, 기존 Project 등록, 브랜치 준비, 선택 커밋, push와 PR을 요청할 수 있습니다.",
          "  팀과 공유하는 .agents/skills 아래 Git 스킬을 추가합니다. 기존 스킬은 유지합니다.",
+         f"  새 스킬을 설치할 때 {bundle.NOTICE}가 없으면 OnepLoom 고지도 추가합니다.",
          "  이 작업 사본에서만 켜집니다. 커밋이나 원격 변경을 실행하지 않습니다.",
          "  건너뛰어도 대화를 시작할 수 있습니다. 나중에 oneploom git on으로 추가할 수 있습니다.")
     try:
         response, yes = confirm(stream, output, "이 작업 사본에서 Git 자동화를 사용할까요?", default=False)
         if yes:
-            return _activate(root, _base(root), terminal=response)
+            return _activate(root, _base(root), terminal=response, stream=stream, output=output)
     except Problem as error:
         if error.reason != "input_ended":
             raise

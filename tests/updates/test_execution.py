@@ -12,22 +12,112 @@ from oneploom.updates.records import read_pending
 from .fixtures import DOCS, VERIFY, EVIDENCE, UpdateFixture
 
 
-@unittest.skipUnless(os.name == "nt", "Windows 파일과 DB")
-class UpdateTests(UpdateFixture, unittest.TestCase):
+class ExecutionFixture(UpdateFixture):
     def setUp(self):
         super().setUp()
-        self.install(explainers=True)
         self.host = self.enterContext(patch.object(execution, "verify_host"))
-        self.local = self.root / DOCS
-        self.local.write_bytes(self.local.read_bytes().replace(b"\n---\n", b"\nteam: true\n---\n", 1))
-        self.original_body = self.local.read_bytes()
-        self.changed = {name: self.original[name] + b"\nUpdate\n" for name in (DOCS, VERIFY, bundle.EXPLAINER)}
-        self.enterContext(self.distribution(self.changed))
         self.reports = []
 
     def apply(self, action="apply", *, review=None):
         review = review or execution.inspect(self.root, self.release)
         return execution.execute(self.root, self.release, action, review.reference(action), EVIDENCE, notify=self.reports.append)
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 파일과 DB")
+class UpdateNoticeTests(ExecutionFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.notice = self.root / bundle.NOTICE
+        self.notice.parent.mkdir()
+        self.notice.write_bytes(bundle.notice(None))
+        self.install()
+        # 설치기가 고지를 만든 기록이 없고 현재 파일도 없는 사본이다.
+        self.notice.unlink()
+
+    def test_new_release_only_and_no_ownership_of_a_late_team_copy(self):
+        current = replace(self.release, version=installation.__version__)
+        self.assertFalse(execution.inspect(self.root, current).plan.after)
+        review = execution.inspect(self.root, self.release)
+        self.assertEqual(review.plan.after, {bundle.NOTICE: bundle.notice(None)})
+        self.notice.write_bytes(bundle.notice(None))
+        with self.assertRaises(Problem):
+            self.apply(review=review)
+        self.host.assert_not_called()
+        self.assertEqual(self.apply(), "applied")
+        self.assertNotIn(bundle.NOTICE, execution.inspect_detach(self.root).plan.after)
+
+    def test_only_the_owned_file_can_be_restored_after_validation_failure(self):
+        self.host.side_effect = [None, Problem("update_hook_review", "review", 3), None]
+        with self.assertRaises(Problem):
+            self.apply()
+        self.assertIn(bundle.NOTICE, execution.inspect(self.root, self.release).applied)
+        self.notice.write_bytes(b"later edit")
+        with self.assertRaises(Problem):
+            self.apply("restore")
+        self.assertEqual(self.notice.read_bytes(), b"later edit")
+        self.notice.write_bytes(bundle.notice(None))
+        self.assertEqual(self.apply("restore"), "restored")
+        self.assertFalse(self.notice.exists())
+        self.assertIsNone(read_pending(self.path))
+
+    def test_empty_file_requires_review_and_completed_write_does_not_repeat(self):
+        with patch.object(execution, "write_verified", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        with self.assertRaises(Problem) as caught:
+            self.apply("retry")
+        self.assertEqual(caught.exception.reason, "update_changed")
+        self.assertEqual(self.notice.read_bytes(), b"")
+        self.notice.rename(self.base / "held")
+        write = execution.write_verified
+
+        def interrupt(*args):
+            write(*args)
+            raise KeyboardInterrupt
+
+        with patch.object(execution, "write_verified", interrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply("retry")
+        self.assertEqual(self.notice.read_bytes(), bundle.notice(None))
+        with patch.object(execution, "write_verified", side_effect=AssertionError("duplicate write")):
+            self.assertEqual(self.apply("retry"), "applied")
+            self.release = replace(self.release, version="1.1.0", wheel_sha256="b" * 64)
+            self.assertEqual(self.apply(), "applied")
+        review = execution.inspect_detach(self.root)
+        self.assertIn(bundle.NOTICE, review.plan.after)
+        execution.execute_detach(self.root, "apply", review.reference("apply"), EVIDENCE, notify=lambda _: None)
+        self.assertFalse(self.notice.exists())
+        self.assertEqual((self.base / "held").read_bytes(), b"")
+
+    def test_restore_does_not_remove_a_later_truncation_even_without_a_completion_record(self):
+        write = execution.write_verified
+
+        def interrupt(*args):
+            write(*args)
+            raise KeyboardInterrupt
+
+        with patch.object(execution, "write_verified", interrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        self.assertEqual(self.notice.read_bytes(), bundle.notice(None))
+        self.notice.write_bytes(b"")
+        with self.assertRaises(Problem) as caught:
+            self.apply("restore")
+        self.assertEqual(caught.exception.reason, "update_changed")
+        self.assertEqual(self.notice.read_bytes(), b"")
+        self.notice.rename(self.base / "held")
+        self.assertEqual(self.apply("restore"), "restored")
+        self.assertFalse(self.notice.exists())
+        self.assertEqual((self.base / "held").read_bytes(), b"")
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 파일과 DB")
+class UpdateTests(ExecutionFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.install(explainers=True)
+        self.local = self.root / DOCS
+        self.local.write_bytes(self.local.read_bytes().replace(b"\n---\n", b"\nteam: true\n---\n", 1))
+        self.original_body = self.local.read_bytes()
+        self.changed = {name: self.original[name] + b"\nUpdate\n" for name in (DOCS, VERIFY, bundle.EXPLAINER)}
+        self.enterContext(self.distribution(self.changed))
 
     def test_two_updates_keep_user_edits_and_do_not_add_backups_or_reapply(self):
         instructions = self.root / "AGENTS.md"

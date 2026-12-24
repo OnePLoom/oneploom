@@ -81,7 +81,7 @@ class HarnessInstallationTests(ConnectedFixture, unittest.TestCase):
         self.assertFalse(path.exists())
         docs = self.root / ".agents/skills/oneploom-docs/SKILL.md"
         docs.write_text("original user docs", encoding="utf-8")
-        untouched = [docs, self.root / "AGENTS.md", self.root / ".codex/hooks.json"]
+        untouched = [docs, self.root / "AGENTS.md", self.root / ".codex/hooks.json", self.root / bundle.NOTICE]
         before = [p.read_bytes() for p in untouched]
         preview = installation.preview(self.root, explainers=True)
         self.assertEqual(preview["changes"], [{"action": "create", "path": bundle.EXPLAINER}])
@@ -274,11 +274,16 @@ class HarnessInstallationTests(ConnectedFixture, unittest.TestCase):
 
     def test_existing_file_inserted_after_approval_is_preserved(self):
         plan = prepare(self.root)
-        name = plan.scope()["changes"][0]["details"]["path"]
-        target = self.root / name
-        target.parent.mkdir(parents=True)
-        target.write_bytes(b"user arrived")
-        with self.assertRaises(Problem):
-            installation.apply(self.root, plan.reference(), evidence=self.evidence)
-        self.assertEqual(target.read_bytes(), b"user arrived")
-        self.assertFalse(installation.read_installation(self.root).completed)
+        positions = {c["details"]["path"]: c["position"] for c in plan.scope()["changes"]}
+        self.assertEqual(positions[bundle.NOTICE], 0)
+        for name in (bundle.NOTICE, bundle.BASE_SKILLS["connect"]):
+            with self.subTest(name=name):
+                target = self.root / name
+                target.parent.mkdir(parents=True)
+                target.write_bytes(b"user arrived")
+                with self.assertRaises(Problem):
+                    installation.apply(self.root, plan.reference(), evidence=self.evidence)
+                self.assertEqual(target.read_bytes(), b"user arrived")
+                self.assertFalse(installation.read_installation(self.root).completed)
+                self.assertEqual({p for p in positions if (self.root / p).exists()}, {name})
+                target.unlink()

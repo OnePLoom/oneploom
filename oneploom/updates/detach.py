@@ -6,7 +6,7 @@ import json
 from pathlib import PureWindowsPath
 
 from ..errors import Problem
-from ..harness import hook_edits, hooks
+from ..harness import bundle, hook_edits, hooks
 from ..harness.integration import read_source
 from ..installation.edit_records import FileEditJournal
 from ..installation.editing import read_before_image
@@ -62,6 +62,34 @@ def _edits(root, basis):
                 yield name, original, candidate, saved, context["distribution"]
 
 
+def _created_by_update(basis, actual):
+    """설치 뒤 갱신에서 추가한 파일은 완료된 갱신과 당시의 승인 범위를 함께 대조한다."""
+    if not basis.binding["release"]:
+        return False
+    with inspect_database(basis.database) as db:
+        for data, context in db.execute(
+                "SELECT e.details,p.context_json FROM harness_events e JOIN harness_updates u ON u.task_id=e.task_id "
+                "JOIN tasks t ON t.id=u.task_id JOIN plans p ON p.id=t.current_change_plan_id "
+                "WHERE e.event='applied' AND u.outcome='applied' AND json_type(e.details,'$.created')='object'"):
+            scope = json.loads(context)
+            installations = scope["binding"]["installations"]
+            saved = json.loads(data)["created"].get(bundle.NOTICE)
+            if (actual == saved and installations and installations.items() <= basis.binding["installations"].items()
+                    and bundle.NOTICE in scope["inputs"] and scope["inputs"][bundle.NOTICE] is None
+                    and scope["outputs"].get(bundle.NOTICE) == actual["sha256"]):
+                return True
+    return False
+
+
+def _before_detach(root, name, pending):
+    if pending and name in pending.images:
+        actual, current = pending.details["inputs"][name], pending.images[name]
+        if not actual or sha256(current).hexdigest() != actual["sha256"]:
+            raise conflict(name)
+        return actual, current
+    return read_source(root, name)
+
+
 def _instructions(name, original, installed, current):
     if current == installed:
         return original
@@ -111,16 +139,16 @@ def compare_detach(root, *, pending=None):
     for name in (CONFIG, HOOKS):
         observed[name], bodies[name] = read_source(root, name)
     seen = set()
+    notices = []
     for name, original, candidate, saved, distribution in _edits(root, basis):
+        if name == bundle.NOTICE:
+            if original is None:
+                notices.append(saved)
+            continue
         if name in seen:
             raise conflict(name)
         seen.add(name)
-        if pending and name in pending.images:
-            actual, current = pending.details["inputs"][name], pending.images[name]
-            if sha256(current).hexdigest() != actual["sha256"]:
-                raise conflict(name)
-        else:
-            actual, current = read_source(root, name)
+        actual, current = _before_detach(root, name, pending)
         if not actual or any(actual[key] != saved[key] for key in ("identity", "file_id")):
             raise conflict(name)
         observed[name], bodies[name] = actual, current
@@ -155,5 +183,16 @@ def compare_detach(root, *, pending=None):
         if remaining:
             raise Problem("detach_handler_in_use", "사용자가 등록한 훅이 복구 처리기를 사용합니다. "
                           "프로젝트의 hooks.json과 config.toml에서 해당 연결을 먼저 확인하세요.", 3)
+    # 설치 대상 밖에 남은 팀 스킬의 본문은 읽지 않는다. 파일이 있으면 고지도 남긴다.
+    remaining = bundle.ALL_FILES - changes.keys()
+    if (bundle.BASE_FILES <= changes.keys() and (notices or basis.binding["release"])
+            and not any((root / path).exists(follow_symlinks=False) for path in remaining)):
+        name = bundle.NOTICE
+        actual, current = _before_detach(root, name, pending)
+        if actual and (actual in notices or _created_by_update(basis, actual)):
+            if not pending:
+                check_data_streams(root / name)
+            observed.update(dict.fromkeys(remaining))
+            observed[name], bodies[name], changes[name] = actual, current, None
     return Comparison(basis, {}, {}, observed,
                       {name: bodies[name] for name in changes}, changes, operation=DETACH)

@@ -273,6 +273,38 @@ class IntegrationTests(ConnectedFixture, unittest.TestCase):
         data["edits"][0]["path"] = "src/AGENTS.md"
         self.assertIn("src/AGENTS.md", integration.validate(self.root, data).candidates)
 
+    def test_license_fallback_cannot_turn_team_or_distribution_notices_into_editable_instructions(self):
+        team = self.root / "LICENSE"
+        team.write_bytes(b"team license")
+        data = proposal(self.root, fallback=("LICENSE",), selected="LICENSE")
+        with self.assertRaises(Problem) as caught:
+            integration.validate(self.root, data)
+        self.assertEqual(caught.exception.reason, "harness_analysis_invalid")
+
+        path = self.root / bundle.NOTICE
+        path.parent.mkdir()
+        path.write_bytes(bundle.notice(None))
+        data["sources"].extend([
+            {"path": "oneploom/AGENTS.override.md", "sha256": None},
+            {"path": "oneploom/AGENTS.md", "sha256": None},
+            {"path": bundle.NOTICE, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}])
+        data["edits"][0]["path"] = bundle.NOTICE
+        with self.assertRaises(Problem) as caught:
+            integration.validate(self.root, data)
+        self.assertEqual(caught.exception.reason, "harness_analysis_invalid")
+
+    def test_conflicting_notice_precedes_model_usage_and_keeps_the_file_private(self):
+        path = self.root / bundle.NOTICE
+        path.parent.mkdir()
+        path.write_bytes(b"team text must not be printed")
+        with patch.object(analysis, "run_console") as run, self.assertRaises(Problem) as caught:
+            analysis.analyze(self.root)
+        self.assertEqual(caught.exception.reason, "harness_notice_conflict")
+        self.assertIn(bundle.NOTICE, str(caught.exception))
+        self.assertNotIn("team text", str(caught.exception))
+        run.assert_not_called()
+        self.assertEqual(path.read_bytes(), b"team text must not be printed")
+
     def test_known_asset_conflict_stops_before_model_usage(self):
         file = self.root / "oneploom/followup.py"
         file.parent.mkdir()
@@ -306,6 +338,8 @@ class IntegrationTests(ConnectedFixture, unittest.TestCase):
             self.assertNotIn("--trust", command)
             self.assertNotIn("--ignore-user-config", command)
             self.assertIn("oneploom_contract", options["input_text"])
+            self.assertNotIn(bundle.NOTICE, options["input_text"])
+            self.assertNotIn(bundle.notice(None).decode().strip(), options["input_text"])
             self.assertIn("include_writing", schema["required"])
             self.assertNotIn("**글쓰기**", options["input_text"])
             self.assertIn('"project_doc_fallback_filenames": ["TEAM_GUIDE.md"]', options["input_text"])

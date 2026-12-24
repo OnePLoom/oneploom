@@ -37,7 +37,7 @@ class DetachExecutionTests(UpdateFixture, unittest.TestCase):
         self.assertEqual(self.run_action(), "applied")
         self.assertEqual(path.read_bytes(), b"Team edit\r\n# Team\r\n" + example)
         self.assertEqual(self.mapping.read_bytes(), initial)
-        self.assertFalse(any((self.root / name).exists() for name in (*self.original, HOOKS)))
+        self.assertFalse(any((self.root / name).exists() for name in (*self.original, HOOKS, bundle.NOTICE)))
         self.assertIsNone(execution.inspect_detach(self.root))
         with self.tx() as db:
             self.assertEqual(db.execute("SELECT enabled FROM git_settings").fetchone(), (0,))
@@ -47,6 +47,7 @@ class DetachExecutionTests(UpdateFixture, unittest.TestCase):
             installation.read_installation(self.root, starting=True)
         self.install()
         self.assertTrue(installation.read_installation(self.root).completed)
+        self.assertEqual((self.root / bundle.NOTICE).read_bytes(), bundle.notice(None))
         self.assertEqual(path.read_bytes().count(bundle.BEGIN.encode()), 1)
         self.assertFalse(list(self.path.parent.glob("detach-*")))
 

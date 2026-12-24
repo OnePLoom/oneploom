@@ -7,13 +7,14 @@ from hashlib import sha256
 from ..errors import Problem
 from ..harness.integration import read_source
 from ..plans.validation import json_object
-from ..platforms.windows.files import (UnstableFileLink, directory_identity, observe_stream, protected_file,
-                                      protected_root, write_verified)
+from ..platforms.windows.files import (FileObservation, UnstableFileLink, candidate_file, directory_identity,
+                                      observe_stream, prepared_file_removal, protected_file, protected_root,
+                                      write_verified)
 from ..platforms.windows.ownership import directory_ownership, harness_activity
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database
 from . import removal
-from .comparison import Comparison, DETACH, compare, unit
+from .comparison import Comparison, DETACH, compare
 from .detach import compare_detach, conflict
 from .host import verify_host
 from .origin import upgrade_available
@@ -89,9 +90,19 @@ def _review(root, plan, pending):
                     applied.add(name)
                 continue
             before = plan.observed[name]
+            step = pending.steps.get(name)
+            if before is None:
+                if actual is None:
+                    continue
+                if (step not in ("writing", "written", "undoing")
+                        or actual != pending.created.get(name) or body != plan.after[name]):
+                    raise Problem("update_changed", f"{name}이 갱신하려던 파일과 다릅니다. "
+                                  "현재 파일을 확인하고 다른 위치로 옮겨 보관한 뒤 같은 배포본에서 "
+                                  "update --check로 재시도 또는 복원 방법을 확인하세요.", 3)
+                applied.add(name)
+                continue
             if not actual or (actual["identity"], actual["file_id"]) != (before["identity"], before["file_id"]):
                 raise changed(name)
-            step = pending.steps.get(name)
             if body == plan.after[name] and step in ("writing", "written", "undoing"):
                 applied.add(name)
             elif actual != before or step == "written":
@@ -99,11 +110,13 @@ def _review(root, plan, pending):
     return Review(plan, pending, frozenset(applied))
 
 
-def _verify(root, plan, applied, *, final=None):
+def _verify(root, plan, applied, *, created, final=None):
     """관측과 최종 판정 사이에 다른 쓰기가 끼지 않도록 기존 항목을 읽기 공유로 고정한다."""
     changed = conflict if plan.operation == DETACH else _changed
     with ExitStack() as handles:
         for name, expected in plan.observed.items():
+            if expected is None and name in applied:
+                expected = created[name]
             if not expected or (name in applied and plan.after[name] is None):
                 if read_source(root, name)[0] is not None:
                     raise changed(name)
@@ -120,9 +133,39 @@ def _verify(root, plan, applied, *, final=None):
             final()
 
 
+def _create(path, journal, name, applied, *, undo):
+    """설치 당시 없던 파일만 생성하고, 복원은 같은 파일과 본문에 한정한다."""
+    if undo:
+        with prepared_file_removal(path, expected=FileObservation(**journal.created[name])) as remove:
+            journal.event("undoing", path=name)
+            remove()
+        applied.remove(name)
+        del journal.created[name]
+        journal.event("undone", path=name)
+        return
+    target = journal.plan.after[name]
+    with candidate_file(path) as stream:
+        empty, _ = observe_stream(stream, path)
+        expected = asdict(empty) | {"size": len(target), "sha256": sha256(target).hexdigest()}
+        journal.event("writing", path=name, created=expected)
+        try:
+            actual = write_verified(stream, path, target)
+        except OSError:
+            # 같은 배타 핸들이 아직 열려 있을 때만 이번에 쓴 부분까지 복원 대상으로 삼는다.
+            journal.created[name] = asdict(observe_stream(stream, path)[0])
+            applied.add(name)
+            raise
+        journal.created[name] = asdict(actual)
+        applied.add(name)
+        journal.event("written", path=name, sha256=actual.sha256)
+
+
 def _save(root, journal, name, applied, *, undo):
     path = root / name
     plan = journal.plan
+    if plan.observed[name] is None:
+        _create(path, journal, name, applied, undo=undo)
+        return
     if plan.after[name] is None:
         removal.move(root, journal, name, undo=undo)
         if undo:
@@ -158,14 +201,16 @@ def _operate(root, journal, applied, *, restore, notify):
     plan = journal.plan
     complete = []
     for group in reversed(UNITS) if restore else UNITS:
-        names = sorted((k for k in plan.after if unit(k) == group), reverse=restore)
+        names = plan.paths(group)
+        if restore:
+            names.reverse()
         if not names:
             continue
         try:
             for name in names:
                 if (name in applied) == restore:
                     _save(root, journal, name, applied, undo=restore)
-            _verify(root, plan, applied)
+            _verify(root, plan, applied, created=journal.created)
             journal.event("verified", unit=group, restore=restore)
             complete.append(group)
         except (Problem, OSError) as error:
@@ -178,7 +223,7 @@ def _operate(root, journal, applied, *, restore, notify):
                 for name in reversed(names):
                     if name in applied:
                         _save(root, journal, name, applied, undo=True)
-                _verify(root, plan, applied)
+                _verify(root, plan, applied, created=journal.created)
                 notify(f"{group}의 이번 변경을 직전 상태로 복원했습니다.")
             raise
 
@@ -206,7 +251,7 @@ def _execute(root, inspect_current, action, reference, evidence, notify):
         restore = action == "restore"
         if not review.pending:
             verify_host(root, plan, previous=True)
-        _verify(root, plan, applied)
+        _verify(root, plan, applied, created=review.pending.created if review.pending else {})
         journal = begin(plan, review.pending, action, evidence, reference)
         try:
             _operate(root, journal, applied, restore=restore, notify=notify)
@@ -222,7 +267,7 @@ def _execute(root, inspect_current, action, reference, evidence, notify):
                     removal.cleanup(journal, continuing=bool(review.pending and review.pending.cleaning))
                 journal.finish(restore=restore)
 
-            _verify(root, plan, applied, final=finish)
+            _verify(root, plan, applied, created=journal.created, final=finish)
         except (OSError, Problem) as error:
             reason = getattr(error, "reason", "update_io_failed")
             cause = str(error) if isinstance(error, Problem) else "파일을 저장하지 못했습니다. 사용 중인 파일과 권한을 확인하세요."

@@ -56,6 +56,19 @@ class InstallationRecoveryTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(caught.exception.reason, "edit_recovery_changed")
         self.assertEqual(self.files(), before)
 
+    def test_empty_file_after_completed_write_needs_fresh_recovery_confirmation(self):
+        plan = self.crash("LICENSE", phase="complete")
+        target = self.root / bundle.NOTICE
+        self.assertEqual(target.read_bytes(), bundle.notice(None))
+        target.write_bytes(b"")
+        with self.assertRaises(Problem) as caught:
+            installation.apply(self.root, plan.reference())
+        self.assertEqual(caught.exception.reason, "edit_recovery_required")
+        self.assertEqual(target.read_bytes(), b"")
+        recovery = installation.recovery_reference(self.root)
+        installation.apply(self.root, plan.reference(), evidence=self.evidence, recovery=recovery)
+        self.assertEqual(target.read_bytes(), bundle.notice(None))
+
     def test_existing_instructions_keep_original_and_interrupted_content(self):
         original = b"# Original team instructions\nKeep this policy\n"
         (self.root / "AGENTS.md").write_bytes(original)

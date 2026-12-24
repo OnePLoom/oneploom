@@ -286,7 +286,6 @@ def _create_file(journal, content, *, recovery=None):
         if "created" not in progress:
             with candidate_file(path) as stream:
                 progress["created"] = asdict(observe_stream(stream, path)[0])
-                journal.save(progress)
                 progress["phase"] = EditPhase.WRITING.value
                 journal.save(progress)
                 actual = _write_body(stream, path, content)
@@ -302,11 +301,11 @@ def _create_file(journal, content, *, recovery=None):
                     if (actual.identity, actual.file_id) != (created.identity, created.file_id):
                         raise Problem("edit_target_changed", "생성한 파일이 다른 객체로 바뀌었습니다. 기존 자료를 보존합니다.", 3)
                     if body != content:
-                        if recovery is not None:
-                            _preserve_interrupted(journal, progress, actual, body, recovery)
-                        elif actual != created or body:
+                        # 비어 있어도 쓰기 전에 멈췄는지 저장 후 사용자가 비웠는지 알 수 없다.
+                        if recovery is None:
                             raise Problem("edit_recovery_required", "새 파일의 일부 저장 또는 후속 편집이 남았습니다. "
                                           "현재 파일을 확인한 뒤 다시 적용할 범위를 결정해 주세요.", 3)
+                        _preserve_interrupted(journal, progress, actual, body, recovery)
                         progress["phase"] = EditPhase.WRITING.value
                         journal.save(progress)
                         actual = _write_body(stream, path, content)

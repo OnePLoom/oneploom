@@ -4,6 +4,7 @@ import base64
 import configparser
 import csv
 from email.parser import BytesParser
+import hashlib
 import io
 import os
 from pathlib import Path, PurePosixPath
@@ -14,10 +15,10 @@ import venv
 import zipfile
 
 from ..errors import Problem
-from ..platforms.windows.files import observe_file, protected_directory, protected_file
+from ..platforms.windows.files import observe_file, protected_directory, protected_file, read_observed_file
 
 
-def inspect_wheel(path: Path, *, sha256: str, version: str):
+def inspect_wheel(path: Path, *, sha256: str, version: str, notice_sha256: str | None = None):
     """배포 명세와 실제 wheel의 해시/패키지를 비교한다. 해시는 배포자 서명이 아니다."""
     observation = observe_file(path)
     if observation.sha256 != sha256:
@@ -43,6 +44,9 @@ def inspect_wheel(path: Path, *, sha256: str, version: str):
                 raise ValueError("package identity or dependencies")
             if "oneploom/cli.py" not in names:
                 raise ValueError("missing entry")
+            notice = archive.read(f"oneploom-{version}.dist-info/licenses/LICENSE")
+            if not notice.decode("utf-8").strip() or (notice_sha256 and hashlib.sha256(notice).hexdigest() != notice_sha256):
+                raise ValueError("invalid license")
             entry = configparser.ConfigParser(interpolation=None)
             entry.read_string(archive.read(metadata[0].removesuffix("METADATA") + "entry_points.txt").decode("utf-8"))
             if entry.sections() != ["console_scripts"] or dict(entry["console_scripts"]) != {"oneploom": "oneploom.cli:main"}:
@@ -91,6 +95,25 @@ def prepare_environment(path: Path, wheel: Path, *, expected, version: str, prog
     return inspect_environment(path, version=version, prepare_cache=True, progress=progress)
 
 
+def _check_record(observed, encoded, size):
+    expected = "sha256=" + base64.urlsafe_b64encode(bytes.fromhex(observed.sha256)).rstrip(b"=").decode("ascii")
+    if encoded != expected or size != str(observed.size):
+        raise Problem("environment_damaged", "설치된 명령 파일이 원래 목록과 다릅니다. command repair로 새 환경을 준비해 주세요.", 3)
+
+
+def installed_notice(info: Path):
+    """프로젝트에 복사할 한 파일만 설치 당시의 RECORD와 대조한다."""
+    with protected_file(info / "RECORD") as stream:
+        rows = csv.reader(io.StringIO(stream.read().decode("utf-8")))
+        try:
+            (_, encoded, size), = (row for row in rows if row and row[0] == f"{info.name}/licenses/LICENSE")
+        except (csv.Error, ValueError) as error:
+            raise Problem("environment_damaged", "설치한 고지의 원본 기록을 확인할 수 없습니다.", 3) from error
+    observed, body = read_observed_file(info / "licenses/LICENSE")
+    _check_record(observed, encoded, size)
+    return body
+
+
 def inspect_environment(path: Path, *, version: str, prepare_cache=False, progress=None):
     """설치된 패키지/파일과 해당 exe의 실제 버전/인자 처리를 함께 확인한다."""
     with protected_directory(path):
@@ -119,9 +142,7 @@ def inspect_environment(path: Path, *, version: str, prepare_cache=False, progre
                 known.add(target)
                 observed = observe_file(target)
                 if encoded:
-                    expected = "sha256=" + base64.urlsafe_b64encode(bytes.fromhex(observed.sha256)).rstrip(b"=").decode("ascii")
-                    if encoded != expected or size != str(observed.size):
-                        raise Problem("environment_damaged", "설치된 명령 파일이 원래 목록과 다릅니다. command repair로 새 환경을 준비해 주세요.", 3)
+                    _check_record(observed, encoded, size)
                 elif target != info / "RECORD" and target.suffix != ".pyc":
                     raise Problem("environment_damaged", "내용을 대조할 수 없는 설치 항목이 있습니다. 기존 환경을 보존해 주세요.", 3)
                 if progress is not None:

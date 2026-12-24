@@ -353,7 +353,7 @@ Codex 전달 옵션은 긴 옵션과 `--name=value` 문법으로 검사하고 �
 
 PR 생성/변경에는 항상 workflow를 시작하고, main push는 아래 검사 대상 경로가 바뀔 때만 시작한다. 작업 브랜치 push에는 별도 실행하지 않으며 같은 PR 또는 같은 이벤트/참조의 이전 실행은 취소한다. PR workflow 자체에는 경로 필터를 두지 않아 필수 결과가 계속 대기하는 문제를 피한다.
 
-- 검사 대상은 `oneploom/**`, `assets/**`, `tools/**`, `tests/**`, `pyproject.toml`, 현재 Windows workflow, `.gitattributes`, `.gitignore`다. 제품 안의 Markdown 지침과 SQL도 포함한다.
+- 검사 대상은 `oneploom/**`, `assets/**`, `tools/**`, `tests/**`, `pyproject.toml`, `LICENSE`, 현재 Windows workflow, `.gitattributes`, `.gitignore`다. 제품 안의 Markdown 지침과 SQL도 포함한다. 루트 `LICENSE`는 배포 파일과 프로젝트에 전달되는 설치 입력이다.
 - PR에서는 `dorny/paths-filter`가 PR 전체의 변경 파일을 API로 조회하고 위 경로의 변경 여부를 반환한다. 이동은 이전/새 경로를 모두 확인한다. 대상이 없으면 Windows 검사를 생략하고 가벼운 선택/최종 판정만 실행한다. 조회 실패나 예상 밖 결과를 문서 변경으로 간주하지 않는다.
 - main에서는 GitHub의 `on.push.paths`가 같은 경로를 선택한다. 루트 안내와 이슈/PR 양식 등 대상 밖 파일만 바뀌면 workflow 자체를 실행하지 않는다. 대상 변경에는 실제 통합 상태의 전체 Windows 검사를 실행하며 별도 선택/최종 판정 job은 실행하지 않는다.
 - 두 경로 목록은 같은 workflow 안에서 함께 관리한다. 새 최상위 실행 코드나 검사 입력을 추가할 때 두 목록을 함께 갱신한다. 현재 범위 아래 새 파일은 자동 포함된다. `*.md` 전체 제외는 사용하지 않는다.
@@ -412,7 +412,9 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -B tools/build_release.py dist\oneploom-1.0.0.dev0-py3-none-any.whl dist\release
 ```
 
-기존 `.venv`가 있으면 별도 빌드 환경을 준비한다. Hatchling은 빌드 의존성이며 제품 실행 의존성에 추가하지 않는다. 실제 버전의 wheel 이름과 새 출력 위치를 지정한다. [tools/build_release.py](tools/build_release.py)는 wheel의 제품 파일 목록/본문을 소스와 대조하고 외부 관리 코드, wheel, 고지와 `release.json`을 묶는다. 기존 출력은 덮지 않는다. 해시는 내용 비교 기준이며 배포자 서명이 아니다.
+기존 `.venv`가 있으면 별도 빌드 환경을 준비한다. Hatchling은 빌드 의존성이며 제품 실행 의존성에 추가하지 않는다. 실제 버전의 wheel 이름과 새 출력 위치를 지정한다. [tools/build_release.py](tools/build_release.py)는 wheel의 제품 파일과 `.dist-info/licenses/LICENSE`를 소스 원문과 대조한 뒤 관리 코드, wheel, 고지와 `release.json`을 묶는다. 기존 출력은 덮지 않는다. 해시는 내용 비교 기준이며 배포자 서명이 아니다.
+
+배포 전에 ZIP과 설치기뿐 아니라 실제로 하네스를 적용한 프로젝트를 Git으로 복제해 본다. 새 사본의 `oneploom/LICENSE`에서 [원문](LICENSE) 전체를 읽을 수 있어야 한다. 기존 팀 파일이 바뀌지 않았는지, 팀원이 자신의 WIKI를 연결할 때 같은 하네스를 다시 설치하지 않는지도 확인한다.
 
 같은 ZIP에서 최초 실행에 필요한 모듈만 추려 `oneploom-install.pyz`와 그 파일의 SHA-256을 포함한 PowerShell 블록 `install.txt`를 만든다. 개발판은 게시하지 않는다. 정식 배포 준비 시 [공식 배포본의 선택과 신뢰](https://github.com/OnePLoom/oneploom-wiki/blob/main/design/runtime/management.md#배포본의-선택과-신뢰)에 따라 변경 잠금을 확인하고 `vX.Y.Z` 초안에 ZIP과 pyz를 첨부한 뒤 블록 원문을 대조한다. 이 빌드 명령은 릴리스를 게시하지 않는다.
 

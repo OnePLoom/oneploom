@@ -72,7 +72,7 @@ def _check_asset(name, body):
                           "기존 파일을 변경하지 않았습니다.", 3) from error
 
 
-def inspect_assets(root, *, explainers=False, extension=False, git=False):
+def inspect_assets(root, *, explainers=False, extension=False, git=False, editing=False):
     """신규 배포 자산과 기존 파일을 분리한다. 폴더 이름/본문 일치로 소유를 얻지 않는다."""
     templates = {} if extension else bundle.assets()
     before = {name: _read(root / name) for name in templates}
@@ -112,17 +112,26 @@ def inspect_assets(root, *, explainers=False, extension=False, git=False):
         if existing is None:
             raise Problem("docs_skill_missing", "기본 문서 스킬을 확인할 수 없습니다. 기존 하네스 연결을 먼저 확인하세요.", 3)
         preserved[docs] = asdict(existing)
-        return before, candidates, preserved
-    before[".codex/config.toml"] = _read(root / ".codex/config.toml")
-    config, config_body = before[".codex/config.toml"]
-    preserved[".codex/config.toml"] = asdict(config) if config else None
-    before[".codex/hooks.json"] = _read(root / ".codex/hooks.json")
-    generated = bundle.hooks(before[".codex/hooks.json"][1], config_body)
-    if generated != before[".codex/hooks.json"][1]:
-        candidates[".codex/hooks.json"] = generated
     else:
-        existing = before[".codex/hooks.json"][0]
-        preserved[".codex/hooks.json"] = asdict(existing) if existing else None
+        before[".codex/config.toml"] = _read(root / ".codex/config.toml")
+        config, config_body = before[".codex/config.toml"]
+        preserved[".codex/config.toml"] = asdict(config) if config else None
+        before[".codex/hooks.json"] = _read(root / ".codex/hooks.json")
+        existing, body = before[".codex/hooks.json"]
+        generated = bundle.hooks(body, config_body)
+        if generated != body:
+            candidates[".codex/hooks.json"] = generated
+        else:
+            preserved[".codex/hooks.json"] = asdict(existing) if existing else None
+    if candidates or editing:
+        # 팀 구성을 등록만 할 때는 파일을 추가하지 않는다. 첫 복사 때 고지를 먼저 둔다.
+        before[bundle.NOTICE] = _read(root / bundle.NOTICE)
+        observed, body = before[bundle.NOTICE]
+        original = bundle.notice(body)
+        if observed is None:
+            candidates = {bundle.NOTICE: original, **candidates}
+        else:
+            preserved[bundle.NOTICE] = asdict(observed)
     for source in candidates:
         preserved.pop(source, None)
     return before, candidates, preserved
@@ -247,7 +256,8 @@ def prepare(root, *, reviewed=None, explainers=False, git=False, register_projec
             raise Problem("harness_analysis_required", "최초 통합의 Codex 분석이 필요합니다. init 또는 init --prepare로 후보를 먼저 확인해 주세요.", 3)
         load_connection(root)
         path = find_state_database(root)
-        before, candidates, preserved = inspect_assets(root, explainers=explainers, extension=extension, git=git)
+        before, candidates, preserved = inspect_assets(root, explainers=explainers, extension=extension, git=git,
+                                                      editing=bool(reviewed and reviewed.candidates))
         if extension:
             reviewed = None
         for source, expected in (reviewed.sources.items() if reviewed else ()):
@@ -331,7 +341,7 @@ def cancel(root, reference, *, evidence, explainers=False, git=False):
                         decision=PlanDecision.CANCELLED, evidence=evidence)
 
 
-def recovery_reference(root, *, explainers=False, git=False):
+def recovery_reference(root, *, explainers=False, git=False, if_needed=False):
     """현재 설치의 미완료 쓰기 하나를 조회한다. 본문을 출력하거나 자동 덮어쓰지 않는다."""
     current = read_installation(root, explainers=explainers, git=git)
     if current is None or current.completed:
@@ -342,13 +352,17 @@ def recovery_reference(root, *, explainers=False, git=False):
                           "ORDER BY a.sequence", (current.review.plans[0].plan_id,)).fetchall()
     for change_id, intent, progress in rows:
         intent, progress = json.loads(intent), json.loads(progress)
-        if progress["phase"] not in ("writing", "restoring"):
+        if progress["phase"] not in ("writing", "restoring") and "created" not in progress:
             continue
         actual, _ = _read(root / intent["path"])
         original = observation(intent["before"] if intent["before"] else progress["created"])
         if actual is None or (actual.identity, actual.file_id) != (original.identity, original.file_id):
             raise Problem("edit_target_changed", "중단 뒤 파일이 삭제되거나 교체됐습니다. 해당 파일을 보존하고 원래 작업 사본인지 확인해 주세요.", 3)
+        if if_needed and (actual.sha256, actual.size) == (intent["after_sha256"], intent["after_size"]):
+            continue
         return {"change_id": change_id, "path": intent["path"], "current": asdict(actual)}
+    if if_needed:
+        return None
     raise Problem("harness_recovery_missing", "확인할 중단 쓰기 기록이 없습니다. 현재 설치 상태를 확인해 주세요.", 3)
 
 
