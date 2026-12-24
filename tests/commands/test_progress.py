@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from oneploom.commands.progress import Progress
+from oneploom.commands.prompts import show
 from oneploom.errors import Problem
 from oneploom.installation.progress import TaskProgress
 
@@ -38,6 +39,20 @@ class ProgressTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {"CI": "", "TERM": "xterm"}))
         self.enterContext(patch("os.get_terminal_size", return_value=os.terminal_size((80, 25))))
+
+    def test_narrow_screen_preserves_paths_and_never_runs_control_sequences(self):
+        output = Terminal()
+        path = "  위치: C:\\긴 프로젝트\\" + "문서" * 11 + "\\AGENTS.md"
+        with patch("os.get_terminal_size", return_value=os.terminal_size((28, 25))):
+            show(output, path, "끝\x1b[2J")
+        *lines, final = output.getvalue().splitlines()
+        self.assertGreater(len(lines), 1)
+        self.assertTrue(all(line.startswith("    ") for line in lines[1:]))
+        self.assertEqual(lines[0] + "".join(line[4:] for line in lines[1:]), path)
+        self.assertNotIn("\x1b", final)
+        redirected = io.StringIO()
+        show(redirected, path)
+        self.assertEqual(redirected.getvalue(), path + "\n")
 
     def test_redirected_output_has_stage_boundaries_without_per_file_lines(self):
         output = io.StringIO()

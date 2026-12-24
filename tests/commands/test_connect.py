@@ -47,7 +47,8 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
     def invoke(self, args=(), data=None, *, terminal=None):
         options = ["connect", "--project", str(self.root), *args]
         stdin = Terminal(terminal) if terminal is not None else io.StringIO(json.dumps(data or {}, ensure_ascii=False))
-        output, errors = io.StringIO(), io.StringIO()
+        output = Terminal() if terminal is not None else io.StringIO()
+        errors = io.StringIO()
         with patch("sys.stdin", stdin), redirect_stdout(output), redirect_stderr(errors):
             code = main(options)
         return code, output.getvalue(), errors.getvalue()
@@ -319,10 +320,10 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("이 폴더를 만들고 연결할까요?", text)
         self.assertFalse(folder.exists())
-        output = io.StringIO()
-        connected, code = ensure_connection(self.root, Terminal("\n\n"), output)
+        output = Terminal()
+        connected = ensure_connection(self.root, Terminal("\n\n"), output)
         self.assertIn("완료하지 않은 연결 계획", output.getvalue())
-        self.assertEqual((code, connected.wiki_root), (0, folder))
+        self.assertEqual(connected.wiki_root, folder)
         self.assertEqual(list(folder.iterdir()), [])
 
     def test_ambiguous_and_external_locations_require_a_choice(self):
@@ -386,7 +387,9 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
         self.fresh_project()
         code, text, _ = self.invoke(terminal=str(self.wiki) + "\ny\n\n")
         self.assertEqual(code, 0)
-        self.assertIn("기존 기록의 유실이 아닌", text)
+        self.assertIn("기존 기록이 사라진 경우에는 취소", text)
+        self.assertIn("새 작업 사본의 첫 연결이 맞나요? [y/n, Enter=취소]\n> ", text)
+        self.assertIn("\n[WIKI 연결 확인]\n\n", text)
         self.assertIn("승인 뒤 중단되면", text)
         self.assertEqual(load_connection(self.root).wiki_root, self.wiki)
 
@@ -446,7 +449,7 @@ class ConnectCommandTests(ConnectRequestFixture, unittest.TestCase):
 
     def test_interrupt_at_confirmation_preserves_plan_and_retry_applies_once(self):
         stream = Terminal()
-        with patch.object(stream, "readline", side_effect=[str(self.wiki) + "\n", KeyboardInterrupt]), patch("sys.stdin", stream), redirect_stdout(io.StringIO()) as output:
+        with patch.object(stream, "readline", side_effect=[str(self.wiki) + "\n", KeyboardInterrupt]), patch("sys.stdin", stream), redirect_stdout(Terminal()) as output:
             self.assertEqual(main(["connect", "--project", str(self.root)]), 4)
         self.assertIn("같은 명령", output.getvalue())
         self.assertEqual(load_connection(self.root).wiki_root, self.old)

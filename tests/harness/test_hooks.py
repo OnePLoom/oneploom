@@ -143,6 +143,15 @@ class HostTests(unittest.TestCase):
             host.check_installation(("codex",), self.root, (), hooks.missing({}))
         self.assertEqual(reader.request.call_count, 1)
 
+    def test_invisible_project_hooks_point_to_review_without_assuming_a_trust_decision(self):
+        self.registered_host()
+        with self.assertRaises(Problem) as caught:
+            host.check_installation(("codex",), self.root, (), None)
+        self.assertEqual(caught.exception.reason, "harness_host_unverified")
+        self.assertIn("같은 프로필", str(caught.exception))
+        self.assertIn("/hooks", str(caught.exception))
+        self.assertIn("/skills", str(caught.exception))
+
     def test_missing_optional_settings_and_unreadable_policy_are_distinct(self):
         self.registered_host()
         expected = hooks.missing({})

@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import sys
 
-from .._version import __version__
 from ..errors import Problem
 from ..installation.execution import execute_registration
 from ..installation.planning import confirm_request, inspect_request, prepare_request
@@ -12,8 +11,8 @@ from ..installation.release import load_release
 from ..installation.maintenance import cleanup_registration
 from ..plans.store import read_current_decision
 from ..platforms.windows.environment import notify_environment
-from .arguments import Parser, single_project_path
-from .prompts import cleanup_notice, confirm
+from .arguments import Parser, Version, single_project_path
+from .prompts import cleanup_notice, confirm, show
 from .inputs import read_json
 from .progress import Progress
 from . import update
@@ -24,7 +23,7 @@ OPERATION_NAMES = {"install": "설치", "update": "갱신", "repair": "복구", 
 
 def parse_args(argv):
     parser = Parser(prog="oneploom.py", description="배포 자료로 사용자 명령과 프로젝트 하네스를 관리합니다.", allow_abbrev=False)
-    parser.add_argument("--version", action="version", version=f"OnepLoom {__version__}")
+    parser.add_argument("--version", action=Version, nargs=0, help="현재 OnepLoom 버전 확인")
     commands = parser.add_subparsers(dest="command")
     update.add_parser(commands)
     command = commands.add_parser("command", help="현재 사용자 계정의 시작 명령 관리", allow_abbrev=False)
@@ -79,20 +78,21 @@ def _show_plan(output, operation, root, changes, *, preview=False):
     title = "OnepLoom " + OPERATION_NAMES[operation]
     if preview:
         title += " 미리보기"
-    print(f"\n{title}\n\n  설치 위치: {root}\n  명령 파일: {changes['command']}", file=output)
-    print("  적용 범위: 현재 Windows 계정의 모든 프로젝트", file=output)
+    show(output, f"\n[{title}]\n", f"  설치 위치: {root}", f"  명령 파일: {changes['command']}",
+         "  적용 범위: 현재 Windows 계정의 모든 프로젝트")
     if operation == "update":
-        print(f"  명령 버전: {changes['installed']} → {changes['selected']}", file=output)
+        show(output, f"  명령 버전: {changes['installed']} → {changes['selected']}")
     action = {"add": "추가", "remove": "제거", "keep": "유지"}[changes["path_action"]]
-    print(f"  사용자 PATH: {changes['path_entry']} ({action})\n\n프로젝트와 WIKI는 변경하지 않습니다.", file=output)
+    show(output, f"  사용자 PATH: {changes['path_entry']} ({action})", "", "프로젝트와 WIKI는 변경하지 않습니다.")
     if operation == "remove":
-        print("소유를 확인한 실행 환경을 제거하며, 사용자 수정/추가 자료와 사용 중인 환경은 남깁니다.", file=output)
+        show(output, "이 계정에서 쓰는 명령을 제거합니다. 사용자 편집, 사용 중인 환경과 작업 기록은 남깁니다.")
         for path in changes["environments_to_remove"]:
-            print(f"제거할 실행 환경: {path}", file=output)
+            show(output, f"제거할 실행 환경: {path}")
 
 
 def run(args, release, stream, output):
     base = {"operation": f"command.{args.operation}", "stage": "apply" if args.apply else "plan"}
+    approved = args.apply
     if args.apply:
         value = read_confirmation(args, stream)
         plan, decision = confirm_request(value["plan_ref"], operation=args.operation, release=release,
@@ -105,7 +105,7 @@ def run(args, release, stream, output):
         if not result["change_required"]:
             message = "이미 등록된 명령을 그대로 사용합니다." if context["reason"] == "command_ready" else "제거할 명령 등록이 없습니다."
             if not args.json:
-                print(f"등록 위치: {context['root']}", file=output)
+                show(output, f"\n  등록 위치: {context['root']}")
             return result | {"reason": context["reason"], "message": message + " 사용자 PATH는 변경하지 않습니다."}, 0
         changes = _changes(context)
         if not args.json:
@@ -131,8 +131,7 @@ def run(args, release, stream, output):
                            "message": "현재 사용자 계정의 명령 파일과 PATH 변경 확인이 필요합니다. plan_ref와 실제 응답을 같은 관리 명령의 --apply --input으로 전달해 주세요."}, 3
         if not approved:
             _show_plan(output, args.operation, record["root"], changes)
-            print("중단되면 같은 관리 명령으로 재개할 수 있습니다.", file=output)
-            print("진행률은 각 줄의 작업 기준이며, 남은 시간을 뜻하지 않습니다.", file=output)
+            show(output, "중단되면 같은 관리 명령으로 재개할 수 있습니다.")
             question = "갱신을 진행할까요?" if args.operation == "update" else f"{OPERATION_NAMES[args.operation]}를 진행할까요?"
             answer, agreed = confirm(stream, output, question, default=args.operation == "install")
             plan, decision = confirm_request(plan.reference(), operation=args.operation, release=release,
@@ -140,23 +139,32 @@ def run(args, release, stream, output):
                                               evidence={"channel": "terminal", "response": answer})
             if not agreed:
                 return base | {"status": "cancelled", "message": "관리 계획을 취소했습니다. 기존 명령과 PATH를 보존했습니다."}, 4
-    if not args.json:
+    if not args.json and approved:
         print(file=output, flush=True)
     with Progress(output, enabled=not args.json) as progress:
         result = execute_registration(plan, wheel=release.wheel, progress=None if args.json else progress.update)
     notified = notify_environment() if not result.get("previously_completed") else None
     retained = result.get("retained_environments", [])
-    message = "명령 등록을 확인했습니다. 새 환경을 받는 터미널에서 oneploom을 실행하거나 표시한 명령의 전체 경로를 사용해 주세요."
+    message = ("명령 등록을 확인했습니다. 프로젝트 폴더에서 새 터미널을 열고 oneploom을 실행하세요.\n"
+               "명령을 찾지 못하면 아래 실행 파일의 전체 경로를 사용하세요.")
     if args.operation == "update":
         message = f"현재 계정의 OnepLoom 명령을 {release.version} 버전으로 갱신했습니다."
-    if args.operation == "remove":
-        message = "시작 명령 제거를 확인했습니다. 프로젝트와 WIKI는 보존했습니다."
-        if retained:
-            message += " 변경되거나 사용 중인 실행 환경이 남았습니다. 직접 추가한 자료를 확인하고 사용 중인 창을 닫은 뒤 command remove로 다시 확인해 주세요."
     if result.get("previously_completed"):
         message = "이미 완료한 요청의 기록입니다. 현재 설정에는 다시 적용하지 않았습니다. 현재 명령 상태는 command install --preview로 확인해 주세요."
         if retained:
             message += " 당시 제거하지 않은 실행 환경은 retained_environments에 남아 있습니다."
+    elif args.operation == "remove":
+        path = "OnepLoom 항목만 제거했습니다." if result.pop("path_removed") else "이번 요청에서 제거를 확인한 항목이 없습니다."
+        removed = result.pop("removed_environments")
+        incomplete = any("path" not in item for item in result["cleanup"]["retained"])
+        outcome = "정리 미확인" if retained and incomplete else "보존"
+        message = ("현재 계정에서 OnepLoom 시작 명령을 제거했습니다.\n"
+                   f"  사용자 PATH: {path}\n"
+                   f"  전용 실행 환경: {removed}개 제거, {len(retained)}개 {outcome}\n"
+                   "프로젝트와 WIKI, 작업 기록과 Codex 설정은 그대로입니다.\n"
+                   "다음에 새 터미널을 열면 변경된 명령 상태가 반영됩니다.")
+        if retained:
+            message += ("\n직접 추가한 파일을 확인하고 사용 중인 창을 닫은 뒤 command remove로 다시 확인하세요.")
     return result | base | {"stage": "apply", "status": "ready", "message": message, "environment_notified": notified}, 0
 
 
@@ -189,12 +197,15 @@ def main(argv=None, *, release_root=None):
     if json_output:
         print(json.dumps(result, ensure_ascii=False))
     else:
-        print(result["message"], file=sys.stderr if code in (1, 2) else sys.stdout)
+        output = sys.stderr if code in (1, 2) else sys.stdout
+        show(output, ("\n" if output.isatty() else "") + result["message"])
         if result.get("command"):
-            print(f"명령: {result['command']}")
+            show(output, f"명령: {result['command']}")
         notice = cleanup_notice(result.get("cleanup", {}), root=result.get("root", result.get("registration_root")))
         if notice:
-            print("\n" + notice)
+            show(output, "", notice)
+        if output.isatty():
+            print(file=output)
     return code
 
 

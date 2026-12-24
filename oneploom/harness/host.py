@@ -89,7 +89,11 @@ def check_installation(command, root, arguments, expected, *, instructions=None)
                 raise hooks.conflict("Codex", "관리자가 지정한 훅만 허용됩니다. 관리자에게 프로젝트 훅 정책을 확인하세요.")
             entries = registrations(root, listing(host, root, "hooks"), require_trust=False)
             if hooks.missing(entries) != (expected or {}):
-                raise ValueError("hooks")
+                raise Problem("harness_host_unverified",
+                              "Codex에서 보이는 훅이 프로젝트 설정과 다릅니다.\n"
+                              "이 프로젝트 폴더에서 같은 프로필로 codex를 직접 열어 프로젝트 신뢰 여부를 검토하세요.\n"
+                              "열린 대화에서 /hooks와 /skills로 이 프로젝트의 항목과 출처를 확인하세요. "
+                              "개별 훅은 명령을 검토한 뒤 신뢰 여부를 결정하세요.", 3)
             skills = listing(host, root, "skills")
         for name in bundle.SKILLS:
             key = "oneploom-" + name

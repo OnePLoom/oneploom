@@ -57,6 +57,14 @@ class ParsingTests(unittest.TestCase):
                 catalog.assert_not_called()
                 resolve.assert_not_called()
 
+    def test_version_margins_are_only_for_the_terminal(self):
+        with contextlib.redirect_stdout(io.StringIO()) as plain, self.assertRaises(SystemExit):
+            main(["--version"])
+        with contextlib.redirect_stdout(Terminal()) as terminal, self.assertRaises(SystemExit):
+            main(["--version"])
+        self.assertEqual(len(plain.getvalue().splitlines()), 1)
+        self.assertEqual(terminal.getvalue(), "\n" + plain.getvalue() + "\n")
+
     def test_projects_without_action_shows_help(self):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(["projects"]), 0)

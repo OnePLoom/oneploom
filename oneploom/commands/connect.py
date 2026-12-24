@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from ..errors import Problem
-from .prompts import cleanup_notice, confirm
+from .prompts import ask, cleanup_notice, confirm, show
 from .inputs import read_json
 from ..plans.models import PlanDecision
 from ..projects import connect
@@ -52,14 +52,6 @@ def read_request(args, stream):
     return data
 
 
-def _ask(stream, output, message):
-    print(message, end="", file=output, flush=True)
-    response = stream.readline()
-    if response == "":
-        raise Problem("input_ended", "입력이 종료됐습니다. 새 승인은 저장하지 않았습니다. connect를 다시 실행해 같은 경로의 계획을 확인하거나 connect --cancel로 미확인 계획을 취소해 주세요.", 3)
-    return response.strip()
-
-
 def _result(root, stage, status, message, **details):
     return {"operation": "connect", "stage": stage, "status": status,
             "project_root": str(root), "message": message, **details}
@@ -95,10 +87,9 @@ def _cancel_pending(root, interactive, stream, output, *, chat):
     if not interactive:
         return result | {"reason": "connection_confirmation_required",
                          "message": notice + " 계획 확인값과 실제 사용자 응답, decision=cancelled를 같은 모드의 --apply --input에 전달해 주세요."}, 3
-    print(f"프로젝트: {root}", file=output)
-    if "wiki_root" in details:
-        print(f"기존 WIKI: {details['previous_wiki_root'] or '없음'}\n계획한 WIKI: {details['wiki_root']}", file=output)
-    print(notice + " 취소해도 기존 연결과 기록, 문서는 보존합니다.", file=output)
+    show(output, "\n[WIKI 연결 계획 취소]\n", f"  프로젝트: {root}",
+         f"  기존 WIKI: {details['previous_wiki_root'] or '없음'}", f"  계획한 WIKI: {details['wiki_root']}",
+         "", notice, "취소해도 기존 연결과 기록, 문서는 보존합니다.")
     prompt = "이 미적용 연결 계획을 취소할까요?" if stale else "이 미확인 연결 계획을 취소할까요?"
     response, agreed = confirm(stream, output, prompt, default=False)
     if not agreed:
@@ -136,23 +127,26 @@ def _location(root, interactive):
 
 
 def _ask_location(choice, stream, output):
-    print("\nWIKI 폴더 선택\n\n상대 경로와 절대 경로를 사용할 수 있습니다. 상대 경로는 프로젝트 루트 기준입니다.", file=output)
+    show(output, "\n[WIKI 폴더 선택]\n", "프로젝트 기준 경로나 절대 경로를 입력하세요.")
     if choice.message:
-        print(choice.message, file=output)
+        show(output, choice.message)
     for path in choice.candidates:
-        print(f"  - {path}", file=output)
+        show(output, f"  - {path}")
     default = f"Enter: {choice.suggested}" if choice.suggested else "필수 입력, 기본값 없음"
     while True:
-        wiki = _ask(stream, output, f"\n연결할 WIKI 폴더 ({default}; n/q: 취소): ")
+        answer = ask(stream, output, f"연결할 WIKI 폴더 ({default}, n/q로 취소)")
+        if answer == "":
+            raise Problem("input_ended", "입력이 종료됐습니다. 새 승인은 저장하지 않았습니다. connect를 다시 실행해 같은 경로의 계획을 확인하거나 connect --cancel로 미확인 계획을 취소해 주세요.", 3)
+        wiki = answer.strip()
         if wiki.lower() in ("n", "no", "q"):
             return None
         if wiki or choice.suggested:
             return wiki or str(choice.suggested)
-        print("WIKI 폴더 경로를 입력해 주세요. n 또는 q로 취소할 수 있습니다.", file=output)
+        show(output, "WIKI 폴더 경로를 입력해 주세요. n 또는 q로 취소할 수 있습니다.")
 
 
 def run(root, args, data, stream, output):
-    interactive = not args.json and args.input != "-" and stream.isatty()
+    interactive = not args.json and args.input != "-" and stream.isatty() and output.isatty()
     if args.cancel:
         return _cancel_pending(root, interactive, stream, output, chat=args.chat)
     if args.apply:
@@ -194,7 +188,8 @@ def run(root, args, data, stream, output):
     except Problem as error:
         if error.reason != "local_setup_confirmation_required" or not interactive:
             raise
-        _, agreed = confirm(stream, output, "이 작업 사본에는 로컬 기록이 없습니다. 기존 기록의 유실이 아닌 새 작업 사본의 첫 연결이 맞나요?", default=False)
+        show(output, "이 작업 사본에는 로컬 기록이 없습니다. 기존 기록이 사라진 경우에는 취소하세요.")
+        _, agreed = confirm(stream, output, "새 작업 사본의 첫 연결이 맞나요?", default=False)
         if not agreed:
             return _result(root, "plan", "cancelled", "최초 준비를 취소했습니다. 기존 기록을 복구하거나 새 작업 사본인지 확인해 주세요."), 4
         plan = connect.prepare_request(root, wiki, initialize_local=True)
@@ -219,19 +214,23 @@ def run(root, args, data, stream, output):
                      wiki_location="internal" if internal else "external",
                      resume_policy="승인 뒤 중단되면 다음 시작/연결에서 같은 대상과 조건을 다시 확인하고 남은 저장만 이어갑니다.")
     if args.prepare:
-        if not args.json:
+        if not args.json and not output.isatty():
             print(json.dumps(result, ensure_ascii=False, indent=2), file=output)
+        elif not args.json:
+            show(output, "\n[WIKI 연결 계획]\n", f"  프로젝트: {root}", f"  기존 WIKI: {previous or '없음'}",
+                 f"  사용할 WIKI: {wiki_root}", "자동화에 필요한 확인값은 --prepare --json으로 조회하세요.")
         return result, 0
     if not interactive:
         return result | {"status": "needs_input", "reason": "connection_confirmation_required",
                          "message": notice + " 준비한 계획의 확인값과 실제 사용자 선택을 같은 모드의 --apply --input에 전달해 주세요."}, 3
-    print(f"프로젝트: {root}\n기존 WIKI: {previous or '없음'}\n사용할 WIKI: {wiki_root}", file=output)
+    show(output, "\n[WIKI 연결 확인]\n", f"  프로젝트: {root}", f"  기존 WIKI: {previous or '없음'}",
+         f"  사용할 WIKI: {wiki_root} ({'내부' if internal else '외부'})", "")
     if replacement or create or internal:
-        print(notice, file=output)
+        show(output, notice)
     if previous:
-        print("변경 전 WIKI의 문서와 복원 기록은 새 연결로 옮기지 않습니다.", file=output)
-    print("연결 기록은 이 작업 사본의 로컬 영역에 저장합니다. 기존 문서와 Codex 전역 설정은 변경하지 않습니다.", file=output)
-    print(result["resume_policy"], file=output)
+        show(output, "변경 전 WIKI의 문서와 복원 기록은 새 연결로 옮기지 않습니다.")
+    show(output, "연결은 이 사본에만 저장합니다. 기존 문서와 Codex 전역 설정은 유지합니다.",
+         "승인 뒤 중단되면 다음 실행에서 남은 연결 작업을 확인합니다.")
     prompt = "이 폴더를 만들고 연결할까요?" if create else "이 연결을 적용할까요?"
     response, agreed = confirm(stream, output, prompt, default=not replacement)
     decision = PlanDecision.APPROVED if agreed else PlanDecision.CANCELLED

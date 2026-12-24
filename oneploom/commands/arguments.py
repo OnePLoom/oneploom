@@ -2,10 +2,18 @@
 
 import argparse
 import re
+import sys
 
 from ..errors import Problem
 from .._version import __version__
 from ..wiki.mapping import Role
+
+
+class Version(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        margin = "\n" if sys.stdout.isatty() else ""
+        print(f"{margin}OnepLoom {__version__}{margin}")
+        parser.exit()
 
 
 class Parser(argparse.ArgumentParser):
@@ -24,7 +32,7 @@ def single_project_path(paths):
 
 def parse_args(argv):
     parser = Parser(prog="oneploom", description="프로젝트의 WIKI를 연결하고 현재 Codex로 시작합니다.", allow_abbrev=False)
-    parser.add_argument("--version", action="version", version=f"OnepLoom {__version__}")
+    parser.add_argument("--version", action=Version, nargs=0, help="현재 OnepLoom 버전 확인")
     commands = parser.add_subparsers(dest="command")
     for name, description in (
         ("start", "프로젝트 대상 확인"),

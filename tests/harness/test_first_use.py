@@ -43,6 +43,30 @@ class FirstUseTests(unittest.TestCase):
             code = main(args)
         return code, output.getvalue()
 
+    def test_redirected_questions_never_consume_keyboard_input_or_authorize_changes(self):
+        (self.root / "docs").mkdir()
+        for command in ("connect", "init", "start"):
+            stream = Terminal("docs\ny\n\ny\ny\n")
+            with (self.subTest(command=command), patch("sys.stdin", stream), redirect_stdout(io.StringIO()) as out,
+                  patch.object(Path, "cwd", return_value=self.root),
+                  patch("oneploom.commands.initialize.analysis.analyze", side_effect=AssertionError("hidden analysis"))):
+                self.assertEqual(main([command]), 3, out.getvalue())
+                self.assertNotIn("[y/n", out.getvalue())
+                self.assertEqual(stream.tell(), 0)
+                self.assertFalse((self.root / "AGENTS.md").exists())
+                self.assertFalse((self.root / ".oneploom").exists())
+
+    def test_cancelling_at_the_first_question_stops_before_analysis_with_one_result(self):
+        for command in ("init", "start"):
+            with self.subTest(command=command), patch("oneploom.cli.run_launch") as launch:
+                code, text = self.invoke([command], "q\n")
+                self.assertEqual(code, 4, text)
+                self.assertEqual(text.count("경로 입력을 취소했습니다"), 1)
+                self.assertNotIn("최초 연결을 중단했습니다", text)
+                self.assertTrue(text.endswith("\n\n"))
+                self.assertFalse((self.root / ".oneploom").exists())
+                launch.assert_not_called()
+
     def test_first_init_connects_internal_wiki_and_harness_without_shared_local_configuration(self):
         wiki = self.root / "docs"
         wiki.mkdir()

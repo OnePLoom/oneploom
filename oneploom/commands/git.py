@@ -9,7 +9,7 @@ from ..projects import sharing
 from ..projects.exclusion import protected_state_exclusion
 from ..projects.store import read_settings
 from ..state.database import SCHEMA_VERSION, inspect_database, transaction
-from .prompts import confirm
+from .prompts import confirm, show
 
 
 def _github(module):
@@ -67,10 +67,11 @@ def _activate(root, base, *, approval=None, terminal=None):
 
 
 def offer(root, stream, output):
-    print("\n선택 기능  Git 자동화\n\n  Codex에서 이슈, 기존 Project 등록, 브랜치 준비, 선택 커밋, push와 PR을 요청할 수 있습니다.\n"
-          "  팀과 공유하는 .agents/skills 아래 Git 스킬을 추가합니다. 기존 스킬은 유지합니다.\n"
-          "  이 작업 사본에서만 켜집니다. 커밋이나 원격 변경을 실행하지 않습니다.\n"
-          "  나중에 oneploom git on으로 추가할 수 있습니다.", file=output)
+    show(output, "\n[선택 기능  Git 자동화]\n",
+         "  Codex에서 이슈, 기존 Project 등록, 브랜치 준비, 선택 커밋, push와 PR을 요청할 수 있습니다.",
+         "  팀과 공유하는 .agents/skills 아래 Git 스킬을 추가합니다. 기존 스킬은 유지합니다.",
+         "  이 작업 사본에서만 켜집니다. 커밋이나 원격 변경을 실행하지 않습니다.",
+         "  건너뛰어도 대화를 시작할 수 있습니다. 나중에 oneploom git on으로 추가할 수 있습니다.")
     try:
         response, yes = confirm(stream, output, "이 작업 사본에서 Git 자동화를 사용할까요?", default=False)
         if yes:
@@ -151,7 +152,7 @@ def run(root, args, stream, output):
     if args.action == "status" or (args.action == "on" and enabled):
         return _status(root, base, enabled, include_recent=args.recent)
     if args.action == "on":
-        if args.apply is None and not args.json and stream.isatty():
+        if args.apply is None and not args.json and stream.isatty() and output.isatty():
             return offer(root, stream, output)
         return _activate(root, base, approval=args.apply)
     if not enabled:

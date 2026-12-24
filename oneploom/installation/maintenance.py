@@ -71,7 +71,7 @@ def _remove(root, effect, part, target, expected):
         return {"removed": False, "reason": _reason(error)}
 
 
-def _sweep(root, journals, progress):
+def _sweep(root, journals, progress, removed_environments):
     records = [(journal, journal.record(), journal.effects()) for journal in journals]
     completed, active, produced = _current(root, records)
     retained, removed = [], 0
@@ -106,6 +106,8 @@ def _sweep(root, journals, progress):
             journal.record_cleanup(effect["id"], part, state, result.get("reason"))
             if result["removed"]:
                 removed += 1
+                if part == CleanupPart.ENVIRONMENT and removed_environments is not None:
+                    removed_environments.add(target)
             else:
                 retained.append({"path": target, "reason": result["reason"]})
     if started and not retained:
@@ -113,7 +115,7 @@ def _sweep(root, journals, progress):
     return {"status": "pending" if retained else "complete", "removed": removed, "retained": retained}
 
 
-def cleanup_registration(root, *, progress=None, pending_only=False):
+def cleanup_registration(root, *, progress=None, pending_only=False, removed_environments=None):
     """완료 적용을 반복하지 않는 후처리. 실패해도 설치 결과와 필요한 자료를 보존한다."""
     try:
         with directory_ownership(local_app_data()):
@@ -125,6 +127,6 @@ def cleanup_registration(root, *, progress=None, pending_only=False):
                 journals = find_records(root)
                 if pending_only and not any(journal.has_retained_files() for journal in journals):
                     return {"status": "complete", "removed": 0, "retained": []}
-                return _sweep(root, journals, progress)
+                return _sweep(root, journals, progress, removed_environments)
     except (Problem, OSError, sqlite3.Error) as error:
         return {"status": "pending", "removed": 0, "retained": [{"reason": _reason(error)}]}

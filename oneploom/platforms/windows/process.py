@@ -4,7 +4,7 @@ import signal
 import subprocess
 
 
-def run_console(command, cwd, *, input_text=None, stdout=None):
+def run_console(command, cwd, *, input_text=None, stdout=None, stderr=None):
     """입출력, 환경과 종료 코드를 보존한다. 시간 제한이나 자동 재시도는 없다."""
     previous = {}
     try:
@@ -13,7 +13,7 @@ def run_console(command, cwd, *, input_text=None, stdout=None):
         for event in (signal.SIGINT, signal.SIGBREAK):
             previous[event] = signal.signal(event, lambda *_: None)
         child = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE if input_text is not None else None,
-                                 stdout=stdout,
+                                 stdout=stdout, stderr=stderr,
                                  text=input_text is not None, encoding="utf-8" if input_text is not None else None)
         if input_text is not None:
             child.communicate(input_text)
