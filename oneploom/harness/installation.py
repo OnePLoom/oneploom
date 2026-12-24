@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 from uuid import uuid4
+import warnings
 
 from .._version import __version__
 from ..errors import Problem
@@ -58,6 +59,19 @@ def _read(path, *, reference=False):
         raise
 
 
+def _check_asset(name, body):
+    if not body.removeprefix(b"\xef\xbb\xbf").strip():
+        raise Problem("harness_assets_conflict", f"{name} 파일이 비어 있습니다. 팀이 공유한 원본을 확인해 주세요.", 3)
+    if name == bundle.FOLLOWUP_HANDLER:
+        # 등록하기 전에는 문법만 확인한다. 사용자 처리기를 실행하거나 신뢰하지 않는다.
+        try:
+            with warnings.catch_warnings(action="ignore", category=SyntaxWarning):
+                compile(body, name, "exec")
+        except (SyntaxError, ValueError, RecursionError) as error:
+            raise Problem("harness_assets_conflict", "프로젝트 복구 처리기의 문법을 확인해 주세요. "
+                          "기존 파일을 변경하지 않았습니다.", 3) from error
+
+
 def inspect_assets(root, *, explainers=False, extension=False, git=False):
     """신규 배포 자산과 기존 파일을 분리한다. 폴더 이름/본문 일치로 소유를 얻지 않는다."""
     templates = {} if extension else bundle.assets()
@@ -66,6 +80,8 @@ def inspect_assets(root, *, explainers=False, extension=False, git=False):
     if present and len(present) != len(templates):
         raise Problem("harness_assets_conflict", "하네스 파일의 일부 이름이 이미 사용 중입니다. 기존 파일을 보존하고 "
                       "배치된 자산의 출처/누락을 확인해 주세요. 다른 파일을 덮거나 자동 삭제하지 않습니다.", 3)
+    for name in present:
+        _check_asset(name, before[name][1])
     # 완전한 기존 적용본은 사용 후보로만 재사용한다. 공식 과거 원본/소유로 편입하지 않는다.
     candidates = {} if present else templates.copy()
     preserved = {name: asdict(observed) for name, (observed, _) in before.items() if observed}
@@ -156,20 +172,30 @@ def read_installation(root, *, explainers=False, git=False, check_files=True, st
     return plan
 
 
-def shared_configuration(root):
+def _has_instructions(body):
+    try:
+        return bool(body and body.decode("utf-8-sig").strip())
+    except UnicodeError as error:
+        raise Problem("harness_assets_conflict", "팀 지침을 UTF-8로 읽지 못했습니다. 파일 형식을 확인해 주세요.", 3) from error
+
+
+def shared_configuration(root, *, fallback_files=None):
     """팀 적용본을 그대로 쓸 수 있는 경우만 제시한다. 의미 검토나 파일 소유를 대신하지 않는다."""
-    before, candidates, preserved = inspect_assets(root)
+    _, candidates, preserved = inspect_assets(root)
     if candidates:
         return None
-    for name in bundle.BASE_FILES:
-        if not before[name][1].removeprefix(b"\xef\xbb\xbf").strip():
-            raise Problem("harness_assets_conflict", f"{name} 파일이 비어 있습니다. 팀이 공유한 원본을 확인해 주세요.", 3)
+
+    def instructions():
+        yield from INSTRUCTION_FILES
+        if fallback_files:
+            yield from fallback_files()
+
     # 빈 override는 다음 지침을 가린다. 우선 지침이 불명확하면 기존 통합 검토를 유지한다.
-    for name in INSTRUCTION_FILES:
+    for name in instructions():
         observed, body = _read(root / name)
         preserved[name] = asdict(observed) if observed else None
         if body is not None:
-            if not body.removeprefix(b"\xef\xbb\xbf").strip():
+            if not _has_instructions(body):
                 return None
             return Integration(name, preserved, {}, None)
     return None
@@ -180,7 +206,7 @@ def reused_files(preserved):
     return [name for name, observation in preserved.items() if observation is not None]
 
 
-def preview(root, *, explainers=False):
+def preview(root, *, explainers=False, fallback_files=None):
     """변경 파일 목록만 반환한다. 원문/개인 설정 본문은 출력 자료에 복사하지 않는다."""
     load_connection(root)
     existing = read_installation(root, explainers=explainers)
@@ -194,7 +220,7 @@ def preview(root, *, explainers=False):
                 "register_project": not existing.completed and scope["request"].get("register_project", False),
                 "changes": [{"path": c["details"]["path"], "action": c["action"]} for c in scope["changes"]],
                 "reused": reused_files(scope["change"]["context"]["preserved"])}
-    shared = shared_configuration(root)
+    shared = shared_configuration(root, fallback_files=fallback_files)
     if shared:
         candidates, preserved = {}, {}
         if explainers:
@@ -231,11 +257,17 @@ def prepare(root, *, reviewed=None, explainers=False, git=False, register_projec
             if (asdict(actual) if actual else None) != expected:
                 raise Problem("harness_inputs_changed", "분석한 원문이 계획 저장 전에 달라졌습니다. init으로 현재 파일을 다시 확인해 주세요.", 3)
             preserved[source] = expected
+        instructions_path = reviewed.instructions_path if reviewed else None
         if reviewed:
+            # 하위 폴더의 변경이 유효해도 프로젝트 루트에 적용할 지침은 따로 필요하다.
+            if instructions_path not in reviewed.candidates and not reviewed.sources.get(instructions_path):
+                raise Problem("harness_analysis_invalid", "프로젝트에서 읽을 지침이 없거나 비어 있습니다. "
+                              "선택한 지침과 분석 결과를 확인한 뒤 init으로 다시 준비하세요.", 3)
+            for name in reviewed.candidates.keys() & bundle.BASE_FILES:
+                _check_asset(name, reviewed.candidates[name])
             candidates.update(reviewed.candidates)
         for source in candidates:
             preserved.pop(source, None)
-        instructions_path = reviewed.instructions_path if reviewed else None
         identifiers = [str(uuid4()) for _ in range(3)]
         changes = tuple(PlanChange(name, i, "modify" if before.get(name, (None,))[0] else "create",
                                    {"path": name, "before": asdict(before[name][0]) if before.get(name, (None,))[0] else None,

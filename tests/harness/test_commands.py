@@ -163,9 +163,60 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
             self.assertFalse(self.catalog.exists())
             self.assertFalse(installation.read_installation(self.root).completed)
 
+    def test_team_can_use_the_selected_fallback_only_when_codex_can_read_it(self):
+        files = self.team_files()
+        guide = self.root / "TEAM.md"
+        (self.root / "AGENTS.md").rename(guide)
+        config = {"project_doc_fallback_filenames": ["TEAM.md"], "project_doc_max_bytes": guide.stat().st_size}
+        with (patch.object(analysis, "analyze", side_effect=AssertionError("unexpected analysis")),
+              patch.object(analysis, "environment", return_value=(("codex",), ())),
+              patch.object(analysis.host, "MetadataSession") as session):
+            session.return_value.__enter__.return_value.request.return_value = {"config": config}
+            code, out = self.invoke(["init", "--preview", "--json"])
+            self.assertEqual((code, json.loads(out)["status"]), (0, "shared"))
+            code, out = self.invoke(["init", "--prepare", "--json"])
+            self.assertEqual(code, 0, out)
+            plan = json.loads(out)
+            self.assertIn(guide.name, plan["reused"])
+            data = json.dumps({"plan_ref": plan["plan_ref"], "evidence": self.evidence})
+            for limit, names in ((0, ["TEAM.md"]), (guide.stat().st_size - 1, ["TEAM.md"]),
+                                 (guide.stat().st_size, []), (guide.stat().st_size, ["OTHER.md", "TEAM.md"])):
+                config.update(project_doc_max_bytes=limit, project_doc_fallback_filenames=names)
+                with self.subTest(limit=limit, names=names):
+                    code, out = self.invoke(["init", "--apply", "--input", "-", "--json"], data)
+                    self.assertEqual((code, json.loads(out)["reason"]), (3, "harness_instructions_unavailable"))
+                    self.assertFalse(self.catalog.exists())
+                    self.assertFalse(installation.read_installation(self.root).completed)
+        self.assertEqual(guide.read_bytes(), files["AGENTS.md"])
+        self.assertFalse((self.root / "AGENTS.md").exists())
+
+    def test_shared_registration_rechecks_codex_after_approval_before_first_write(self):
+        files = self.team_files()
+        with (patch.object(analysis, "analyze", side_effect=AssertionError("unexpected analysis")),
+              patch.object(analysis, "environment", return_value=(("codex",), ())),
+              patch.object(analysis.host, "check_installation", return_value=[]) as check):
+            code, out = self.invoke(["init", "--prepare", "--json"])
+            self.assertEqual(code, 0, out)
+            data = json.dumps({"plan_ref": json.loads(out)["plan_ref"], "evidence": self.evidence})
+            with patch.object(installation, "private_directory", side_effect=KeyboardInterrupt):
+                self.assertEqual(self.invoke(["init", "--apply", "--input", "-", "--json"], data)[0], 4)
+            self.assertFalse(self.catalog.exists())
+            check.side_effect = Problem("harness_host_unverified", "Codex 확인 필요", 3)
+            code, out = self.invoke(["init", "--json"])
+            self.assertEqual((code, json.loads(out)["reason"]), (3, "harness_host_unverified"))
+            self.assertFalse(self.catalog.exists())
+            self.assertFalse(installation.read_installation(self.root).completed)
+            check.side_effect = None
+            code, out = self.invoke(["init", "--json"])
+            self.assertEqual((code, json.loads(out)["status"]), (0, "ready"))
+            self.assertEqual(json.loads(self.catalog.read_bytes()), [self.root.as_posix()])
+        self.assertEqual(files, {name: (self.root / name).read_bytes() for name in files})
+
     def test_shared_configuration_requires_complete_assets_hooks_and_visible_instructions(self):
         self.team_files()
         override = self.root / "AGENTS.override.md"
+        override.write_bytes(b"\xff\xfe")
+        self.assert_rejected("harness_assets_conflict", lambda: installation.shared_configuration(self.root))
         override.write_bytes(b"")
         self.assertIsNone(installation.shared_configuration(self.root))
         override.write_bytes(b"Team instructions")
@@ -175,6 +226,14 @@ class InitializationCommandTests(ConnectRequestFixture, unittest.TestCase):
         hooks = self.root / ".codex/hooks.json"
         hooks.write_bytes(b'{"hooks":{}}')
         self.assertIsNone(installation.shared_configuration(self.root))
+        handler = self.root / bundle.FOLLOWUP_HANDLER
+        original = handler.read_bytes()
+        for invalid in (b"\n", b"\0\0", b"def handle("):
+            handler.write_bytes(invalid)
+            with self.subTest(invalid=invalid):
+                self.assert_rejected("harness_assets_conflict", lambda: installation.shared_configuration(self.root))
+                self.assertEqual(handler.read_bytes(), invalid)
+        handler.write_bytes(original)
         hooks.write_bytes(bundle.hooks(None, None))
         skill = self.root / bundle.BASE_SKILLS["docs"]
         for empty in (True, False):

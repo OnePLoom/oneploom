@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 
 from ..errors import Problem
 from ..platforms.windows.files import read_observed_file
+from ..platforms.windows.paths import windows_path
 from . import bundle
 
 
@@ -39,6 +40,21 @@ def _relative(value):
     return value
 
 
+def instruction_files(fallback):
+    """분석 결과와 Codex 설정 모두 프로젝트 바로 아래의 파일명만 허용한다."""
+    if not isinstance(fallback, list) or any("/" in _relative(name) for name in fallback):
+        raise _InvalidProposal("대체 지침 파일명 목록의 형식이 맞지 않습니다.")
+    for name in fallback:
+        try:
+            windows_path(name, relative=True)
+        except ValueError as error:
+            raise _InvalidProposal("대체 지침 파일명을 확인하세요.") from error
+    names = list(dict.fromkeys((*INSTRUCTION_FILES, *fallback)))
+    if len({name.casefold() for name in names}) != len(names):
+        raise _InvalidProposal("대체 지침 이름이 대소문자만 다르게 중복됐습니다.")
+    return names
+
+
 def _text(value):
     if not isinstance(value, str) or not value.strip() or any(ord(c) < 32 and c not in "\n\r\t" for c in value):
         raise _InvalidProposal("검토 설명이나 원문 인용이 비어 있거나 제어 문자를 포함합니다.")
@@ -69,12 +85,7 @@ def validate(root, proposal, *, observed_sources=None):
             raise Problem("harness_analysis_incomplete", "Codex가 기존 규칙의 미확인 또는 충돌을 해결하지 못했습니다. "
                           "아래 항목을 확인한 뒤 같은 init으로 다시 검토해 주세요. 원본은 적용하지 않았습니다.\n- "
                           + "\n- ".join(unresolved), 3)
-        fallback = proposal["fallback_names"]
-        if not isinstance(fallback, list) or any("/" in _relative(name) for name in fallback):
-            raise _InvalidProposal("대체 지침 파일명 목록의 형식이 맞지 않습니다.")
-        names = list(dict.fromkeys((*INSTRUCTION_FILES, *fallback)))
-        if len({name.casefold() for name in names}) != len(names):
-            raise _InvalidProposal("대체 지침 이름이 대소문자만 다르게 중복됐습니다.")
+        names = instruction_files(proposal["fallback_names"])
         sources, bodies, identities = {}, {}, set()
         # 설치 코드가 분석 전에 확인한 파일은 모델의 재입력 없이 소비한다.
         # 본문과 실제 파일 관측은 함께 재확인해 분석 중 변경을 허용하지 않는다.
@@ -201,6 +212,9 @@ def validate(root, proposal, *, observed_sources=None):
                 if text.count(bundle.BEGIN) != 1 or text.count(bundle.END) != 1 or text.index(bundle.BEGIN) > text.index(bundle.END):
                     raise _InvalidProposal("OnepLoom 관리 구역이 중복됐거나 시작과 끝 표식이 맞지 않습니다.")
             candidates[name] = body
+        guide = candidates.get(selected, bodies[selected])
+        if guide is not None and not guide.decode("utf-8-sig").strip():
+            raise _InvalidProposal("선택한 프로젝트 지침이 비어 있습니다.")
         review = proposal | {"edits": reviewed, "sources": [
             {"path": name, "sha256": value["sha256"] if value else None} for name, value in sources.items()
         ]}
