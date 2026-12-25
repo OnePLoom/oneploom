@@ -58,7 +58,9 @@ def origin(root, *, detaching=False):
     with inspect_database(base.state_path) as db:
         saved = read_settings(db, root=root)
         if next(pending_connection_tasks(db), None) is not None:
-            raise Problem("connection_plan_pending", "진행 중인 WIKI 연결을 마치거나 취소한 뒤 갱신하세요.", 3)
+            action = "해제" if detaching else "갱신"
+            raise Problem("connection_plan_pending", "진행 중인 WIKI 연결을 먼저 마치거나 취소해 주세요. "
+                          f"그다음 하네스 {action} 범위를 다시 확인해 주세요.", 3)
         latest = installation.read_release(db)
         last_outcome = db.execute("SELECT MAX(id) FROM harness_events WHERE event IN ('applied','restored')").fetchone()[0]
     binding = {"project_root": str(root), "project_id": saved.project_id, "root_id": directory_identity(root),
