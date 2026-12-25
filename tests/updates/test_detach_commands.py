@@ -41,6 +41,17 @@ class DetachCommandTests(UpdateFixture, unittest.TestCase):
             code = cli.main(["detach", *args])
         return code, output.getvalue()
 
+    def test_pending_wiki_connection_keeps_detach_as_the_next_action(self):
+        self.prepare()
+        before = self.files()
+        code, text = self.invoke("--check", "--json")
+        result = json.loads(text)
+        self.assertEqual((code, result["reason"]), (3, "connection_plan_pending"))
+        self.assertIn("해제", result["message"])
+        self.assertNotIn("갱신", result["message"])
+        self.assertEqual(self.files(), before)
+        self.host.assert_not_called()
+
     def test_enter_cancels_and_yes_only_affects_this_project(self):
         before = self.files()
         code, text = self.invoke(answer="\n")
