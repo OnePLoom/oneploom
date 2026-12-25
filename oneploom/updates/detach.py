@@ -12,6 +12,7 @@ from ..installation.edit_records import FileEditJournal
 from ..installation.editing import read_before_image
 from ..plans.models import PlanDecision
 from ..plans.store import read_current_decision
+from ..platforms.windows.files import protected_parent
 from ..platforms.windows.metadata import check_data_streams
 from ..projects.config import parse_json
 from ..state.database import inspect_database
@@ -23,6 +24,24 @@ from .origin import origin
 def conflict(name):
     return Problem("detach_conflict", f"{name}에서 설치한 부분과 현재 변경을 구별할 수 없습니다. "
                    "팀 편집을 별도로 보존하고 설치 기록과 실제 파일을 비교한 뒤 oneploom detach --check로 다시 확인하세요.", 3)
+
+
+def present(path):
+    """비어 있어야 할 경로는 새 파일의 본문을 열지 않고 확인한다."""
+    try:
+        with protected_parent(path):
+            path.lstat()
+    except FileNotFoundError:
+        return False
+    except Problem as error:
+        if error.reason == "file_not_found":
+            return False
+        raise
+    return True
+
+
+def remaining_asset(root, paths):
+    return next((name for name in sorted(paths) if present(root / name)), None)
 
 
 def _edits(root, basis):
@@ -88,6 +107,20 @@ def _before_detach(root, name, pending):
             raise conflict(name)
         return actual, current
     return read_source(root, name)
+
+
+def _removable_notice(root, basis, notices, remaining, pending):
+    shared = remaining_asset(root, remaining)
+    if shared:
+        if pending and bundle.NOTICE in pending.images:
+            raise conflict(shared)
+        return None
+    actual, current = _before_detach(root, bundle.NOTICE, pending)
+    if not actual or not (actual in notices or _created_by_update(basis, actual)):
+        return None
+    if not pending:
+        check_data_streams(root / bundle.NOTICE)
+    return actual, current
 
 
 def _instructions(name, original, installed, current):
@@ -184,15 +217,12 @@ def compare_detach(root, *, pending=None):
             raise Problem("detach_handler_in_use", "사용자가 등록한 훅이 복구 처리기를 사용합니다. "
                           "프로젝트의 hooks.json과 config.toml에서 해당 연결을 먼저 확인하세요.", 3)
     # 설치 대상 밖에 남은 팀 스킬의 본문은 읽지 않는다. 파일이 있으면 고지도 남긴다.
-    remaining = bundle.ALL_FILES - changes.keys()
-    if (bundle.BASE_FILES <= changes.keys() and (notices or basis.binding["release"])
-            and not any((root / path).exists(follow_symlinks=False) for path in remaining)):
-        name = bundle.NOTICE
-        actual, current = _before_detach(root, name, pending)
-        if actual and (actual in notices or _created_by_update(basis, actual)):
-            if not pending:
-                check_data_streams(root / name)
+    if bundle.BASE_FILES <= changes.keys() and (notices or basis.binding["release"]):
+        remaining = bundle.ALL_FILES - changes.keys()
+        notice = _removable_notice(root, basis, notices, remaining, pending)
+        if notice:
             observed.update(dict.fromkeys(remaining))
-            observed[name], bodies[name], changes[name] = actual, current, None
+            observed[bundle.NOTICE], bodies[bundle.NOTICE] = notice
+            changes[bundle.NOTICE] = None
     return Comparison(basis, {}, {}, observed,
                       {name: bodies[name] for name in changes}, changes, operation=DETACH)
