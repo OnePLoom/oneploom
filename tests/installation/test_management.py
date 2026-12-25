@@ -88,7 +88,8 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         # 온라인으로 다시 받거나 같은 ZIP을 다른 위치에 풀어도 계획과 실제 내용은 같아야 한다.
         self.release = self.release.rename(self.area / "next")
         value = {"plan_ref": prepared["plan_ref"], "decision": "approved", "evidence": {"channel": "terminal", "response": "y"}}
-        with patch("oneploom.installation.maintenance._remove_before", side_effect=PermissionError()):
+        with (protected_file(self.release / self.wheel.name, read_shared=True),
+              patch("oneploom.installation.maintenance._remove_before", side_effect=PermissionError())):
             code, applied = self.call(["command", "install", "--apply", "--input", "-", "--json"], value)
         self.assertEqual(code, 0, applied)
         self.assertEqual(applied["operation"], "command.install")
@@ -140,8 +141,15 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
         failure = subprocess.CalledProcessError(1, ["private-command"], output=b"private-output")
         with patch("venv.EnvBuilder.create", side_effect=failure):
             first = self.call(["command", "install", "--apply", "--input", "-", "--json"], value)
+        # 중단된 환경에 일부만 기록된 패키지는 보존하고 새 후보에서 설치를 이어 간다.
+        incomplete, = (self.root / "envs").iterdir()
+        info = incomplete / "Lib/site-packages" / f"oneploom-{self.options['version']}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_bytes(b"Name: oneploom\n")
+        (info / "RECORD").write_bytes(b"")
         with patch("venv.EnvBuilder.create"), patch("subprocess.run", side_effect=failure):
             retry = self.call(["command", "install", "--json"])
+        self.assertEqual((info / "METADATA").read_bytes(), b"Name: oneploom\n")
         for (code, result), step in ((first, "Python 실행 환경 생성"), (retry, "OnepLoom 패키지 설치")):
             with self.subTest(step=step):
                 self.assertEqual((code, result["reason"]), (3, "environment_install_failed"))

@@ -169,6 +169,7 @@ oneploom
 
 - **분석을 끝내지 못한 경우** 같은 터미널에서 `codex login status`로 로그인 상태를 확인한다. 이미 로그인했다면 남은 사용량과 실행 옵션을 확인한다. WIKI를 다시 연결할 필요는 없다.
 - **`oneploom/LICENSE`에 다른 내용이 있는 경우** 원래 파일이 무엇인지 팀과 먼저 확인한다. OnepLoom은 그 파일을 덮어쓰지 않는다. 기존 자료를 보존하고 고지를 둘 자리를 마련한 뒤 같은 명령을 다시 실행한다.
+- **배포 파일을 사용 중이라는 안내가 뜬 경우** 다른 작업이 파일 쓰기를 마친 뒤 같은 명령을 다시 실행한다. 설치한 명령의 고지 기록이 손상돼 복구 안내가 뜨면 같은 버전의 관리 ZIP에서 `py -3 -B .\oneploom.py command repair`를 실행한다. 팀 문서는 그대로 둔다.
 - **팀 지침을 읽지 못한 경우** 팀에서 쓰는 프로필을 선택했는지 확인한다. `AGENTS.override.md`와 `AGENTS.md`가 모두 없으면 `project_doc_fallback_filenames`에 적힌 순서로 지침을 찾는다. 본문이 잘린다면 `project_doc_max_bytes`와 안내에 나온 파일 크기를 비교한다.
 - **프로젝트 신뢰를 확인해야 하는 경우** 같은 폴더와 프로필로 `codex`를 열어 신뢰 여부를 직접 결정한다. `/hooks`와 `/skills`에서 출처와 활성 상태를 확인한다.
 - **대화를 시작할 때 추가 쓰기 폴더를 거절한 경우** Codex가 표시한 [Windows 샌드박스](https://learn.chatgpt.com/docs/windows/windows-sandbox) 안내와 허용된 폴더를 확인한다. 내부 WIKI도 프로젝트의 작업 기록에 쓸 권한이 필요하다. 외부 WIKI는 해당 문서 폴더에도 쓸 수 있어야 한다.

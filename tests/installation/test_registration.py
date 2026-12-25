@@ -15,6 +15,7 @@ from oneploom.installation import execution
 from oneploom.installation.planning import confirm_request, inspect_request, pending_plan, prepare_request
 from oneploom.installation.registration import parse_registration, read_registration
 from oneploom.platforms.windows.environment import UserPath, read_user_path, with_command_path, write_user_path
+from oneploom.platforms.windows.files import protected_file
 from tests.installation.fixtures import RegistrationFixture
 
 
@@ -70,7 +71,26 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertIn(self.options["version"], result.stdout)
         self.assertEqual(read_user_path().value, original.value + ";" + str(self.root / "bin"))
-        self.assertEqual(self.prepared()["reason"], "command_ready")
+        info, = (self.root / first_environment).rglob("oneploom-*.dist-info")
+        with (protected_file(info / "METADATA", read_shared=True),
+              protected_file(info / "RECORD", read_shared=True),
+              protected_file(info / "licenses/LICENSE", read_shared=True)):
+            self.assertEqual(self.prepared()["reason"], "command_ready")
+        with protected_file(info / "RECORD", write=True), self.assertRaises(Problem) as busy:
+            self.prepared()
+        self.assertEqual(busy.exception.reason, "file_busy")
+        self.assertIsNone(pending_plan(self.root))
+        # 잠긴 파일과 달리 실제 목록 누락은 복구할 수 있어야 한다.
+        record = info / "RECORD"
+        original_record = record.read_bytes()
+        missing = b"".join(line for line in original_record.splitlines(True) if b"/licenses/LICENSE," not in line)
+        for content in (missing, b"\xff"):
+            record.write_bytes(content)
+            with self.assertRaises(Problem) as damaged:
+                self.prepared()
+            self.assertEqual(damaged.exception.reason, "command_repair_required")
+            self.assertEqual(inspect_request("repair", self.wheel, **self.options)["status"], "plan")
+        record.write_bytes(original_record)
         # 실제 사용자 수정은 덮어 없애지 않고 별도 환경/명령으로 복구한다.
         command.write_bytes(b"broken command")
         marker = self.root / first_environment / "user-note.txt"
@@ -113,8 +133,18 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
         self.assertTrue(command.exists())
         self.assertEqual(marker.read_text(), "preserve")
 
-    def test_interruption_after_path_write_resumes_without_second_environment(self):
+    def test_interrupted_installation_reuses_one_environment_across_retries(self):
         plan = self.approved(self.prepared())
+        with patch.object(execution, "environment_inventory", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                execution.execute_registration(plan)
+        environment, = (self.root / "envs").iterdir()
+        info, = environment.rglob("oneploom-*.dist-info")
+        with protected_file(info / "RECORD", write=True), self.assertRaises(Problem) as busy:
+            execution.execute_registration(plan)
+        self.assertEqual(busy.exception.reason, "file_busy")
+        self.assertEqual(list((self.root / "envs").iterdir()), [environment])
+
         original = execution.write_user_path
         def interrupted(before, after):
             original(before, after)
@@ -127,7 +157,6 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
         self.assertIn("사용자 PATH 적용: 중단", interrupted_output.getvalue())
         self.assertNotIn("100% 사용자 PATH 적용", interrupted_output.getvalue())
         self.assertNotIn("등록 결과 확인: 완료", interrupted_output.getvalue())
-        environments = list((self.root / "envs").iterdir())
         self.assertIsNotNone(pending_plan(self.root))
         with self.assertRaises(Problem) as interrupted_preview:
             inspect_request("install", self.wheel, **self.options)
@@ -138,7 +167,7 @@ class RegistrationTests(RegistrationFixture, unittest.TestCase):
         self.assertIn("100% 기존 실행 환경 확인: 완료", resumed_output.getvalue())
         self.assertIn("100% 등록 결과 확인: 완료", resumed_output.getvalue())
         self.assertNotIn("Python 실행 환경 생성", resumed_output.getvalue())
-        self.assertEqual(list((self.root / "envs").iterdir()), environments)
+        self.assertEqual(list((self.root / "envs").iterdir()), [environment])
         self.assertNotIn("pending", read_registration(self.root)[0])
         with plan.journal.transaction() as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
