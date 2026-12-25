@@ -8,7 +8,7 @@ from oneploom.harness import bundle, installation
 from oneploom.harness.activity import using_harness
 from oneploom.updates import execution, removal
 from oneploom.updates.comparison import DETACH, HANDLER, HOOKS
-from oneploom.updates.records import read_pending
+from oneploom.updates.records import Journal, read_pending
 from .fixtures import DOCS, EVIDENCE, UpdateFixture
 
 
@@ -76,14 +76,13 @@ class DetachExecutionTests(UpdateFixture, unittest.TestCase):
 
         def move_and_check_notice(root, journal, name, *, undo):
             move(root, journal, name, undo=undo)
-            # 어느 파일을 옮긴 직후에 멈춰도 남은 스킬과 처리기에는 고지가 있어야 한다.
-            if not (root / bundle.NOTICE).is_file():
-                self.assertFalse([path for path in bundle.ALL_FILES if (root / path).is_file()])
+            self.assertTrue((root / bundle.NOTICE).is_file())
 
         self.enterContext(patch.object(removal, "move", move_and_check_notice))
         self.host.side_effect = [None, Problem("host", "확인 실패", 3)]
         with self.assertRaisesRegex(Problem, "해제"):
             self.run_action()
+        self.assertEqual((self.root / bundle.NOTICE).read_bytes(), before[bundle.NOTICE])
         self.host.side_effect = None
         path = self.root / DOCS
         path.write_bytes(b"User")
@@ -104,6 +103,34 @@ class DetachExecutionTests(UpdateFixture, unittest.TestCase):
             self.run_action(review=review)
         self.assertIsNone(read_pending(self.path, operation=DETACH))
         self.assertTrue((self.root / DOCS).is_file())
+
+    def test_team_skill_added_during_cleanup_keeps_notice_until_conflict_is_resolved(self):
+        name = bundle.GIT_SKILLS["issue"]
+        skill = self.root / name
+        notice = self.root / bundle.NOTICE
+        original = notice.read_bytes()
+        record = Journal.event
+
+        def add_team_skill(journal, event, **details):
+            record(journal, event, **details)
+            if event == "cleaning":
+                skill.parent.mkdir(parents=True)
+                skill.write_bytes(self.original[name])
+
+        with patch.object(Journal, "event", add_team_skill), self.assertRaises(Problem) as stopped:
+            self.run_action()
+        self.assertEqual(stopped.exception.reason, "detach_conflict")
+        self.assertIn(name, str(stopped.exception))
+        self.assertEqual(skill.read_bytes(), self.original[name])
+        self.assertEqual(notice.read_bytes(), original)
+        with self.assertRaisesRegex(Problem, name):
+            execution.inspect_detach(self.root)
+        skill.rename(self.base / "team-skill.md")
+        review = execution.inspect_detach(self.root)
+        self.assertEqual(review.actions(), ("retry",))
+        self.assertEqual(self.run_action("retry", review=review), "applied")
+        self.assertFalse(notice.exists())
+        self.assertEqual((self.base / "team-skill.md").read_bytes(), self.original[name])
 
     def test_link_created_after_cleanup_preparation_keeps_the_held_file(self):
         alias = self.base / "other.md"

@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 
 from ..errors import Problem
+from ..harness import bundle
 from ..harness.integration import read_source
 from ..plans.validation import json_object
 from ..platforms.windows.files import (FileObservation, UnstableFileLink, candidate_file, directory_identity,
@@ -15,7 +16,7 @@ from ..projects.exclusion import protected_state_exclusion
 from ..projects.loading import find_state_database
 from . import removal
 from .comparison import Comparison, DETACH, compare
-from .detach import compare_detach, conflict
+from .detach import compare_detach, conflict, present
 from .host import verify_host
 from .origin import upgrade_available
 from .records import Pending, begin, read_pending
@@ -84,11 +85,11 @@ def _review(root, plan, pending):
         if pending.details != plan.details():
             raise changed("설치 기준 또는 연관 설정")
         for name in plan.after:
-            actual, body = read_source(root, name)
             if plan.after[name] is None:
-                if removal.moved(plan, pending, name, actual):
+                if removal.moved(root, plan, pending, name):
                     applied.add(name)
                 continue
+            actual, body = read_source(root, name)
             before = plan.observed[name]
             step = pending.steps.get(name)
             if before is None:
@@ -110,15 +111,18 @@ def _review(root, plan, pending):
     return Review(plan, pending, frozenset(applied))
 
 
-def _verify(root, plan, applied, *, created, final=None):
+def _verify(root, plan, applied, *, created, final=None, deferred=None):
     """관측과 최종 판정 사이에 다른 쓰기가 끼지 않도록 기존 항목을 읽기 공유로 고정한다."""
     changed = conflict if plan.operation == DETACH else _changed
     with ExitStack() as handles:
         for name, expected in plan.observed.items():
+            if name == deferred:
+                # 최종 정리에서 같은 원본을 삭제용 핸들로 보호하며 직접 대조한다.
+                continue
             if expected is None and name in applied:
                 expected = created[name]
             if not expected or (name in applied and plan.after[name] is None):
-                if read_source(root, name)[0] is not None:
+                if present(root / name):
                     raise changed(name)
                 continue
             stream = handles.enter_context(protected_file(root / name, read_shared=True))
@@ -197,7 +201,7 @@ def _save(root, journal, name, applied, *, undo):
         journal.event("undone" if undo else "written", path=name, sha256=actual.sha256)
 
 
-def _operate(root, journal, applied, *, restore, notify):
+def _operate(root, journal, applied, *, restore, deferred, notify):
     plan = journal.plan
     complete = []
     units = tuple(plan.units())
@@ -206,7 +210,7 @@ def _operate(root, journal, applied, *, restore, notify):
             names.reverse()
         try:
             for name in names:
-                if (name in applied) == restore:
+                if name != deferred and (name in applied) == restore:
                     _save(root, journal, name, applied, undo=restore)
             _verify(root, plan, applied, created=journal.created)
             journal.event("verified", unit=group, restore=restore)
@@ -247,12 +251,15 @@ def _execute(root, inspect_current, action, reference, evidence, notify):
             raise Problem("update_review_required", "팀 지침이 새 필수 동작을 지원하는지 먼저 확인해 주세요.", 3)
         applied = set(review.applied)
         restore = action == "restore"
+        detaching = plan.operation == DETACH and not restore
+        # 고지는 실행 파일이 아니다. 복원 가능한 동안에는 원래 위치에 남긴다.
+        deferred = bundle.NOTICE if detaching and bundle.NOTICE in plan.after and bundle.NOTICE not in applied else None
         if not review.pending:
             verify_host(root, plan, previous=True)
         _verify(root, plan, applied, created=review.pending.created if review.pending else {})
         journal = begin(plan, review.pending, action, evidence, reference)
         try:
-            _operate(root, journal, applied, restore=restore, notify=notify)
+            _operate(root, journal, applied, restore=restore, deferred=deferred, notify=notify)
             # 호스트 조회는 파일을 다시 여므로 배타 쓰기가 끝난 뒤 실행한다.
             try:
                 verify_host(root, plan, previous=restore)
@@ -261,11 +268,12 @@ def _execute(root, inspect_current, action, reference, evidence, notify):
                 raise
 
             def finish():
-                if plan.operation == DETACH and not restore:
-                    removal.cleanup(journal, continuing=bool(review.pending and review.pending.cleaning))
+                if detaching:
+                    removal.cleanup(root, journal, deferred=deferred,
+                                    continuing=bool(review.pending and review.pending.cleaning))
                 journal.finish(restore=restore)
 
-            _verify(root, plan, applied, created=journal.created, final=finish)
+            _verify(root, plan, applied, created=journal.created, final=finish, deferred=deferred)
         except (OSError, Problem) as error:
             reason = getattr(error, "reason", "update_io_failed")
             cause = str(error) if isinstance(error, Problem) else "파일을 저장하지 못했습니다. 사용 중인 파일과 권한을 확인하세요."
