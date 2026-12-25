@@ -21,7 +21,7 @@ from ..platforms.windows.security import private_directory
 from ..releases.versions import version_key
 from ..state.database import inspect_database
 from ..state.initialization import initialize_database
-from .environment import inspect_environment, inspect_wheel
+from .environment import inspect_wheel, reusable_environment
 from .files import observation
 from .registration import read_registration, registration_root, verified_registration
 from .store import CommandOperation, RegistrationJournal, prepare_registration, registration_task
@@ -164,13 +164,9 @@ def _resolve_request(operation, wheel, *, wheel_sha256, version):
             records = [(journal, journal.record(), journal.effects()) for journal in find_records(root)]
             _, _, previous_version = verified_registration(root, registered, receipt, records)
             _check_version(operation, previous_version, version)
-            try:
-                installed = inspect_environment(root / old["environment"], version=previous_version)
-                healthy = command is not None and command.sha256 == old["command_sha256"] == installed.sha256
-            except Problem as error:
-                if error.reason == "environment_version_changed":
-                    raise  # 복구 요청을 버전 변경 허가로 바꾸지 않는다.
-                healthy = False
+            installed = reusable_environment(root / old["environment"], version=previous_version)
+            healthy = (installed is not None and command is not None
+                       and command.sha256 == old["command_sha256"] == installed.sha256)
             if healthy and path_before == path_after and version == previous_version:
                 return {"status": "unchanged", "reason": "command_ready", "root": str(root)}
             if (operation == CommandOperation.INSTALL or operation == CommandOperation.UPDATE

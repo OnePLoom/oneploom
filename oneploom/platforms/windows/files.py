@@ -627,9 +627,9 @@ def file_state(stream) -> FileState:
     return FileState(info.st_dev, info.st_ino, digest)
 
 
-def observe_file(path: Path) -> FileObservation:
+def observe_file(path: Path, *, read_shared=False) -> FileObservation:
     """일반 파일의 전체 본문을 보호하며 읽고 전후 식별/크기/변경 시각을 대조한다."""
-    observation, _ = _observe_file(path, read_content=False)
+    observation, _ = _observe_file(path, read_content=False, read_shared=read_shared)
     return observation
 
 

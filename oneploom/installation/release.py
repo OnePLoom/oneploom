@@ -54,7 +54,7 @@ def read_notice():
 def load_release(root):
     root = Path(root).absolute()
     try:
-        observed, body = read_observed_file(root / "release.json")
+        observed, body = read_observed_file(root / "release.json", read_shared=True)
         value = parse_json(body.decode("utf-8"))
         if (not isinstance(value, dict) or set(value) != {"format", "version", "wheel", "files"}
                 or type(value["format"]) is not int or value["format"] != 1 or value["version"] != __version__
@@ -70,9 +70,9 @@ def load_release(root):
         for name, digest in value["files"].items():
             relative = windows_path(name, relative=True)
             if (not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
-                    or observe_file(root / relative).sha256 != digest):
+                    or observe_file(root / relative, read_shared=True).sha256 != digest):
                 raise ValueError("asset mismatch")
-        if observe_file(root / "release.json") != observed:
+        if observe_file(root / "release.json", read_shared=True) != observed:
             raise ValueError("manifest changed")
         wheel = root / value["wheel"]
         inspect_wheel(wheel, sha256=value["files"][value["wheel"]], version=value["version"],

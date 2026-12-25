@@ -15,16 +15,17 @@ import venv
 import zipfile
 
 from ..errors import Problem
-from ..platforms.windows.files import observe_file, protected_directory, protected_file, read_observed_file
+from ..platforms.windows.files import (directory_identity, observe_file, observe_stream, protected_directory,
+                                       protected_file, read_observed_file)
 
 
 def inspect_wheel(path: Path, *, sha256: str, version: str, notice_sha256: str | None = None):
     """배포 명세와 실제 wheel의 해시/패키지를 비교한다. 해시는 배포자 서명이 아니다."""
-    observation = observe_file(path)
+    observation = observe_file(path, read_shared=True)
     if observation.sha256 != sha256:
         raise Problem("release_changed", "배포 파일이 명세와 다릅니다. 실행하지 말고 공식 릴리스에서 다시 받아 주세요.", 3)
     try:
-        with protected_file(path) as stream, zipfile.ZipFile(stream) as archive:
+        with protected_file(path, read_shared=True) as stream, zipfile.ZipFile(stream) as archive:
             names = archive.namelist()
             folded = set()
             for entry in archive.infolist():
@@ -53,7 +54,7 @@ def inspect_wheel(path: Path, *, sha256: str, version: str, notice_sha256: str |
                 raise ValueError("unexpected command entry")
     except (OSError, ValueError, KeyError, configparser.Error, zipfile.BadZipFile) as error:
         raise Problem("invalid_release", "명령 패키지의 형식이나 버전을 확인하지 못했습니다. 공식 배포 자료를 다시 확인해 주세요.", 3) from error
-    if observe_file(path) != observation:
+    if observe_file(path, read_shared=True) != observation:
         raise Problem("release_changed", "검사 도중 배포 파일이 바뀌었습니다. 설치를 시작하지 않습니다.", 3)
     return observation
 
@@ -62,10 +63,12 @@ def prepare_environment(path: Path, wheel: Path, *, expected, version: str, prog
     """호출자가 소유/의도를 기록한 비어 있는 최종 환경에 설치한다. 실패 자료는 보존한다."""
     if sys.version_info < (3, 13) or os.name != "nt":
         raise Problem("unsupported_python", "Windows의 sqlite3를 포함한 Python 3.13 이상으로 관리 도구를 실행해 주세요.", 5)
-    with protected_directory(path):
+    # 승인한 패키지를 확인한 때부터 pip가 읽을 때까지 교체와 쓰기를 막는다.
+    with protected_directory(path), protected_file(wheel, read_shared=True) as package:
         if any(path.iterdir()):
             raise Problem("environment_not_empty", "새 실행 환경 위치에 자료가 있습니다. 덮어쓰지 않고 보존합니다.", 3)
-        if observe_file(wheel) != expected:
+        observed, _ = observe_stream(package, wheel)
+        if observed != expected:
             raise Problem("release_changed", "준비한 배포 파일이 바뀌었습니다. 설치를 시작하지 않습니다.", 3)
         step = "Python 실행 환경 생성"
         try:
@@ -79,12 +82,11 @@ def prepare_environment(path: Path, wheel: Path, *, expected, version: str, prog
             step = "OnepLoom 패키지 설치"
             if progress is not None:
                 progress.update(step)
-            with protected_file(wheel, read_shared=True):
-                subprocess.run(
-                    [str(python), "-I", "-B", "-X", "utf8", "-m", "pip", "--isolated",
-                     "--disable-pip-version-check", "install", "--no-index", "--no-deps", "--compile", str(wheel)],
-                    cwd=path, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=300, check=True,
-                )
+            subprocess.run(
+                [str(python), "-I", "-B", "-X", "utf8", "-m", "pip", "--isolated",
+                 "--disable-pip-version-check", "install", "--no-index", "--no-deps", "--compile", str(wheel)],
+                cwd=path, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=300, check=True,
+            )
             if progress is not None:
                 progress.complete()
         except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
@@ -101,17 +103,67 @@ def _check_record(observed, encoded, size):
         raise Problem("environment_damaged", "설치된 명령 파일이 원래 목록과 다릅니다. command repair로 새 환경을 준비해 주세요.", 3)
 
 
+def _package_record(stream, info):
+    """명령을 재사용할 때와 프로젝트에 고지를 전달할 때 같은 원본 기록을 요구한다."""
+    try:
+        rows = list(csv.reader(io.StringIO(stream.read().decode("utf-8")), strict=True))
+        if any(len(row) != 3 for row in rows):
+            raise ValueError("invalid RECORD")
+        notice, = ((digest, size) for name, digest, size in rows if name == f"{info.name}/licenses/LICENSE")
+        return rows, notice
+    except (csv.Error, ValueError) as error:
+        raise Problem("environment_damaged", "설치 파일 목록이나 고지 기록을 확인할 수 없습니다. "
+                      "공식 관리 도구로 복구해 주세요.", 3) from error
+
+
 def installed_notice(info: Path):
     """프로젝트에 복사할 한 파일만 설치 당시의 RECORD와 대조한다."""
     with protected_file(info / "RECORD", read_shared=True) as stream:
-        rows = csv.reader(io.StringIO(stream.read().decode("utf-8")))
-        try:
-            (_, encoded, size), = (row for row in rows if row and row[0] == f"{info.name}/licenses/LICENSE")
-        except (csv.Error, ValueError) as error:
-            raise Problem("environment_damaged", "설치한 고지의 원본 기록을 확인할 수 없습니다.", 3) from error
+        _, notice = _package_record(stream, info)
         observed, body = read_observed_file(info / "licenses/LICENSE", read_shared=True)
-        _check_record(observed, encoded, size)
+        _check_record(observed, *notice)
     return body
+
+
+def reusable_environment(path: Path, *, version: str, identity=None):
+    """부재나 손상이 확인된 경우에만 새 환경을 준비한다. 확인할 수 없으면 재개 지점을 지킨다."""
+    try:
+        if identity is not None and directory_identity(path) != identity:
+            return None
+        return inspect_environment(path, version=version)
+    except Problem as error:
+        if error.reason in ("file_not_found", "environment_damaged", "command_verification_failed"):
+            return None
+        raise
+
+
+def _check_installed_files(path, info, version, progress):
+    site = info.parent
+    # 파일을 모두 대조할 때까지 같은 설치 기록을 읽는다. 다른 프로젝트도 고지를 확인할 수 있다.
+    with (protected_directory(info),
+          protected_file(info / "METADATA", read_shared=True) as metadata,
+          protected_file(info / "RECORD", read_shared=True) as record):
+        fields = BytesParser().parsebytes(metadata.read())
+        if not fields["Name"] or not fields["Version"]:
+            raise Problem("environment_damaged", "설치한 패키지의 이름이나 버전 기록이 비어 있습니다.", 3)
+        if fields["Name"] != "oneploom" or fields["Version"] != version:
+            raise Problem("environment_version_changed", "설치된 명령의 버전이 확인할 배포와 다릅니다. 자동으로 바꾸지 않습니다.", 3)
+        rows, _ = _package_record(record, info)
+        known = set()
+        if progress is not None:
+            progress.update("설치 파일 확인", 0, len(rows))
+        for name, encoded, size in rows:
+            target = Path(os.path.abspath(site / name))
+            if not target.is_relative_to(path) or target in known:
+                raise Problem("environment_damaged", "설치 파일 목록에 중복되거나 환경 밖인 위치가 있습니다. 기존 파일을 보존해 주세요.", 3)
+            known.add(target)
+            observed = observe_file(target, read_shared=target.is_relative_to(site))
+            if encoded:
+                _check_record(observed, encoded, size)
+            elif target != info / "RECORD" and target.suffix != ".pyc":
+                raise Problem("environment_damaged", "내용을 대조할 수 없는 설치 항목이 있습니다. 기존 환경을 보존해 주세요.", 3)
+            if progress is not None:
+                progress.update("설치 파일 확인", len(known), len(rows))
 
 
 def inspect_environment(path: Path, *, version: str, prepare_cache=False, progress=None):
@@ -122,31 +174,7 @@ def inspect_environment(path: Path, *, version: str, prepare_cache=False, progre
             metadata = list(site.glob("oneploom-*.dist-info"))
             if len(metadata) != 1:
                 raise Problem("environment_damaged", "실행 환경의 명령 패키지를 확인하지 못했습니다. 공식 설치기의 command repair로 복구해 주세요.", 3)
-            info = metadata[0]
-            with protected_directory(info), protected_file(info / "METADATA") as stream:
-                fields = BytesParser().parsebytes(stream.read())
-            if fields["Name"] != "oneploom" or fields["Version"] != version:
-                raise Problem("environment_version_changed", "설치된 명령의 버전이 확인할 배포와 다릅니다. 자동으로 바꾸지 않습니다.", 3)
-            with protected_file(info / "RECORD") as stream:
-                rows = list(csv.reader(io.StringIO(stream.read().decode("utf-8"))))
-            known = set()
-            if progress is not None:
-                progress.update("설치 파일 확인", 0, len(rows))
-            for row in rows:
-                if len(row) != 3:
-                    raise Problem("environment_damaged", "설치 파일 목록이 올바르지 않습니다. 공식 관리 도구로 복구해 주세요.", 3)
-                name, encoded, size = row
-                target = Path(os.path.abspath(site / name))
-                if not target.is_relative_to(path) or target in known:
-                    raise Problem("environment_damaged", "설치 파일 목록에 중복되거나 환경 밖인 위치가 있습니다. 기존 파일을 보존해 주세요.", 3)
-                known.add(target)
-                observed = observe_file(target)
-                if encoded:
-                    _check_record(observed, encoded, size)
-                elif target != info / "RECORD" and target.suffix != ".pyc":
-                    raise Problem("environment_damaged", "내용을 대조할 수 없는 설치 항목이 있습니다. 기존 환경을 보존해 주세요.", 3)
-                if progress is not None:
-                    progress.update("설치 파일 확인", len(known), len(rows))
+            _check_installed_files(path, metadata[0], version, progress)
         if progress is not None:
             progress.complete()
         command = path / "Scripts" / "oneploom.exe"

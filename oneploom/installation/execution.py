@@ -15,7 +15,7 @@ from ..platforms.windows.ownership import directory_ownership
 from ..platforms.windows.paths import local_app_data
 from ..platforms.windows.security import private_directory
 from .cleanup import environment_inventory, remove_environment
-from .environment import inspect_environment, inspect_wheel, prepare_environment
+from .environment import inspect_environment, inspect_wheel, prepare_environment, reusable_environment
 from .files import observation, prepare_publication, publish_file
 from .registration import read_registration, registration_root
 from .planning import find_records
@@ -90,19 +90,17 @@ def _environment(journal, attempt, root, context, *, progress=None):
     if effects and effects[-1]["result"] is None:
         effect = effects[-1]
         path = root / effect["intent"]["relative"]
-        try:
-            if not effect["progress"] or directory_identity(path) != effect["progress"]["identity"]:
-                raise Problem("environment_unconfirmed", "환경 생성의 완료를 확인하지 못했습니다.", 3)
-            observed = inspect_environment(path, version=context["version"])
-        except (Problem, OSError):
-            # 미완성 환경은 수정/삭제하지 않는다. 다음 후보는 또 다른 최종 위치다.
-            journal.observe(effect["id"], result={"retained_incomplete": True})
-        else:
+        observed = None
+        if effect["progress"]:
+            observed = reusable_environment(path, version=context["version"], identity=effect["progress"]["identity"])
+        if observed is not None:
             # 끊긴 동안 추가된 파일을 새 소유 목록으로 만들지 않는다.
             journal.observe(effect["id"], result={"command": asdict(observed), "inventory": None})
             if progress is not None:
                 progress.complete()
             return path, observed
+        # 미완성 환경은 수정/삭제하지 않는다. 다음 후보는 또 다른 최종 위치다.
+        journal.observe(effect["id"], result={"retained_incomplete": True})
     relative = "envs/" + uuid.uuid4().hex
     effect = journal.prepare_effect(attempt, EffectKind.ENVIRONMENT, "environment:" + relative,
                                     {"relative": relative, "wheel": context["wheel_observation"], "version": context["version"]})

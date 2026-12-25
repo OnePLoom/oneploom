@@ -1,15 +1,21 @@
-from contextlib import chdir, redirect_stdout
+from contextlib import chdir, ExitStack, redirect_stdout
 from dataclasses import replace
 import io
 import json
 import os
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from oneploom.commands import management, update
 from oneploom.errors import Problem
 from oneploom.harness import bundle
+from oneploom.platforms.windows.files import protected_file
 from oneploom.updates import execution
+from tools.build_release import build_release
 from .fixtures import DOCS, EVIDENCE, UpdateFixture
 
 
@@ -25,6 +31,40 @@ class UpdateInputTests(unittest.TestCase):
                 with self.assertRaises(Problem) as caught:
                     management.parse_args(["update", *options])
                 self.assertEqual((caught.exception.code, caught.exception.reason), (2, "invalid_input"))
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 관리 ZIP")
+class ReleaseUpdateTests(UpdateFixture, unittest.TestCase):
+    def test_update_can_plan_a_missing_notice_while_another_project_reads_the_release(self):
+        from tests.installation.fixtures import make_wheel
+
+        # 이전 사본에는 설치기가 고지를 만든 기록이나 고지 파일이 없다.
+        notice = self.root / bundle.NOTICE
+        notice.parent.mkdir()
+        notice.write_bytes(bundle.notice(None))
+        with patch("oneploom.harness.installation.__version__", "0.9.0"):
+            self.install()
+        notice.unlink()
+        wheel = make_wheel(self.base)
+        archive = build_release(Path(__file__).resolve().parents[2], wheel, self.base / "dist")
+        manager = self.base / "manager"
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(manager)
+        before = self.files()
+        args = [sys.executable, "-I", "-B", "-X", "utf8", str(manager / "oneploom.py"),
+                "update", "--check", "--json", "--project", str(self.root)]
+        with ExitStack() as readers:
+            for name in ("release.json", "LICENSE", wheel.name, "lib/oneploom/_version.py", "oneploom.py"):
+                readers.enter_context(protected_file(manager / name, read_shared=True))
+            result = subprocess.run(args, cwd=self.base, capture_output=True, timeout=45)
+        plan = json.loads(result.stdout)
+        self.assertEqual((result.returncode, plan["status"]), (0, "available"))
+        self.assertEqual([change["path"] for change in plan["changes"]], [bundle.NOTICE])
+        with protected_file(manager / "LICENSE", write=True):
+            blocked = subprocess.run(args, cwd=self.base, capture_output=True, timeout=45)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertEqual(json.loads(blocked.stdout)["reason"], "file_busy")
+        self.assertEqual(self.files(), before)
 
 
 class ManagementFixture(UpdateFixture):
