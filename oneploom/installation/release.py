@@ -25,26 +25,28 @@ class Release:
 
 
 def read_notice():
-    """실행 중인 배포본에서 읽은 바이트만 전달한다. 대상 프로젝트에서는 찾지 않는다."""
+    """여러 프로젝트에서 같은 배포본을 읽을 수 있다. 대상 프로젝트에서는 원문을 찾지 않는다."""
     root = Path(__file__).resolve().parents[2]
     info = root / f"oneploom-{__version__}.dist-info"
     try:
         if root.name.casefold() == "lib" and (root.parent / "release.json").is_file():
-            _, manifest = read_observed_file(root.parent / "release.json")
+            _, manifest = read_observed_file(root.parent / "release.json", read_shared=True)
             expected = parse_json(manifest.decode("utf-8"))["files"]["LICENSE"]
-            observed, body = read_observed_file(root.parent / "LICENSE")
+            observed, body = read_observed_file(root.parent / "LICENSE", read_shared=True)
             if observed.sha256 != expected:
                 raise ValueError("license mismatch")
         elif root.name.casefold() == "site-packages" or info.is_dir():
             body = installed_notice(info)
         elif (root / "pyproject.toml").is_file():
-            _, body = read_observed_file(root / "LICENSE")
+            _, body = read_observed_file(root / "LICENSE", read_shared=True)
         else:
             raise ValueError("missing distribution")
         if not body.decode("utf-8").strip():
             raise ValueError("empty license")
         return body.replace(b"\r\n", b"\n")
     except (Problem, OSError, KeyError, TypeError, ValueError) as error:
+        if isinstance(error, Problem) and error.reason == "file_busy":
+            raise
         raise Problem("harness_notice_missing", "OnepLoom 배포본의 LICENSE를 확인할 수 없습니다. "
                       "같은 버전의 공식 ZIP을 다시 확인하거나 command repair로 명령을 복구해 주세요.", 3) from error
 

@@ -17,6 +17,7 @@ from oneploom.errors import Problem
 from oneploom.harness import bundle
 from oneploom.installation.release import load_release
 from oneploom.platforms.windows.environment import UserPath, read_user_path, with_command_path, write_user_path
+from oneploom.platforms.windows.files import protected_file
 from tests.installation.fixtures import RegistrationFixture
 from tools.build_release import build_release
 
@@ -165,10 +166,18 @@ class ManagementTests(RegistrationFixture, unittest.TestCase):
             archive.extractall(site)
         info = site / f"oneploom-{self.options['version']}.dist-info"
         original = bundle.notice(None)
-        for source, path in ((self.release / "lib", self.release / "LICENSE"), (site, info / "licenses/LICENSE")):
+        for source, record, path in (
+            (self.release / "lib", self.release / "release.json", self.release / "LICENSE"),
+            (site, info / "RECORD", info / "licenses/LICENSE"),
+        ):
             with self.subTest(source=source.name), patch("oneploom.installation.release.__file__",
                                                       str(source / "oneploom/installation/release.py")):
-                self.assertEqual(bundle.notice(None), original)
+                # 서로 다른 프로젝트에서 같은 설치본의 고지와 대조 자료를 동시에 읽을 수 있다.
+                with protected_file(record, read_shared=True), protected_file(path, read_shared=True):
+                    self.assertEqual(bundle.notice(None), original)
+                with protected_file(path, write=True), self.assertRaises(Problem) as locked:
+                    bundle.notice(None)
+                self.assertEqual(locked.exception.reason, "file_busy")
                 path.write_bytes(b"local replacement")
                 with self.assertRaises(Problem) as caught:
                     bundle.notice(None)

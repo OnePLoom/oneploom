@@ -103,14 +103,14 @@ def _check_record(observed, encoded, size):
 
 def installed_notice(info: Path):
     """프로젝트에 복사할 한 파일만 설치 당시의 RECORD와 대조한다."""
-    with protected_file(info / "RECORD") as stream:
+    with protected_file(info / "RECORD", read_shared=True) as stream:
         rows = csv.reader(io.StringIO(stream.read().decode("utf-8")))
         try:
             (_, encoded, size), = (row for row in rows if row and row[0] == f"{info.name}/licenses/LICENSE")
         except (csv.Error, ValueError) as error:
             raise Problem("environment_damaged", "설치한 고지의 원본 기록을 확인할 수 없습니다.", 3) from error
-    observed, body = read_observed_file(info / "licenses/LICENSE")
-    _check_record(observed, encoded, size)
+        observed, body = read_observed_file(info / "licenses/LICENSE", read_shared=True)
+        _check_record(observed, encoded, size)
     return body
 
 

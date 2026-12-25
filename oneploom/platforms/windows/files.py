@@ -633,18 +633,18 @@ def observe_file(path: Path) -> FileObservation:
     return observation
 
 
-def read_observed_file(path: Path) -> tuple[FileObservation, bytes]:
+def read_observed_file(path: Path, *, read_shared=False) -> tuple[FileObservation, bytes]:
     """목록처럼 본문 해석이 필요한 파일을 같은 보호 핸들로 읽고 관측과 함께 반환한다.
 
     전체 본문을 메모리에 보관한다. 큰 사본의 해시만 필요한 호출은 observe_file을
     사용한다. 본문을 다시 읽은 값도 해시/크기와 대조하며 경로를 다시 열지 않는다.
     """
-    return _observe_file(path, read_content=True)
+    return _observe_file(path, read_content=True, read_shared=read_shared)
 
 
-def _observe_file(path, *, read_content):
+def _observe_file(path, *, read_content, read_shared=False):
     try:
-        with protected_file(path) as stream:
+        with protected_file(path, read_shared=read_shared) as stream:
             observation, body = observe_stream(stream, path, read_content=read_content)
         return observation, body
     except OSError as error:
