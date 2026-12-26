@@ -18,6 +18,8 @@ class UpdateFixture(ConnectedFixture):
     def setUp(self):
         with patch("tests.projects.fixtures.task_plan", return_value=replace(task_plan(), request={"operation": "fixture"})):
             super().setUp()
+        # 실제 빌드 버전과 관계없이 이전 설치본에서 새 배포본으로 갱신한다.
+        self.enterContext(patch.object(installation, "__version__", "0.9.0"))
         (self.root / ".gitignore").write_text("/.oneploom/\n", encoding="utf8")
         (self.root / "AGENTS.md").write_bytes(b"# Team\r\n")
         self.release = Release(self.base, self.base / "test.whl", "a" * 64, "1.0.0")
