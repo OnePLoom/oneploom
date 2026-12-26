@@ -145,7 +145,8 @@ def parse_args(argv):
             mode.add_argument("--cancel", action="store_true", help="승인 후 중단된 정리의 남은 파일 보존")
             action.add_argument("--input", action="append", metavar="FILE|-", help="확인한 계획과 응답을 담은 UTF-8 JSON")
     followup = commands.add_parser("followup", help="프로젝트 복구 표시와 Codex 이벤트 처리", allow_abbrev=False)
-    followup.add_argument("mode", choices=("status", "mark", "pre-compact", "post-compact", "session-start"))
+    followup.add_argument("mode", choices=("list", "read", "create", "select", "check", "save", "finish", "recover",
+                                           "status", "mark", "pre-compact", "post-compact", "session-start"))
     followup.add_argument("--project", action="append", metavar="PATH", help="프로젝트 경로")
     followup.set_defaults(select=False, json=True)
     projects = commands.add_parser("projects", help="현재 Windows 계정의 프로젝트 목록 관리", allow_abbrev=False)

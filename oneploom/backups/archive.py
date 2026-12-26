@@ -119,7 +119,10 @@ def create(path, db_id):
     with inspect_database(path) as db:
         request = records.pending(db)
         files = contents.sources(db)
-    observations = contents.observe_sources(path.parent.parent, files)
+        required = contents.required_task_files(db, original=path.parent.parent)
+        if {ref.relative for ref in files if ref.required} != required:
+            raise _changed()
+    observations = contents.observe_sources(path.parent.parent, files, original=True)
     with protected_directory(path.parent / "backups", create=request is None):
         if request is None:
             identifier = uuid4().hex

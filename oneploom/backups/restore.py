@@ -24,6 +24,7 @@ def _restore(folder, work, restore, manifest, request, db_id, project_id):
         if snapshot["source"]["db_id"] != db_id or snapshot["source"]["project_id"] != project_id:
             raise _mismatch()
         files = contents.sources(db)
+        required = contents.required_task_files(db)
 
     # 목적지는 복구 전용 상대경로만 사용한다. 목록의 original_path는 실행 지시가 아니다.
     inputs = contents.observe_sources(folder / "files", files)
@@ -34,6 +35,8 @@ def _restore(folder, work, restore, manifest, request, db_id, project_id):
             restore(folder / "files" / relative, relative, observed)
 
     actual = contents.observe_sources(work, files)
+    if required != {path for path, saved_file in actual.items() if path.startswith("followup/") and saved_file}:
+        raise _mismatch()
     if (contents.manifest_body(request, snapshot, files, actual, restored) != manifest.body
             or observe_file(work / "state/state.db") != restored or observe_file(database) != saved
             or contents.observe_sources(folder / "files", files) != inputs):

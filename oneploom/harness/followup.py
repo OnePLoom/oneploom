@@ -16,6 +16,9 @@ def run(root, mode):
         namespace = {"__name__": "oneploom_project_followup", "__file__": str(path)}
         exec(code, namespace)
         handler = namespace.get("main")
+        if mode not in ("status", "mark", "session-start", "pre-compact", "post-compact") and namespace.get("TASK_RESUME") != 1:
+            raise Problem("followup_handler_incompatible", "팀의 복구 처리기에서 작업 전환을 확인할 수 없습니다. "
+                          "현재 기록을 유지하고 새 처리기와 팀 지침을 대조하세요.", 3)
         if not callable(handler):
             raise Problem("followup_script_invalid", "프로젝트 복구 처리기에 main(mode, root) 진입이 없습니다. 사용자 변경을 확인해 주세요.", 3)
         result = handler(mode, root)

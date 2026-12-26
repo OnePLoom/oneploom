@@ -9,7 +9,9 @@ from oneploom.harness import bundle
 
 class BundleTests(unittest.TestCase):
     def test_backup_cleanup_skill_separates_preview_and_explicit_input(self):
-        body = bundle.assets()[".agents/skills/oneploom-followup/SKILL.md"].decode()
+        files = bundle.assets()
+        self.assertIn("(references/backup.md)", files[bundle.BASE_SKILLS["followup"]].decode())
+        body = files[".agents/skills/oneploom-followup/references/backup.md"].decode()
         check, apply, review, confirm = [parse_args(shlex.split(line.replace("ID", "a" * 32))[1:])
                         for line in body.splitlines() if line.startswith("oneploom backup cleanup ")]
         self.assertTrue(check.check and check.json and not check.apply)

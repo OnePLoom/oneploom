@@ -12,7 +12,8 @@ SKILLS = ("connect", "docs", "write-tests", "verify", "retry", "runbook", "follo
 BASE_SKILLS = {role: f".agents/skills/oneploom-{role}/SKILL.md" for role in SKILLS}
 GIT_SKILLS = {role: f".agents/skills/oneploom-{role}/SKILL.md" for role in ("issue", "commit", "pr")}
 EXPLAINER = ".agents/skills/oneploom-explain/SKILL.md"
-BASE_FILES = frozenset((*BASE_SKILLS.values(), FOLLOWUP_HANDLER))
+BACKUP_GUIDE = ".agents/skills/oneploom-followup/references/backup.md"
+BASE_FILES = frozenset((*BASE_SKILLS.values(), FOLLOWUP_HANDLER, BACKUP_GUIDE))
 ALL_FILES = BASE_FILES.union(GIT_SKILLS.values(), (EXPLAINER,))
 NOTICE = "oneploom/LICENSE"
 BEGIN = "<!-- oneploom:begin -->"
@@ -50,6 +51,7 @@ def assets(*, explainers=False, git=False):
     if explainers:
         result[EXPLAINER] = (source / "skills/explain.md").read_bytes()
     result[FOLLOWUP_HANDLER] = (source / "followup.py").read_bytes()
+    result[BACKUP_GUIDE] = (source / "backup.md").read_bytes()
     return result
 
 

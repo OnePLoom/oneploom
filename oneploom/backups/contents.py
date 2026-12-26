@@ -6,8 +6,10 @@ from pathlib import PureWindowsPath
 import re
 
 from ..errors import Problem
+from ..followup.catalog import read_catalog, task_path
+from ..followup.workspace import observe_record
 from ..plans.validation import json_object
-from ..platforms.windows.files import FileObservation, observe_file
+from ..platforms.windows.files import FileObservation, directory_identity, observe_file, protected_file
 from ..platforms.windows.paths import windows_path
 from ..projects.layout import LOCAL_DIRECTORY
 from ..state.manifest import BackupPresence, BackupRoot
@@ -19,6 +21,8 @@ class Source:
     role: str
     artifact_id: str | None = None
     sha256: str | None = None
+    required: bool = False
+    generated_stamp: str | None = None
 
     def entry(self, observed):
         artifact = self.artifact_id is not None
@@ -54,8 +58,18 @@ def _artifact_path(path, role, plan, attempt):
 def sources(db):
     if db.execute("SELECT 1 FROM file_edits WHERE result_json IS NULL LIMIT 1").fetchone():
         raise Problem("backup_edit_pending", "저장 중인 파일이 있습니다. 원래 파일 저장을 마친 뒤 다시 백업하세요.", 3)
-    files = [Source("followup/active.md", "active"), Source("followup/scope.json", "scope"),
-             Source("followup/precompact.json", "precompact")]
+    catalog = read_catalog(db, None)
+    if catalog.pending:
+        raise Problem("backup_followup_pending", "진행 메모를 저장하다 멈췄습니다. 중단된 작업을 먼저 확인한 뒤 백업하세요.", 3)
+    files = []
+    if catalog.index_stamp:
+        files.append(Source("followup/active.md", "task_index", required=True, generated_stamp=catalog.index_stamp))
+    for task in catalog.tasks.values():
+        folder = "followup/" + task.folder
+        files.extend([Source(folder + "active.md", "active", required=True),
+                      Source(folder + "scope.json", "scope", required=True)])
+        if compact := task.files.get("precompact.json"):
+            files.append(Source(folder + "precompact.json", "precompact", required=True, generated_stamp=compact))
     rows = db.execute(
         "SELECT id,role,root,path,sha256,plan_id,attempt_id FROM artifacts a "
         "WHERE NOT EXISTS (SELECT 1 FROM retired_artifacts r WHERE r.id=a.id) ORDER BY id")
@@ -68,7 +82,24 @@ def sources(db):
     return files
 
 
-def observe_sources(local, files):
+def required_task_files(db, *, original=None):
+    """복사 목록과 독립적으로 DB의 미완료 작업 각각에 필요한 실물을 대조한다."""
+    required = set()
+    rows = db.execute("SELECT id,at_root,json_extract(files_json,'$.directory'),"
+                      """json_extract(files_json,'$."precompact.json"') FROM followup_tasks""")
+    for key, main, identity, compact in rows:
+        folder = "followup/" + ("" if main else task_path(key))
+        if original and directory_identity(original / folder) != identity:
+            raise Problem("backup_reference_changed", "작업 폴더가 바뀌었습니다. 기존 기록을 먼저 확인하세요.", 3)
+        required.update((folder + "active.md", folder + "scope.json"))
+        if compact:
+            required.add(folder + "precompact.json")
+    if db.execute("SELECT 1 FROM followup_registry WHERE index_stamp IS NOT NULL").fetchone():
+        required.add("followup/active.md")
+    return required
+
+
+def observe_sources(local, files, *, original=False):
     observations = {}
     names = set()
     identities = set()
@@ -79,7 +110,17 @@ def observe_sources(local, files):
         if ref.relative not in observations:
             names.add(name)
             try:
-                value = observe_file(local / ref.relative)
+                path = local / ref.relative
+                if original and ref.generated_stamp:
+                    # 원본을 복사하기 전에 등록한 파일인지 확인한다. 복원한 사본은 별도 파일이다.
+                    with protected_file(path) as stream:
+                        record = observe_record(stream, path)
+                    if record.stamp != ref.generated_stamp:
+                        raise Problem("backup_reference_changed", f"{ref.relative} 파일이 등록 당시와 다릅니다. "
+                                      "바뀐 파일을 보존하고 원래 기록을 확인한 뒤 다시 백업하세요.", 3)
+                    value = record.observation
+                else:
+                    value = observe_file(path)
             except Problem as error:
                 if error.reason != "file_not_found":
                     raise
@@ -90,7 +131,8 @@ def observe_sources(local, files):
                 identities.add(value.file_id)
             observations[ref.relative] = value
         item = observations[ref.relative]
-        if ref.artifact_id is not None and (item is None or item.sha256 != ref.sha256):
+        if ((ref.required and (item is None or not item.size))
+                or ref.artifact_id is not None and (item is None or item.sha256 != ref.sha256)):
             raise Problem("backup_reference_changed", "DB가 참조하는 복구 파일이 없거나 내용이 다릅니다. "
                           "원래 작업의 보존본을 확인한 뒤 다시 백업하세요.", 3)
     return observations

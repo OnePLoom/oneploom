@@ -107,7 +107,7 @@ def settings(before, config):
         raise Problem("hooks_invalid", "기존 Codex 훅의 JSON과 TOML 형식을 확인해 주세요. 원본은 유지합니다.", 3) from error
 
 
-def missing(registered):
+def missing(registered, *, owned=()):
     """각 조건에 대해 하나의 복구 명령만 허용하고, 미등록 조건만 한 그룹으로 묶는다."""
     additions = {}
     for event, (pattern, mode) in HOOKS.items():
@@ -119,7 +119,8 @@ def missing(registered):
                 raise conflict(event, f"{', '.join(sorted(overlap))}에서 같은 복구가 두 번 실행됩니다.")
             covered.update(current)
         gaps = [case for case in pattern.split("|") if case not in covered]
-        if gaps:
+        # 압축 후 안내는 SessionStart(compact)가 맡는다. 기존 설치나 팀의 PostCompact는 계속 검증한다.
+        if gaps and (event != "PostCompact" or event in owned):
             additions[event] = {"matcher": "|".join(gaps),
                                 "hooks": [{"type": "command", "command": "oneploom followup " + mode}]}
     return additions
