@@ -8,10 +8,15 @@ import os
 import subprocess
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from oneploom.backups import archive, contents, records, restore, workspace
 from oneploom.cli import main
 from oneploom.errors import Problem
+from oneploom.followup import workspace as followup
+from oneploom.followup.catalog import session_key
+from oneploom.followup.observation import observe
+from oneploom.followup.requests import run
 from oneploom.harness import installation
 from oneploom.projects.loading import load_connection
 from oneploom.state.database import inspect_database
@@ -109,6 +114,25 @@ class ProjectBackupTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual([b["id"] for b in self.invoke("list")["backups"]], [valid])
         after = self.invoke("create")
         self.assertEqual(self.invoke("verify", after["id"])["file_count"], 6)
+
+    def test_review_keeps_the_registered_index_and_compaction_available_to_backup(self):
+        # 두 번째 작업이 생겨서 메모가 분리되고 입구에는 목록이 남았다.
+        key = session_key(str(uuid4()))
+        first = register_task(self.root, "첫 작업", compact=True, session=key)
+        register_task(self.root, "두 번째 작업")
+        folder = self.context / "tasks" / first["id"]
+        originals = {p: p.read_bytes() for p in (self.active, folder / "precompact.json")}
+        access = followup.file_access
+        with patch.object(followup, "file_access", lambda f: access(f) + "(A;;GR;;;SY)"):
+            self.assertEqual(self.invoke("create", code=3)["reason"], "backup_access_changed")
+            store = followup.Workspace(self.root)
+            ref = run(store, key, "read", {})["ref"]
+            observe(store, store.load(key, selected_only=True), "mark", {"ref": ref})
+            saved = self.invoke("create")["id"]
+            self.assertEqual(self.invoke("verify", saved)["id"], saved)
+            for path, data in originals.items():
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual((self.archives / saved / "files" / path.relative_to(self.state.parent)).read_bytes(), data)
 
     def test_replacing_a_single_task_directory_cannot_substitute_its_contents(self):
         register_task(self.root, "첫 작업")

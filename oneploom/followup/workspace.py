@@ -2,7 +2,9 @@
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 import hashlib
+import re
 
 from ..errors import Problem
 from ..platforms.windows.files import (candidate_file, directory_identity, observe_file, observe_stream,
@@ -22,17 +24,44 @@ from .catalog import changed, digest, read_catalog, task_path
 
 @dataclass(frozen=True)
 class Record:
-    stamp: str | None = None
+    identity: str | None = None
     access: str | None = None
     body: bytes | None = None
     observation: object = None
+
+    def stamp_for(self, sha256):
+        """파일, 소유자와 본문의 대응은 접근 규칙이 달라져도 대조할 수 있게 둔다."""
+        return f"{digest(self.identity, sha256)}:{self.access}"
+
+    @cached_property
+    def stamp(self):
+        return self.stamp_for(self.observation.sha256) if self.observation else None
+
+    @property
+    def source(self):
+        return self.stamp.partition(":")[0] if self.observation else None
+
+    def same_source(self, registered):
+        if not self.observation or not isinstance(registered, str):
+            return False
+        if registered == self.stamp:
+            return True
+        source, _, access = registered.partition(":")
+        return source == self.source and re.fullmatch("[0-9a-f]{64}", access) is not None
+
+    def access_changed(self, registered):
+        return registered != self.stamp and self.same_source(registered)
 
 
 def observe_record(stream, path, *, body=False):
     """같은 핸들에서 기록의 식별 정보, 내용과 접근 권한을 확인한다."""
     actual, data = observe_stream(stream, path, read_content=body)
-    access = digest(file_access(stream))
-    return Record(digest(actual.file_id, actual.sha256, access), access, data, actual)
+    security = file_access(stream)
+    # file_access는 소유자(O)와 접근 규칙(D)만 담은 Windows 보안 설명을 반환한다.
+    owner = security.partition("D:")[0]
+    if not owner.startswith("O:") or len(owner) == 2:
+        raise Problem("state_protection_failed", "기록의 소유자를 확인하지 못했습니다.", 3)
+    return Record(digest(actual.file_id, owner), digest(security), data, actual)
 
 
 class Workspace:
@@ -161,7 +190,7 @@ class Workspace:
         reserved[name] = blank.stamp
         if access is not None and access != blank.access:
             raise Problem("followup_access_changed", "기존 기록과 접근 권한이 달라 저장하지 않았습니다. 원본을 확인하세요.", 3)
-        expected = digest(blank.observation.file_id, hashlib.sha256(data).hexdigest(), blank.access)
+        expected = blank.stamp_for(hashlib.sha256(data).hexdigest())
         return blank.stamp, expected, lambda: write_verified(stream, path, data)
 
     def move(self, source, target, expected):

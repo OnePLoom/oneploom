@@ -11,10 +11,10 @@ from oneploom.platforms.windows.ownership import directory_ownership
 from oneploom.projects.exclusion import protected_state_exclusion
 
 
-def register_task(root, note, *, status="open", scope=None, compact=False):
+def register_task(root, note, *, status="open", scope=None, compact=False, session=None):
     with protected_root(root), directory_ownership(root), protected_state_exclusion(root):
         store = Workspace(root)
-        session = session_key(str(uuid4()))
+        session = session or session_key(str(uuid4()))
         base = requests.run(store, session, "list", {})["base"]
         task = requests.run(store, session, "create", {"base": base, "title": "검증", "status": status,
                                                        "note": note, "scope": scope or {}})

@@ -115,6 +115,9 @@ def observe_sources(local, files, *, original=False):
                     # 원본을 복사하기 전에 등록한 파일인지 확인한다. 복원한 사본은 별도 파일이다.
                     with protected_file(path) as stream:
                         record = observe_record(stream, path)
+                    if record.access_changed(ref.generated_stamp):
+                        raise Problem("backup_access_changed", f"{ref.relative}의 접근 조건이 달라졌습니다. "
+                                      "기존 작업에서 허용된 범위와 현재 파일을 다시 확인한 뒤 백업하세요.", 3)
                     if record.stamp != ref.generated_stamp:
                         raise Problem("backup_reference_changed", f"{ref.relative} 파일이 등록 당시와 다릅니다. "
                                       "바뀐 파일을 보존하고 원래 기록을 확인한 뒤 다시 백업하세요.", 3)
