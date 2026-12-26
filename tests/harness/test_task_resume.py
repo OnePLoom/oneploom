@@ -192,14 +192,92 @@ class TaskResumeTests(TaskFixture, unittest.TestCase):
         self.assertTrue(self.call("check", ref=first["ref"])["shared"])
         self.assertNotEqual(self.call("read")["role_key"], observer["role_key"])
         new = self.call("save", session=self.b, ref=observer["ref"], status="waiting", note="수정과 게시 보류")
+        self.assertEqual(new["question"], "ask_once")
         with self.assertRaises(Problem):
             self.call("check", ref=first["ref"])
+        with self.assertRaises(Problem):
+            self.call("save", ref=first["ref"], status="waiting")
+        self.assertEqual(self.call("read")["question"], "do_not_ask")
         with self.assertRaises(Problem):
             self.call("save", ref=new["ref"], note="다른 창")
         self.call("finish", ref=new["ref"], session=self.b)
         self.assertIsNone(self.call("list")["current"])
         with self.assertRaises(Problem):
             self.call("save", ref=first["ref"], note="이전 상태")
+
+    def test_a_question_belongs_to_the_transition_not_the_window_or_wording(self):
+        first = self.create("공동 검토", "변경 범위 결정 전", status="waiting")
+        self.assertEqual(first["question"], "ask_once")
+        self.assertEqual(self.call("list")["tasks"][0]["question"], "do_not_ask")
+        second = self.select(first["id"], session=self.b)
+        self.assertEqual(second["question"], "do_not_ask")
+        repeat = self.call("save", session=self.b, ref=second["ref"], status="waiting", note="범위를 정할 때까지 대기")
+        self.assertEqual(repeat["question"], "do_not_ask")
+        self.assertEqual(self.call("save", session=self.b, ref=repeat["ref"], status="waiting"), repeat)
+        resumed = self.call("read")
+        self.assertEqual(resumed["question"], "do_not_ask")
+        answered = self.call("save", ref=resumed["ref"], status="open", note="범위 확인함")
+        self.assertNotIn("question", answered)
+        other = self.call("save", ref=answered["ref"], status="waiting", note="새 결정 필요")
+        self.assertEqual(other["question"], "ask_once")
+
+    def test_status_keeps_both_baselines_when_files_change_across_compaction(self):
+        self.create("검토", "다음 확인", scope={"code": ["source"], "wiki": ["rule.md"]})
+        source, rule = self.root / "source", self.old / "rule.md"
+        source.write_bytes(b"original")
+        self.call("mark")
+        source.write_bytes(b"edit")
+        self.compact(self.a)
+        same = self.call("status")
+        self.assertTrue(same["unchanged"])
+        self.assertEqual(same["changed"], ["code:source"])
+        self.assertNotIn("changed_since_precompact", same)
+        rule.write_bytes(b"new")
+        with patch.object(workspace, "observe_file", wraps=workspace.observe_file) as watched:
+            both = self.call("status")
+            self.assertEqual(watched.call_count, 2)
+        self.assertEqual(both["changed"], ["code:source", "wiki:rule.md"])
+        self.assertEqual(both["changed_since_precompact"], ["wiki:rule.md"])
+        source.write_bytes(b"original")
+        rule.unlink()
+        reverted = self.call("status")
+        self.assertFalse(reverted["unchanged"])
+        self.assertNotIn("changed", reverted)
+        self.assertEqual(reverted["changed_since_precompact"], ["code:source"])
+        self.call("mark")
+        self.assertEqual(self.call("status"), {"status": "current"})
+
+    def test_replacing_a_scope_does_not_repeat_the_withdrawn_names(self):
+        task = self.create("검토", "처음", scope={"code": ["previous"]})
+        self.call("mark")
+        (self.root / "previous").write_bytes(b"data")
+        self.compact(self.a)
+        self.call("save", ref=task["ref"], scope={"code": ["next"]})
+        result = self.call("status")
+        self.assertEqual(result["changed"], ["code:next", "scope.json"])
+        self.assertEqual(result["changed_since_precompact"], result["changed"])
+        self.assertNotIn("previous", str(result))
+
+    def test_observing_a_previous_revision_cannot_open_a_replaced_scope(self):
+        first = self.create("검토", "첫 입력", scope={"code": ["first"]})
+        other = self.select(first["id"], session=self.b)
+        self.call("save", session=self.b, ref=other["ref"], scope={"code": ["later"]})
+        with patch.object(workspace, "observe_file", wraps=workspace.observe_file) as watched:
+            for mode in ("status", "mark"):
+                with self.subTest(mode=mode):
+                    with self.assertRaises(Problem) as stale:
+                        self.call(mode, ref=first["ref"])
+                    self.assertEqual(stale.exception.reason, "followup_changed")
+                    with self.assertRaises(Problem):
+                        self.call(mode, ref=None)
+                    with self.assertRaises(Problem):
+                        self.call(mode, revision=first["ref"])
+            watched.assert_not_called()
+        self.assertFalse((self.folder / "marker.json").exists())
+        latest = self.call("read")
+        self.assertEqual(latest["scope"], {"code": ["later"]})
+        self.call("mark", ref=latest["ref"])
+        self.assertEqual(self.call("status", ref=latest["ref"]), {"status": "current"})
 
     def test_repeated_observation_does_not_rewrite_an_unchanged_snapshot(self):
         self.create("작업", "확인", scope={"code": ["input", "input"]})
@@ -210,7 +288,10 @@ class TaskResumeTests(TaskFixture, unittest.TestCase):
         self.compact(self.a)
         self.assertEqual(self.call("list"), original)
         (self.root / "input").write_bytes(b"data")
-        self.assertEqual(self.call("status")["changed"], ["code:input"])
+        state = self.call("status")
+        self.assertTrue(state["unmarked"])
+        self.assertNotIn("changed", state)
+        self.assertEqual(state["changed_since_precompact"], ["code:input"])
         self.call("mark")
         self.assertEqual(self.call("status"), {"status": "current"})
         self.assertEqual(self.compact(self.a), {"continue": True})

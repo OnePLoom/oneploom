@@ -83,13 +83,13 @@ def _result(mode, root, data):
             return inactive
         if mode == "pre-compact" and not catalog.selection.accepts(data):
             return inactive
-        return observe(store, catalog, mode)
+        return observe(store, catalog, mode, None if event else data)
 
 
 def main(mode, root):
     if mode not in EVENTS | requests.MODES | {"status", "mark"}:
         raise invalid()
-    data = {} if mode in {"list", "mark", "status", "post-compact"} else _input()
+    data = {} if mode in {"list", "post-compact"} else _input()
     result = _result(mode, root, data)
     print(json.dumps(result, ensure_ascii=False))
     return 0
