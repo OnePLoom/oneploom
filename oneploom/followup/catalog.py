@@ -106,6 +106,7 @@ class Catalog:
     selection: Selection | None
     pending: dict | None
     other_selections: frozenset[str] = frozenset()
+    active_visits: frozenset[str] = frozenset()
 
     @property
     def current(self):
@@ -153,11 +154,14 @@ def read_catalog(db, session, *, selected_only=False):
     if row and row[1] not in tasks:
         raise invalid()
     others = frozenset()
-    if session and not selected_only:
+    visits = frozenset()
+    if selected_only and row:
+        visits = frozenset(v for v, in db.execute("SELECT visit FROM followup_sessions WHERE task_id=?", (row[1],)))
+    elif session and not selected_only:
         others = frozenset(t for t, in db.execute("SELECT DISTINCT task_id FROM followup_sessions WHERE session_key<>?",
                                                   (session,)))
     return Catalog(*state[:3], tasks, Selection(*row) if row else None,
-                   json.loads(state[3]) if state[3] else None, others)
+                   json.loads(state[3]) if state[3] else None, others, visits)
 
 
 def record_pending(db, previous, pending):

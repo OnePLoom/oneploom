@@ -21,22 +21,34 @@ def _observe(store, task, items):
     return {"project_identity": store.identity, "wiki_identity": task.wiki_identity, "files": files}
 
 
-def _saved(store, task, name, visit, now):
+def _saved(store, task, name, visits):
+    """공유 메모와 달리 확인과 압축은 각 창에서 현재 선택한 동안만 유효하다."""
     item = store.inspect(task.folder + name, body=True)
     if not item.stamp or item.stamp != task.files.get(name):
         return item, {}
     try:
         data = json.loads(item.body)
-        if (isinstance(data, dict) and type(data.get("recorded_at")) in (int, float)
-                and 0 < data["recorded_at"] <= now and data.get("visit") == visit
-                and isinstance(data.get("observation"), dict)
-                and data["observation"].get("project_identity") == store.identity
-                and data["observation"].get("wiki_identity") == task.wiki_identity
-                and isinstance(data["observation"].get("files"), dict)):
-            return item, data
     except (ValueError, RecursionError):
-        pass
-    return item, {}
+        return item, {}
+    if not isinstance(data, dict) or not isinstance(data.get("visits"), dict):
+        return item, {}
+    snapshots = {}
+    for visit, record in data["visits"].items():
+        if visit not in visits or not isinstance(record, dict):
+            continue
+        when, order, observation = record.get("recorded_at"), record.get("order"), record.get("observation")
+        if (type(when) in (int, float) and when > 0 and type(order) is int and order > 0
+                and isinstance(observation, dict)
+                and observation.get("project_identity") == store.identity
+                and observation.get("wiki_identity") == task.wiki_identity
+                and isinstance(observation.get("files"), dict)):
+            snapshots[visit] = record
+    return item, snapshots
+
+
+def _recent(snapshot, current, now):
+    return (snapshot.get("observation") == current
+            and 0 <= now - snapshot["recorded_at"] <= MARKER_LIFETIME_SECONDS)
 
 
 def _status(current, checked, compact, fresh):
@@ -66,31 +78,33 @@ def observe(store, catalog, mode, data=None):
         require_reference(store, catalog, task, items, data["ref"])
     current = _observe(store, task, items)
     now = time.time()
-    marker, checked = _saved(store, task, "marker.json", visit, now)
-    fresh = (now - checked.get("recorded_at", 0) <= MARKER_LIFETIME_SECONDS
-             and checked.get("observation") == current)
-    previous, compact = store.missing, {}
+    marker, checks = _saved(store, task, "marker.json", catalog.active_visits)
+    checked = checks.get(visit, {})
+    fresh = _recent(checked, current, now)
+    previous, compactions, compact = store.missing, {}, {}
     if task.files.get("precompact.json") or (mode == "pre-compact" and not fresh):
-        previous, compact = _saved(store, task, "precompact.json", visit, now)
-        if compact and compact["recorded_at"] <= checked.get("recorded_at", 0):
+        previous, compactions = _saved(store, task, "precompact.json", catalog.active_visits)
+        compact = compactions.get(visit, {})
+        if compact and compact["order"] <= checked.get("order", 0):
             compact = {}
     if mode == "status":
         return _status(current, checked, compact, fresh)
     if mode == "mark":
-        name, old = "marker.json", marker
+        name, old, snapshots = "marker.json", marker, checks
         if fresh and not compact:
             return {"status": "marked"}
         if _observe(store, task, items) != current:
             raise changed()
     else:
-        name, old = "precompact.json", previous
-        latest = compact or checked
-        if (latest.get("observation") == current
-                and now - latest["recorded_at"] <= MARKER_LIFETIME_SECONDS):
+        name, old, snapshots = "precompact.json", previous, compactions
+        if _recent(compact or checked, current, now):
             return {"continue": True}
     if old.stamp and old.stamp != task.files.get(name):
         raise changed()
-    data = json.dumps({"recorded_at": now, "visit": visit, "observation": current}, ensure_ascii=False).encode()
+    # 같은 선택의 저장은 직렬로 확정된다. 시각이 같거나 조정돼도 두 기록의 순서를 잃지 않는다.
+    order = (compact or checked).get("order", 0) + 1
+    snapshots[visit] = {"order": order, "recorded_at": now, "observation": current}
+    data = json.dumps({"visits": snapshots}, ensure_ascii=False).encode()
     batch = Batch(store, catalog)
     batch.watch(task, items)
     batch.write(task.folder + name, old, data)
