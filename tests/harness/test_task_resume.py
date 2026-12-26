@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import time
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -104,9 +105,9 @@ class TaskResumeTests(TaskFixture, unittest.TestCase):
         self.assertEqual(self.call("read", session=self.b)["note"], "조사만 진행")
         self.assertEqual(self.call("session-start", **self.event(agent_type="subagent")), {"continue": True})
         self.compact(self.a)
-        observation = json.loads((left / "precompact.json").read_bytes())["observation"]["files"]
-        self.assertIn("code:a.txt", observation)
-        self.assertNotIn("wiki:b.md", observation)
+        snapshot, = json.loads((left / "precompact.json").read_bytes())["visits"].values()
+        self.assertIn("code:a.txt", snapshot["observation"]["files"])
+        self.assertNotIn("wiki:b.md", snapshot["observation"]["files"])
         self.assertFalse((right / "precompact.json").exists())
         self.assertEqual(self.call("read")["status"], "waiting")
         self.call("finish", ref=self.call("read")["ref"])
@@ -257,6 +258,83 @@ class TaskResumeTests(TaskFixture, unittest.TestCase):
         self.assertEqual(result["changed"], ["code:next", "scope.json"])
         self.assertEqual(result["changed_since_precompact"], result["changed"])
         self.assertNotIn("previous", str(result))
+
+    def test_shared_task_keeps_independent_checks_and_compactions(self):
+        task = self.create("검토", "공통 제한", scope={"code": ["source"], "wiki": ["rule.md"]})
+        self.select(task["id"], session=self.b)
+        source, rule = self.root / "source", self.old / "rule.md"
+        source.write_bytes(b"original")
+        self.call("mark")
+        source.write_bytes(b"edit")
+        self.compact(self.a)
+        self.call("mark", session=self.b)
+        rule.write_bytes(b"new")
+        self.compact(self.b)
+
+        left = self.call("status")
+        self.assertEqual(left["changed"], ["code:source", "wiki:rule.md"])
+        self.assertEqual(left["changed_since_precompact"], ["wiki:rule.md"])
+        right = self.call("status", session=self.b)
+        self.assertEqual(right["changed"], ["wiki:rule.md"])
+        self.assertTrue(right["unchanged"])
+        self.call("mark", session=self.b)
+        self.assertEqual(self.call("status", session=self.b), {"status": "current"})
+        self.assertEqual(self.call("status"), left)
+
+        source.write_bytes(b"original")
+        rule.unlink()
+        reverted = self.call("status")
+        self.assertNotIn("changed", reverted)
+        self.assertEqual(reverted["changed_since_precompact"], ["code:source"])
+        self.assertEqual(self.call("status", session=self.b)["changed"], ["code:source", "wiki:rule.md"])
+
+    def test_clock_changes_do_not_order_or_discard_another_windows_observations(self):
+        task = self.create("공통", "검토", scope={"code": ["source"]})
+        self.select(task["id"], session=self.b)
+        source = self.root / "source"
+        now = time.time()
+        with patch("oneploom.followup.observation.time.time", return_value=now):
+            self.call("mark")
+            source.write_bytes(b"edit")
+            self.compact(self.a)
+            self.assertTrue(self.call("status")["unchanged"])
+        with patch("oneploom.followup.observation.time.time", return_value=now - 60):
+            self.call("mark", session=self.b)
+            source.write_bytes(b"later")
+            self.compact(self.b)
+            state = self.call("status")
+            self.assertEqual(state["changed"], ["code:source"])
+            self.assertEqual(state["changed_since_precompact"], ["code:source"])
+            self.call("mark")
+            self.assertEqual(self.call("status"), {"status": "current"})
+            self.assertTrue(self.call("status", session=self.b)["unchanged"])
+
+    def test_returning_to_a_shared_task_drops_only_the_abandoned_visit(self):
+        task = self.create("공통", "미결", scope={"code": ["source"]})
+        other = self.create("별개", "독립")
+        self.select(task["id"])
+        self.select(task["id"], session=self.b)
+        for session in (self.a, self.b):
+            self.call("mark", session=session)
+        source = self.root / "source"
+        source.write_bytes(b"edit")
+        for session in (self.a, self.b):
+            self.compact(session)
+        before = self.call("status", session=self.b)
+        self.select(other["id"])
+        self.select(task["id"])
+        self.assertEqual(self.call("status"), {"status": "stale", "unmarked": True})
+        self.assertEqual(self.call("status", session=self.b), before)
+        self.call("mark")
+        source.write_bytes(b"next")
+        self.compact(self.a)
+        self.assertTrue(self.call("status")["unchanged"])
+        self.assertEqual(self.call("status", session=self.b)["changed_since_precompact"], ["code:source"])
+        for name in ("marker.json", "precompact.json"):
+            data = (self.folder / "tasks" / task["id"] / name).read_text(encoding="utf-8")
+            self.assertEqual(len(json.loads(data)["visits"]), 2)
+            self.assertNotIn(self.a, data)
+            self.assertNotIn(self.b, data)
 
     def test_observing_a_previous_revision_cannot_open_a_replaced_scope(self):
         first = self.create("검토", "첫 입력", scope={"code": ["first"]})

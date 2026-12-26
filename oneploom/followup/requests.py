@@ -213,6 +213,14 @@ def _fields(mode, data):
     return data
 
 
+def _committed(response, previous, task):
+    """대기를 처음 확정한 호출만 질문한다. 이후 조회는 이미 확정된 보류를 보여 준다."""
+    if task.status == "waiting" and (previous is None or previous.status != "waiting"):
+        response.update(id=task.id, question="ask_once",
+                        next="이 작업의 보류를 풀려면 어떤 결정이 필요한지 이번 답변에서 한 번 질문하세요.")
+    return response
+
+
 def run(store, session, mode, data):
     data = _fields(mode, data)
     catalog = store.load(session)
@@ -231,7 +239,12 @@ def run(store, session, mode, data):
     if mode == "recover":
         if not pending or data["action"] not in ("continue", "cancel") or not session:
             raise invalid()
-        return complete(store, catalog, cancel=data["action"] == "cancel")
+        result = complete(store, catalog, cancel=data["action"] == "cancel")
+        if pending["phase"] == "prepared" and result["status"] == "applied" and pending["mode"] in ("create", "save"):
+            # 저장을 마친 창이 원래 창과 다를 수 있다. 이 창의 선택은 건드리지 않는다.
+            key = pending["task"]
+            return _committed(result, catalog.tasks.get(key), store.load(session).tasks[key])
+        return result
     key = data.get("id", catalog.current)
     if pending and (mode != "read" or key in (pending["task"], pending["from"])
                     or key in pending["folders"] or catalog.tasks.get(key) and catalog.tasks[key].at_root):
@@ -268,10 +281,4 @@ def run(store, session, mode, data):
     if mode == "finish":
         return {"status": "closed", "kept": keep}
     response = _describe(store, result, key, body=mode == "select")
-    # 같은 판본을 읽은 여러 창 중 대기 전환을 확정한 호출만 질문한다.
-    previous = catalog.tasks.get(key)
-    if (mode in ("create", "save") and response["status"] == "waiting"
-            and (previous is None or previous.status != "waiting")):
-        response["question"] = "ask_once"
-        response["next"] = "이번 답변에서 보류를 풀려면 어떤 결정이 필요한지 사용자에게 한 번 질문하세요."
-    return response
+    return _committed(response, catalog.tasks.get(key), result.tasks[key])

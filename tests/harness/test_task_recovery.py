@@ -89,11 +89,48 @@ class TaskRecoveryTests(TaskFixture, unittest.TestCase):
         self.assertEqual(self.call("read", id=second["id"])["note"], "B")
         self.assertEqual(self.call("read")["note"], "A")
 
+    def test_only_the_call_confirming_the_first_wait_asks_even_after_a_crash(self):
+        self.crash("create", {"base": self.call("list")["base"], "title": "검토",
+                              "note": "변경 범위 미정", "status": "waiting"}, "index")
+        pending = self.call("list")
+        self.assertEqual(pending["pending"]["phase"], "prepared")
+        result = self.recover()
+        self.assertEqual(result["question"], "ask_once")
+        self.assertEqual(result["id"], pending["pending"]["task"])
+        self.assertEqual(self.call("read")["question"], "do_not_ask")
+        with self.assertRaises(Problem):
+            self.call("recover", base=pending["base"], action="continue")
+
+        # 대기 중인 메모를 고치거나 취소할 때는 새 결정을 묻지 않는다.
+        self.crash("save", {"ref": self.call("read")["ref"], "note": "범위 확인 전"}, "unplaced")
+        self.assertNotIn("question", self.recover())
+        self.assertEqual(self.call("read")["question"], "do_not_ask")
+        answered = self.call("save", ref=self.call("read")["ref"], status="open", note="범위 확정")
+        self.crash("save", {"ref": answered["ref"], "status": "waiting", "note": "담당자 미정"}, "index")
+        self.assertNotIn("question", self.recover("cancel"))
+        self.assertEqual(self.call("read")["status"], "open")
+
+    def test_recovering_a_new_wait_from_another_window_does_not_switch_its_task(self):
+        first = self.create("검토", "검사 미완료")
+        other = self.create("다른 일", "조사만", session=self.b)
+        self.crash("save", {"ref": self.call("read")["ref"], "status": "waiting", "note": "담당자 미정"}, "unplaced")
+        result = self.recover(session=self.b)
+        self.assertEqual(result["question"], "ask_once")
+        self.assertEqual(result["id"], first["id"])
+        self.assertNotIn("note", result)
+        self.assertEqual(self.call("read", session=self.b)["id"], other["id"])
+        recovered = self.call("read", session=self.b, id=result["id"])
+        self.assertEqual(recovered["note"], "담당자 미정")
+        self.assertIsNone(recovered["ref"])
+        self.assertEqual(self.call("read")["question"], "do_not_ask")
+
     def test_lost_waiting_response_preserves_the_decision_without_reissuing_it(self):
         first = self.create("검토", "미해결")
         self.crash("save", {"ref": first["ref"], "status": "waiting", "note": "담당자 결정 전"}, "cleanup")
         self.assertEqual(self.call("list")["pending"]["phase"], "applied")
-        self.assertEqual(self.recover(session=self.b)["status"], "applied")
+        cleaned = self.recover(session=self.b)
+        self.assertEqual(cleaned["status"], "applied")
+        self.assertNotIn("question", cleaned)
         second = self.select(first["id"], session=self.b)
         self.assertEqual(second["note"], "담당자 결정 전")
         self.assertEqual(second["question"], "do_not_ask")
