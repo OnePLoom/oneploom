@@ -4,9 +4,9 @@ import json
 import time
 
 from ..errors import Problem
-from .catalog import changed
+from .catalog import changed, invalid
 from .journal import Batch
-from .requests import records
+from .requests import records, require_reference
 
 
 MARKER_LIFETIME_SECONDS = 15 * 60
@@ -21,58 +21,72 @@ def _observe(store, task, items):
     return {"project_identity": store.identity, "wiki_identity": task.wiki_identity, "files": files}
 
 
-def _saved(store, task, name, visit):
+def _saved(store, task, name, visit, now):
     item = store.inspect(task.folder + name, body=True)
     if not item.stamp or item.stamp != task.files.get(name):
         return item, {}
     try:
         data = json.loads(item.body)
         if (isinstance(data, dict) and type(data.get("recorded_at")) in (int, float)
-                and data.get("visit") == visit):
+                and 0 < data["recorded_at"] <= now and data.get("visit") == visit
+                and isinstance(data.get("observation"), dict)
+                and data["observation"].get("project_identity") == store.identity
+                and data["observation"].get("wiki_identity") == task.wiki_identity
+                and isinstance(data["observation"].get("files"), dict)):
             return item, data
     except (ValueError, RecursionError):
         pass
     return item, {}
 
 
-def observe(store, catalog, mode):
+def _status(current, checked, compact, fresh):
+    result = {"status": "current" if fresh else "stale"}
+    if not checked:
+        result["unmarked"] = True
+    if compact:
+        result.update(precompact=compact["recorded_at"], unchanged=compact["observation"] == current)
+    # 목록에서 빠진 경로는 다시 보여 주지 않는다. 목록 변경 자체는 scope.json으로 알린다.
+    for field, snapshot in (("changed", checked), ("changed_since_precompact", compact)):
+        if snapshot:
+            before = snapshot["observation"]["files"]
+            differences = sorted(name for name, stamp in current["files"].items()
+                                 if name not in before or before[name] != stamp)
+            if differences:
+                result[field] = differences
+    return result
+
+
+def observe(store, catalog, mode, data=None):
     task = catalog.tasks[catalog.current]
     visit = catalog.selection.visit
     items = records(store, task, scope=True)
+    if data:
+        if set(data) != {"ref"}:
+            raise invalid()
+        require_reference(store, catalog, task, items, data["ref"])
     current = _observe(store, task, items)
-    marker, checked = _saved(store, task, "marker.json", visit)
     now = time.time()
-    fresh = (now - MARKER_LIFETIME_SECONDS <= checked.get("recorded_at", 0) <= now
+    marker, checked = _saved(store, task, "marker.json", visit, now)
+    fresh = (now - checked.get("recorded_at", 0) <= MARKER_LIFETIME_SECONDS
              and checked.get("observation") == current)
+    previous, compact = store.missing, {}
+    if task.files.get("precompact.json") or (mode == "pre-compact" and not fresh):
+        previous, compact = _saved(store, task, "precompact.json", visit, now)
+        if compact and compact["recorded_at"] <= checked.get("recorded_at", 0):
+            compact = {}
     if mode == "status":
-        result = {"status": "current" if fresh else "stale"}
-        _, saved = _saved(store, task, "precompact.json", visit)
-        reference = checked
-        if saved and checked.get("recorded_at", 0) < saved["recorded_at"] <= now:
-            result.update(precompact=saved["recorded_at"], unchanged=saved["observation"] == current)
-            reference = saved
-        if reference:
-            before = reference["observation"]["files"]
-            after = current["files"]
-            differences = sorted(key for key in before.keys() | after.keys()
-                                 if key not in before or key not in after or before[key] != after[key])
-            if differences:
-                result["changed"] = differences
-        return result
+        return _status(current, checked, compact, fresh)
     if mode == "mark":
         name, old = "marker.json", marker
-        if fresh:
+        if fresh and not compact:
             return {"status": "marked"}
         if _observe(store, task, items) != current:
             raise changed()
     else:
-        if fresh:
-            return {"continue": True}
-        name = "precompact.json"
-        old, last = _saved(store, task, name, visit)
-        if (last.get("observation") == current
-                and checked.get("recorded_at", 0) < last["recorded_at"] <= now
-                and now - last["recorded_at"] <= MARKER_LIFETIME_SECONDS):
+        name, old = "precompact.json", previous
+        latest = compact or checked
+        if (latest.get("observation") == current
+                and now - latest["recorded_at"] <= MARKER_LIFETIME_SECONDS):
             return {"continue": True}
     if old.stamp and old.stamp != task.files.get(name):
         raise changed()

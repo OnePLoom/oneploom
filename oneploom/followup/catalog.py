@@ -71,7 +71,10 @@ class Task:
         return "" if self.at_root else task_path(self.id)
 
     def info(self):
-        return {"id": self.id, "title": self.title, "status": self.status}
+        result = {"id": self.id, "title": self.title, "status": self.status}
+        if self.status == "waiting":
+            result["question"] = "do_not_ask"
+        return result
 
 
 @dataclass(frozen=True)

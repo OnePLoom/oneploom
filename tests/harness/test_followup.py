@@ -17,12 +17,16 @@ from oneploom.followup.workspace import Workspace
 
 @unittest.skipUnless(os.name == "nt", "Windows 프로젝트 복구")
 class FollowupTests(TaskFixture, unittest.TestCase):
+    def payload(self, mode):
+        return self.event() if mode in ("pre-compact", "post-compact", "session-start") else {}
+
     def invoke(self, mode):
-        return self.call(mode, **self.event())
+        return self.call(mode, **self.payload(mode))
 
     def command(self, mode, expected=0):
+        payload = self.payload(mode)
         with patch.dict(os.environ, CODEX_THREAD_ID=self.a, CODEX_SESSION_ID=self.a), \
-                patch("sys.stdin", io.StringIO(json.dumps(self.event()))), redirect_stdout(io.StringIO()) as output:
+                patch("sys.stdin", io.StringIO(json.dumps(payload) if payload else "")), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(["followup", mode, "--project", str(self.root)]), expected)
         return json.loads(output.getvalue())
 

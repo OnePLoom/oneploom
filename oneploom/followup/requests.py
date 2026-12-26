@@ -47,6 +47,11 @@ def _reference(store, catalog, task, items):
                   [items[name].stamp for name in DOCUMENTS])[:32]
 
 
+def require_reference(store, catalog, task, items, ref):
+    if not ref or ref != _reference(store, catalog, task, items):
+        raise changed()
+
+
 def _memo(body):
     try:
         note = body.decode("utf-8-sig")
@@ -245,11 +250,11 @@ def run(store, session, mode, data):
         task = catalog.tasks[key]
         items = records(store, task, body=mode in ("save", "select"))
         batch.watch(task, items)
+        if mode != "select":
+            require_reference(store, catalog, task, items, data["ref"])
         if mode == "select":
             _memo(items["active.md"].body)
             target = catalog.select(key, session)
-        elif not session or not data["ref"] or data["ref"] != _reference(store, catalog, task, items):
-            raise changed()
         elif mode == "check":
             result = {"status": "current"}
             if key in catalog.other_selections:
@@ -262,4 +267,11 @@ def run(store, session, mode, data):
     result = batch.commit(_index(batch, target), key, mode)
     if mode == "finish":
         return {"status": "closed", "kept": keep}
-    return _describe(store, result, key, body=mode == "select")
+    response = _describe(store, result, key, body=mode == "select")
+    # 같은 판본을 읽은 여러 창 중 대기 전환을 확정한 호출만 질문한다.
+    previous = catalog.tasks.get(key)
+    if (mode in ("create", "save") and response["status"] == "waiting"
+            and (previous is None or previous.status != "waiting")):
+        response["question"] = "ask_once"
+        response["next"] = "이번 답변에서 보류를 풀려면 어떤 결정이 필요한지 사용자에게 한 번 질문하세요."
+    return response
