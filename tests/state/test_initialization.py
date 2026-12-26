@@ -97,7 +97,8 @@ class DatabaseInitializationTests(unittest.TestCase):
         with self.tx() as db:
             objects = db.execute("SELECT type, name FROM sqlite_schema WHERE type IN ('table', 'view')").fetchall()
             tables = {name for kind, name in objects if kind == "table"}
-            self.assertEqual(len(tables), 57)
+            self.assertEqual(len(tables), 60)
+            self.assertTrue({"followup_tasks", "followup_sessions", "followup_registry"} <= tables)
             self.assertIn("wiki_creations", tables)
             self.assertTrue({"harness_detachments", "harness_release", "harness_updates", "harness_images", "harness_events"} <= tables)
             self.assertIn("project_moves", tables)
@@ -141,7 +142,7 @@ class DatabaseInitializationTests(unittest.TestCase):
         failures = (FileNotFoundError("missing resource"), PermissionError("denied resource"),
                     UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid resource"))
         for name in ("schema.sql", "connection.sql", "plan_decisions.sql", "repair.sql", "registration.sql",
-                     "file_edits.sql", "harness.sql", "handoff_cleanup.sql", "document_reviews.sql"):
+                     "file_edits.sql", "harness.sql", "handoff_cleanup.sql", "document_reviews.sql", "followup.sql"):
             for failure in failures:
                 with self.subTest(name=name, failure=type(failure).__name__):
                     def unavailable(path, *args, **kwargs):
@@ -157,7 +158,7 @@ class DatabaseInitializationTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[2]
         # 현재 작업 폴더에 같은 이름의 잘못된 SQL이 있어도 제품 정의만 읽어야 한다.
         for name in ("schema.sql", "connection.sql", "plan_decisions.sql", "repair.sql", "registration.sql",
-                     "file_edits.sql", "harness.sql", "handoff_cleanup.sql", "document_reviews.sql"):
+                     "file_edits.sql", "harness.sql", "handoff_cleanup.sql", "document_reviews.sql", "followup.sql"):
             (self.root / name).write_text("INVALID SQL;", encoding="utf-8")
         script = """
 import sys

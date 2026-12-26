@@ -11,6 +11,7 @@ from oneploom.cli import main
 from oneploom.platforms.windows.files import protected_file
 from oneploom.state import cleanup
 from oneploom.state.database import SCHEMA_VERSION, inspect_database, transaction
+from tests.commands.backup_tasks import register_task
 from tests.projects.fixtures import ConnectRequestFixture
 
 
@@ -24,7 +25,7 @@ class BackupCleanupTests(ConnectRequestFixture, unittest.TestCase):
         self.archives = self.path.parent / "backups"
         self.active = self.path.parent.parent / "followup/active.md"
         self.active.parent.mkdir(exist_ok=True)
-        self.active.write_bytes(b"previous")
+        register_task(self.root, "previous")
         self.old = self.invoke("create")["id"]
         self.active.write_bytes(b"current")
         self.latest = self.invoke("create")["id"]
@@ -61,6 +62,7 @@ class BackupCleanupTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual(self.invoke("verify", self.invoke("create")["id"])["status"], "verified")
 
     def test_interruption_after_remove_before_observation_rechecks_actual_absence(self):
+        files = {p.relative_to(self.target).as_posix() for p in self.target.rglob("*") if p.is_file()}
         plan = self.invoke("cleanup", self.old)
         with patch.object(cleanup, "observe", side_effect=KeyboardInterrupt):
             self.approve(plan, code=4)
@@ -73,8 +75,8 @@ class BackupCleanupTests(ConnectRequestFixture, unittest.TestCase):
         self.assertFalse(self.target.exists())
         with inspect_database(self.path) as db:
             outcomes = dict(db.execute("SELECT observation,count(*) FROM cleanup_observations GROUP BY observation"))
-            self.assertEqual(outcomes, {"removed": 2, "absent": 1})
-            self.assertEqual(db.execute("SELECT count(*) FROM cleanup_claims").fetchone(), (3,))
+            self.assertEqual(outcomes, {"removed": len(files) - 1, "absent": 1})
+            self.assertEqual({row[0] for row in db.execute("SELECT item_id FROM cleanup_claims")}, files)
         self.assertEqual(self.invoke("cleanup", self.latest)["retained"]["id"], newest)
 
     def test_no_default_deletion_or_approval_for_another_selection(self):

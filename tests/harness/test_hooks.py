@@ -17,6 +17,19 @@ def settings(*groups):
 
 
 class HookTests(unittest.TestCase):
+    def test_compact_reminder_does_not_require_a_second_command_or_modify_team_hooks(self):
+        fresh = json.loads(bundle.hooks(None, None))["hooks"]
+        self.assertEqual(set(fresh), {"PreCompact", "SessionStart"})
+        self.assertIn("compact", fresh["SessionStart"][0]["matcher"].split("|"))
+        team = group("manual", "team")
+        prior = group("manual|auto", "oneploom followup post-compact")
+        existing = json.dumps({"hooks": {"PostCompact": [team, prior]}}).encode()
+        installed = bundle.hooks(existing, None)
+        self.assertEqual(json.loads(installed)["hooks"]["PostCompact"], [team, prior])
+        self.assertEqual(hooks.missing({}, owned={"PostCompact"})["PostCompact"], prior)
+        with self.assertRaises(Problem):
+            hooks.missing({"PostCompact": [prior, prior]})
+
     def test_only_uncovered_cases_added_and_repeat_has_no_changes(self):
         first = group("^(startup|clear)$")
         second = group("resume", "team", commandWindows='"C:\\Program Files\\OnepLoom\\oneploom.exe" followup session-start')

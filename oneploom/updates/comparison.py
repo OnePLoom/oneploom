@@ -76,7 +76,7 @@ def _hooks(basis, body, config):
         positions[event] = entries.index(old)
         registered[event].remove(old)
     # 팀이 맡던 조건까지 새 배포본의 전체 패턴으로 덮지 않는다.
-    expected = hooks.missing(registered)
+    expected = hooks.missing(registered, owned=positions)
     if expected.keys() != positions.keys():
         raise conflict(HOOKS, "기존 설치와 새 배포본에서 맡을 복구 조건이 다릅니다.")
     changes = []
