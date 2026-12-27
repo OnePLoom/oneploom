@@ -53,15 +53,19 @@ class Record:
         return registered != self.stamp and self.same_source(registered)
 
 
-def observe_record(stream, path, *, body=False):
-    """같은 핸들에서 기록의 식별 정보, 내용과 접근 권한을 확인한다."""
-    actual, data = observe_stream(stream, path, read_content=body)
+def record_from_observation(stream, actual, data=None):
+    """본문을 확인한 핸들을 유지한 채 현재 소유자와 접근 규칙을 대조한다."""
     security = file_access(stream)
     # file_access는 소유자(O)와 접근 규칙(D)만 담은 Windows 보안 설명을 반환한다.
     owner = security.partition("D:")[0]
     if not owner.startswith("O:") or len(owner) == 2:
         raise Problem("state_protection_failed", "기록의 소유자를 확인하지 못했습니다.", 3)
     return Record(digest(actual.file_id, owner), digest(security), data, actual)
+
+
+def observe_record(stream, path, *, body=False):
+    actual, data = observe_stream(stream, path, read_content=body)
+    return record_from_observation(stream, actual, data)
 
 
 class Workspace:

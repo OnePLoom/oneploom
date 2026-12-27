@@ -7,9 +7,9 @@ import re
 
 from ..errors import Problem
 from ..followup.catalog import read_catalog, task_path
-from ..followup.workspace import observe_record
+from ..followup.workspace import record_from_observation
 from ..plans.validation import json_object
-from ..platforms.windows.files import FileObservation, directory_identity, observe_file, protected_file
+from ..platforms.windows.files import FileObservation, directory_identity, observe_file, observe_stream, protected_file
 from ..platforms.windows.paths import windows_path
 from ..projects.layout import LOCAL_DIRECTORY
 from ..state.manifest import BackupPresence, BackupRoot
@@ -23,6 +23,16 @@ class Source:
     sha256: str | None = None
     required: bool = False
     generated_stamp: str | None = None
+
+    def check_generated(self, stream, observation):
+        """자동 기록 원본에만 등록 당시 조건을 적용한다. 복원본과 사용자 메모는 제외한다."""
+        record = record_from_observation(stream, observation)
+        if record.access_changed(self.generated_stamp):
+            raise Problem("backup_access_changed", f"{self.relative}의 접근 조건이 달라졌습니다. "
+                          "기존 작업에서 허용된 범위와 현재 파일을 다시 확인한 뒤 백업하세요.", 3)
+        if record.stamp != self.generated_stamp:
+            raise Problem("backup_reference_changed", f"{self.relative} 파일이 등록 당시와 다릅니다. "
+                          "바뀐 파일을 보존하고 원래 기록을 확인한 뒤 다시 백업하세요.", 3)
 
     def entry(self, observed):
         artifact = self.artifact_id is not None
@@ -112,16 +122,9 @@ def observe_sources(local, files, *, original=False):
             try:
                 path = local / ref.relative
                 if original and ref.generated_stamp:
-                    # 원본을 복사하기 전에 등록한 파일인지 확인한다. 복원한 사본은 별도 파일이다.
                     with protected_file(path) as stream:
-                        record = observe_record(stream, path)
-                    if record.access_changed(ref.generated_stamp):
-                        raise Problem("backup_access_changed", f"{ref.relative}의 접근 조건이 달라졌습니다. "
-                                      "기존 작업에서 허용된 범위와 현재 파일을 다시 확인한 뒤 백업하세요.", 3)
-                    if record.stamp != ref.generated_stamp:
-                        raise Problem("backup_reference_changed", f"{ref.relative} 파일이 등록 당시와 다릅니다. "
-                                      "바뀐 파일을 보존하고 원래 기록을 확인한 뒤 다시 백업하세요.", 3)
-                    value = record.observation
+                        value, _ = observe_stream(stream, path)
+                        ref.check_generated(stream, value)
                 else:
                     value = observe_file(path)
             except Problem as error:

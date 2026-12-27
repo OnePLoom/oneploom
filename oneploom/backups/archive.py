@@ -37,7 +37,7 @@ def open_archive(folder, request):
         yield
 
 
-def _copy_inputs(local, folder, observations, sealed):
+def _copy_inputs(local, folder, observations, sealed, checks):
     with ExitStack() as parents:
         opened = set()
         for relative, original in observations.items():
@@ -52,7 +52,8 @@ def _copy_inputs(local, folder, observations, sealed):
                 opened.add(parent)
             saved = _existing(target)
             if saved is None and not sealed:
-                saved = copy_verified_file(local / relative, target, expected=original)
+                saved = copy_verified_file(local / relative, target, expected=original,
+                                           check_source=checks.get(relative))
             if saved is None or (saved.sha256, saved.size) != (original.sha256, original.size):
                 raise _changed()
             check_private_child(target)
@@ -89,15 +90,19 @@ def _publish(path, folder, request, db_id, files, observations):
             raise _changed()
 
     local = path.parent.parent
-    _copy_inputs(local, folder, observations, sealed)
+    checks = {ref.relative: ref.check_generated for ref in files if ref.generated_stamp}
+    _copy_inputs(local, folder, observations, sealed, checks)
     # 목록 저장 실패는 재시도할 수 있다. 저장 뒤 원본과 사본을 다시 잠그고 등록한다.
     body = contents.manifest_body(request, snapshot, files, observations, database)
     manifest, observed = _seal(folder, body)
     with ExitStack() as guards:
         guards.enter_context(verified_file(candidate, expected=database))
+        records_to_check = []
         for relative, original in observations.items():
             if original is not None:
-                guards.enter_context(verified_file(local / relative, expected=original))
+                stream = guards.enter_context(verified_file(local / relative, expected=original))
+                if relative in checks:
+                    records_to_check.append((checks[relative], stream, original))
                 target = folder / "files" / relative
                 saved = observe_file(target)
                 if (saved.sha256, saved.size) != (original.sha256, original.size):
@@ -111,19 +116,33 @@ def _publish(path, folder, request, db_id, files, observations):
         with transaction(path, db_id=db_id, schema_version=SCHEMA_VERSION, write=True) as db:
             read_settings(db, root=local.parent, project_id=snapshot["source"]["project_id"])
             records.register(db, request, snapshot["scope"]["content_sha256"], observed.sha256)
+            # 본문 쓰기와 달리 접근 규칙은 핸들을 연 뒤에도 바뀔 수 있다.
+            # 등록을 확정하기 전에 같은 핸들로 확인하고, 달라졌으면 등록도 취소한다.
+            for check, stream, original in records_to_check:
+                check(stream, original)
     return manifest, snapshot
+
+
+def _inputs(path, guards):
+    local = path.parent.parent
+    with inspect_database(path) as db:
+        request = records.pending(db)
+        files = contents.sources(db)
+        # 파일을 그대로 옮겨 다른 폴더에 넣어도 파일 식별자는 바뀌지 않는다.
+        # 작업 폴더를 먼저 고정하고 DB의 위치와 대조한 뒤 등록까지 유지한다.
+        for folder in sorted({(local / ref.relative).parent for ref in files if ref.required}):
+            guards.enter_context(protected_directory(folder))
+        required = contents.required_task_files(db, original=local)
+        if {ref.relative for ref in files if ref.required} != required:
+            raise _changed()
+    return request, files, contents.observe_sources(local, files, original=True)
 
 
 def create(path, db_id):
     """중단된 준비는 DB가 지정한 폴더와 같은 입력에 한해서만 이어간다."""
-    with inspect_database(path) as db:
-        request = records.pending(db)
-        files = contents.sources(db)
-        required = contents.required_task_files(db, original=path.parent.parent)
-        if {ref.relative for ref in files if ref.required} != required:
-            raise _changed()
-    observations = contents.observe_sources(path.parent.parent, files, original=True)
-    with protected_directory(path.parent / "backups", create=request is None):
+    with ExitStack() as guards:
+        request, files, observations = _inputs(path, guards)
+        guards.enter_context(protected_directory(path.parent / "backups", create=request is None))
         if request is None:
             identifier = uuid4().hex
             folder = path.parent / "backups" / identifier
