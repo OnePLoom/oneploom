@@ -1,3 +1,10 @@
 * text=auto
 *.md text eol=lf
 *.py text eol=lf
+
+# 배포 파일의 내용이 빌드 PC의 Git 줄바꿈 설정에 따라 달라지지 않도록 한다.
+/LICENSE text eol=lf
+/.gitignore text eol=lf
+/pyproject.toml text eol=lf
+/oneploom/**/*.sql text eol=lf
+/oneploom/harness/templates/*.json text eol=lf

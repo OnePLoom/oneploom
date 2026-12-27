@@ -42,8 +42,7 @@ class ReleaseUpdateTests(UpdateFixture, unittest.TestCase):
         notice = self.root / bundle.NOTICE
         notice.parent.mkdir()
         notice.write_bytes(bundle.notice(None))
-        with patch("oneploom.harness.installation.__version__", "0.9.0"):
-            self.install()
+        self.install()
         notice.unlink()
         wheel = make_wheel(self.base)
         archive = build_release(Path(__file__).resolve().parents[2], wheel, self.base / "dist")

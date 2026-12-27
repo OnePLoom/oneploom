@@ -8,10 +8,15 @@ import os
 import subprocess
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from oneploom.backups import archive, contents, records, restore, workspace
 from oneploom.cli import main
 from oneploom.errors import Problem
+from oneploom.followup import workspace as followup
+from oneploom.followup.catalog import session_key
+from oneploom.followup.observation import observe
+from oneploom.followup.requests import run
 from oneploom.harness import installation
 from oneploom.projects.loading import load_connection
 from oneploom.state.database import inspect_database
@@ -109,6 +114,80 @@ class ProjectBackupTests(ConnectRequestFixture, unittest.TestCase):
         self.assertEqual([b["id"] for b in self.invoke("list")["backups"]], [valid])
         after = self.invoke("create")
         self.assertEqual(self.invoke("verify", after["id"])["file_count"], 6)
+
+    def test_review_keeps_the_registered_index_and_compaction_available_to_backup(self):
+        # 두 번째 작업이 생겨서 메모가 분리되고 입구에는 목록이 남았다.
+        key = session_key(str(uuid4()))
+        first = register_task(self.root, "첫 작업", compact=True, session=key)
+        register_task(self.root, "두 번째 작업")
+        folder = self.context / "tasks" / first["id"]
+        originals = {p: p.read_bytes() for p in (self.active, folder / "precompact.json")}
+        access = followup.file_access
+        with patch.object(followup, "file_access", lambda f: access(f) + "(A;;GR;;;SY)"):
+            self.assertEqual(self.invoke("create", code=3)["reason"], "backup_access_changed")
+            store = followup.Workspace(self.root)
+            ref = run(store, key, "read", {})["ref"]
+            observe(store, store.load(key, selected_only=True), "mark", {"ref": ref})
+            saved = self.invoke("create")["id"]
+            self.assertEqual(self.invoke("verify", saved)["id"], saved)
+            for path, data in originals.items():
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual((self.archives / saved / "files" / path.relative_to(self.state.parent)).read_bytes(), data)
+
+    def test_generated_record_must_still_match_at_copy_and_commit(self):
+        key = session_key(str(uuid4()))
+        register_task(self.root, "작업", session=key, compact=True)
+        valid = self.invoke("create")["id"]
+        access = followup.file_access
+        copy_inputs = archive._copy_inputs
+        register = records.register
+        changed = False
+
+        def during_copy(*args, **kwargs):
+            with patch.object(followup, "file_access", lambda f: access(f) + "(A;;GR;;;SY)"):
+                return copy_inputs(*args, **kwargs)
+
+        def before_commit(*args, **kwargs):
+            nonlocal changed
+            register(*args, **kwargs)
+            changed = True
+
+        with patch.object(archive, "_copy_inputs", side_effect=during_copy):
+            self.assertEqual(self.invoke("create", code=3)["reason"], "backup_access_changed")
+        with patch.object(followup, "file_access", lambda f: access(f) + ("(A;;GR;;;SY)" if changed else "")):
+            with patch.object(records, "register", side_effect=before_commit):
+                self.assertEqual(self.invoke("create", code=3)["reason"], "backup_access_changed")
+            self.assertTrue(changed)
+            self.assertEqual([item["id"] for item in self.invoke("list")["backups"]], [valid])
+            self.assertEqual(self.invoke("verify", valid)["id"], valid)
+            store = followup.Workspace(self.root)
+            ref = run(store, key, "read", {})["ref"]
+            observe(store, store.load(key, selected_only=True), "mark", {"ref": ref})
+            saved = self.invoke("create")["id"]
+            self.assertEqual(self.invoke("verify")["id"], saved)
+
+    def test_task_directory_stays_in_place_until_registration(self):
+        register_task(self.root, "진행")
+        seal = archive._seal
+        moved = self.context.with_name("moved")
+
+        def rename_during_backup(*args):
+            result = seal(*args)
+            try:
+                self.context.rename(moved)
+            except PermissionError:
+                return result
+            self.context.mkdir()
+            for source in moved.iterdir():
+                source.rename(self.context / source.name)
+            return result
+
+        with patch.object(archive, "_seal", side_effect=rename_during_backup) as attempt:
+            saved = self.invoke("create")["id"]
+        attempt.assert_called_once()
+        self.assertFalse(moved.exists())
+        self.assertEqual(self.invoke("verify")["id"], saved)
+        self.assertEqual(self.active.read_text(encoding="utf-8"), "진행")
 
     def test_replacing_a_single_task_directory_cannot_substitute_its_contents(self):
         register_task(self.root, "첫 작업")

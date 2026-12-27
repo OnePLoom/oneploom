@@ -15,6 +15,81 @@ from .task_fixture import TaskFixture
 
 @unittest.skipUnless(os.name == "nt", "Windows 실제 대화 연결")
 class TaskResumeTests(TaskFixture, unittest.TestCase):
+    def test_new_access_needs_a_current_review_and_keeps_both_windows_baselines(self):
+        source = self.root / "source"
+        source.write_bytes(b"base")
+        first = self.create("공동 작업", "남은 검사", scope={"code": ["source"], "wiki": ["rule"]})
+        self.select(first["id"], session=self.b)
+        self.call("mark")
+        source.write_bytes(b"before")
+        self.call("mark", session=self.b)
+        self.compact(self.a)
+        (self.old / "rule").write_bytes(b"later")
+        before = self.call("status")
+        other = self.call("status", session=self.b)
+        self.assertEqual(before["changed"], ["code:source", "wiki:rule"])
+        self.assertEqual(before["changed_since_precompact"], ["wiki:rule"])
+
+        # Windows가 반환하는 접근 규칙만 다르게 한다. 실제 파일이나 권한을 바꾸지 않는다.
+        access = workspace.file_access
+        with patch.object(workspace, "file_access", lambda f: access(f) + "(A;;GR;;;SY)"):
+            with patch.object(workspace, "observe_file", wraps=workspace.observe_file) as opened:
+                with self.assertRaises(Problem):
+                    self.call("mark", ref=first["ref"])
+                with self.assertRaises(Problem):
+                    self.compact(self.a)
+                opened.assert_not_called()
+            current = self.call("read")
+            self.assertTrue(current["access_changed"])
+            self.assertNotIn("edited", current)
+            self.assertNotEqual(first["ref"], current["ref"])
+            state = self.call("status", ref=current["ref"])
+            self.assertEqual(state["changed"], before["changed"])
+            self.assertEqual(state["changed_since_precompact"], before["changed_since_precompact"])
+            with patch.object(workspace, "observe_file", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    self.call("mark", ref=current["ref"])
+            self.assertTrue(self.call("read")["access_changed"])
+            self.call("mark", ref=current["ref"])
+            self.assertNotIn("access_changed", self.call("read"))
+            self.assertEqual(self.call("status"), {"status": "current"})
+            self.assertEqual(self.call("status", session=self.b), other)
+            source.write_bytes(b"new")
+            self.compact(self.a)
+            self.assertTrue(self.call("status")["unchanged"])
+
+    def test_switch_refreshes_only_the_generated_list_and_preserves_a_user_edit(self):
+        first = self.create("첫 작업", "한 가지")
+        second = self.create("다음 작업", "다른 일")
+        index = self.folder / "active.md"
+        access = workspace.file_access
+        with patch.object(workspace, "file_access", lambda f: access(f) + "(A;;GR;;;SY)"):
+            self.select(first["id"])
+            self.assertIn("첫 작업](tasks/" + first["id"] + "/active.md) — 진행 (마지막 선택)", index.read_text("utf-8"))
+        index.write_bytes(b"my notes")
+        self.select(second["id"])
+        self.assertEqual(index.read_bytes(), b"my notes")
+
+    def test_a_different_owner_or_replaced_scope_is_not_an_access_refresh(self):
+        self.create("확인", "원래 작업", scope={"code": ["source"]})
+        with patch.object(workspace, "observe_file", wraps=workspace.observe_file) as opened:
+            with patch.object(workspace, "file_access", return_value="O:SYD:(A;;GR;;;SY)"):
+                read = self.call("read")
+                self.assertTrue(read["edited"])
+                self.assertNotIn("access_changed", read)
+                with self.assertRaises(Problem):
+                    self.call("mark", ref=read["ref"])
+            scope = self.folder / "scope.json"
+            old = scope.rename(self.folder / "original")
+            scope.write_bytes(old.read_bytes())
+            read = self.call("read")
+            self.assertTrue(read["edited"])
+            with self.assertRaises(Problem):
+                self.call("status", ref=read["ref"])
+            opened.assert_not_called()
+        self.assertTrue(self.call("finish", ref=read["ref"])["kept"])
+        self.assertEqual(scope.read_bytes(), old.read_bytes())
+
     def test_splitting_a_memo_does_not_retarget_its_relative_evidence(self):
         first = self.create("첫 검토", "이 작업 기준의 결과만 확인")
         origin = self.folder.relative_to(self.root).as_posix()

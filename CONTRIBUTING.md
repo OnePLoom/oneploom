@@ -401,18 +401,21 @@ CI는 검증 목적별로 분리한다. 실행 환경, 필요한 권한, 발동 
 
 ## 배포 자료의 개발 빌드
 
-공통 런타임 wheel과 외부 관리 ZIP을 같은 [버전](oneploom/_version.py)에서 만든다. 현재는 미배포 개발 후보이며 공식 v1.0.0 릴리스가 아니다. [pyproject.toml](pyproject.toml)의 표준 console_scripts는 `oneploom.cli:main`을 호출하는 `oneploom.exe`를 생성한다. wheel에는 제품 Python/SQL과 패키지 메타데이터를 포함하며 소비 프로젝트에 실행 ZIP을 배치하지 않는다.
+공통 런타임 wheel과 외부 관리 ZIP은 [버전 원본](oneploom/_version.py) 하나를 사용한다. 현재 `1.0.0`은 게시 전 검증에 쓰는 후보다. 설치하면 [pyproject.toml](pyproject.toml)에 지정한 `oneploom.cli:main`이 계정 명령의 진입점이 된다.
 
-Windows의 별도 빌드 환경에서 실행하는 유지보수 명령이다. 일반 사용자가 반복할 설치 절차가 아니며 이 빌드는 PATH를 등록하지 않는다.
+Windows PowerShell에서 **빌드할 커밋을 새로 체크아웃한 폴더**를 사용한다. 기존 환경이나 결과가 있으면 지우지 말고 빈 사본에서 시작한다. 같은 후보를 다시 만들 때는 Python과 빌드 도구 버전도 일치시킨다. 명령마다 성공을 확인한 뒤 다음 줄을 실행한다.
 
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install build
-.\.venv\Scripts\python.exe -m build --wheel
-.\.venv\Scripts\python.exe -B tools/build_release.py dist\oneploom-1.0.0.dev0-py3-none-any.whl dist\release
+.\.venv\Scripts\python.exe -m build
+$wheel = @(Get-ChildItem -LiteralPath .\dist -File -Filter "oneploom-*-py3-none-any.whl")
+if ($wheel.Count -ne 1) { throw "Expected one wheel in dist" }
+.\.venv\Scripts\python.exe -B tools/build_release.py $wheel[0].FullName dist\release
+Get-FileHash -Algorithm SHA256 -Path .\dist\release\*
 ```
 
-기존 `.venv`가 있으면 별도 빌드 환경을 준비한다. Hatchling은 빌드 의존성이며 제품 실행 의존성에 추가하지 않는다. 실제 버전의 wheel 이름과 새 출력 위치를 지정한다. [tools/build_release.py](tools/build_release.py)는 wheel의 제품 파일과 `.dist-info/licenses/LICENSE`를 소스 원문과 대조한 뒤 관리 코드, wheel, 고지와 `release.json`을 묶는다. 기존 출력은 덮지 않는다. 해시는 내용 비교 기준이며 배포자 서명이 아니다.
+[빌드 도구](tools/build_release.py)는 wheel 이름과 메타데이터, 제품 파일 및 `.dist-info/licenses/LICENSE`를 원본과 비교하고 기존 출력은 덮지 않는다. [줄바꿈 규칙](.gitattributes)은 배포 입력이 PC별 Git 설정에 따라 달라지지 않게 한다. 기존 사본에 남은 줄바꿈은 규칙을 바꿔도 자동으로 다시 쓰이지 않는다. 후보를 확정할 때는 같은 커밋으로 `core.autocrlf`를 달리한 새 사본을 각각 빌드해 산출물의 SHA-256을 대조한다. 이 값은 파일이 일치하는지 확인할 때 쓰며 배포자를 인증하지 않는다.
 
 배포 전에 ZIP과 설치기뿐 아니라 실제로 하네스를 적용한 프로젝트를 Git으로 복제해 본다. 새 사본의 `oneploom/LICENSE`에서 [원문](LICENSE) 전체를 읽을 수 있어야 한다. 기존 팀 파일이 바뀌지 않았는지, 팀원이 자신의 WIKI를 연결할 때 같은 하네스를 다시 설치하지 않는지도 확인한다.
 

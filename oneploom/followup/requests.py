@@ -35,8 +35,12 @@ def records(store, task, *, body=False, scope=False):
     return result
 
 
-def _edited(task, items):
+def _unconfirmed(task, items):
     return any(task.files.get(name) != value.stamp for name, value in items.items())
+
+
+def _edited(task, items):
+    return any(not item.same_source(task.files.get(name)) for name, item in items.items())
 
 
 def _reference(store, catalog, task, items):
@@ -70,8 +74,11 @@ def _describe(store, catalog, key, *, body=False):
         result["role_key"] = digest(task.id, catalog.selection.session)[:12]
         if key in catalog.other_selections:
             result["shared"] = True
-    if _edited(task, items):
-        result["edited"] = True
+    if _unconfirmed(task, items):
+        if _edited(task, items):
+            result["edited"] = True
+        if any(item.access_changed(task.files.get(name)) for name, item in items.items()):
+            result["access_changed"] = True
         if not body:
             result["ref"] = None
     if task.wiki_identity and task.wiki_identity != store.wiki:
@@ -102,7 +109,7 @@ def _index(batch, target):
     current = batch.workspace.inspect("active.md")
     if "active.md" in batch.guards and current.stamp != batch.guards["active.md"]:
         raise changed()
-    if previous.index_stamp and previous.index_stamp != current.stamp:
+    if previous.index_stamp and not current.same_source(previous.index_stamp):
         return replace(target, index_stamp=None)
     batch.write("active.md", current, target.index() if target.tasks else None)
     return target
@@ -116,7 +123,7 @@ def _split(batch, task):
     items = records(store, task, body=True)
     items.update({name: store.inspect(name, body=True) for name in OBSERVATIONS})
     batch.watch(task, items)
-    if _edited(task, items):
+    if _unconfirmed(task, items):
         return task
     child = replace(task, at_root=False, revision=uuid4().hex,
                     files={**task.files, "reference_root": store.record_root})
@@ -168,7 +175,8 @@ def _save(batch, task, items, data):
     target = batch.previous
     files = task.files.copy()
     for name in payloads:
-        files[name] = items[name].stamp
+        if not items[name].access_changed(files.get(name)):
+            files[name] = items[name].stamp
     updated = replace(task, title=data.get("title", task.title), status=data.get("status", task.status),
                       keep=task.keep or _edited(task, items), wiki_identity=wiki, files=files)
     if batch.writes or updated != task:
@@ -178,7 +186,7 @@ def _save(batch, task, items, data):
 
 
 def _finish(batch, task, items):
-    keep = task.keep or _edited(task, items)
+    keep = task.keep or _unconfirmed(task, items)
     for name in OBSERVATIONS:
         item = batch.workspace.inspect(task.folder + name)
         if item.stamp and item.stamp == task.files.get(name):

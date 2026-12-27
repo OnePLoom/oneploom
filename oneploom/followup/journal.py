@@ -97,7 +97,8 @@ class Batch:
                     self.folders[task] = self.workspace.create_task(task_path(task), handles)
                 target, entries, writers = self._prepare(target, operation, handles, reserved)
                 delta = changes(self.previous, target)
-                if not entries and not delta["select"] and not delta["upsert"] and not delta["remove"]:
+                if (not entries and not delta["select"] and not delta["upsert"] and not delta["remove"]
+                        and target.index_stamp == self.previous.index_stamp):
                     return self.previous
                 pending = {"id": operation, "phase": "prepared", "version": self.workspace.version,
                            "directory": self.workspace.record_root,

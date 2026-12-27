@@ -679,7 +679,7 @@ def observe_stream(stream, path, *, read_content=False):
 
 
 def copy_verified_file(source: Path, destination: Path, *, expected: FileObservation,
-                       on_created=None) -> FileObservation:
+                       on_created=None, check_source=None) -> FileObservation:
     """확인한 일반 파일의 본문을 새 후보에 저장하고 닫힌 뒤까지 대조한다.
 
     호출자는 작업/허가와 후보 위치를 먼저 기록한다. 기존 파일을 덮지 않으며
@@ -687,6 +687,7 @@ def copy_verified_file(source: Path, destination: Path, *, expected: FileObserva
     현용 SQLite 파일과 보조 파일에는 전용 Backup API 경로를 사용한다.
     on_created는 본문 저장 전 빈 후보의 식별을 기록하는 내부 동기 함수다.
     실패하면 본문을 쓰지 않고 후보를 보존한다. DB 기록의 COMMIT까지 끝내야 한다.
+    check_source는 같은 원본 핸들에서 복사 전후에 추가로 확인할 조건이 있을 때만 사용한다.
     """
     if not isinstance(expected, FileObservation):
         raise Problem("invalid_file_request", "복사에는 확인한 원본의 파일 식별, 해시와 크기가 필요합니다.", 2)
@@ -699,6 +700,8 @@ def copy_verified_file(source: Path, destination: Path, *, expected: FileObserva
             before, _ = observe_stream(original, source)
             if before != expected:
                 raise Problem("file_changed", "복사 원본이 확인한 내용이나 파일과 다릅니다. 새 후보를 만들지 않습니다.", 3)
+            if check_source is not None:
+                check_source(original, before)
             with candidate_file(destination) as candidate:
                 if on_created is not None:
                     created, _ = observe_stream(candidate, destination)
@@ -713,6 +716,8 @@ def copy_verified_file(source: Path, destination: Path, *, expected: FileObserva
                 copied, _ = observe_stream(candidate, destination)
                 if after != before or (copied.sha256, copied.size) != (expected.sha256, expected.size):
                     raise Problem("file_changed", "원본 또는 사본의 내용이 복사 기준과 다릅니다. 후보를 사용하지 않습니다.", 3)
+                if check_source is not None:
+                    check_source(original, after)
             # 닫기 실패나 닫힌 뒤 교체된 파일을 저장 완료로 반환하지 않는다.
             if observe_file(destination) != copied:
                 raise Problem("file_changed", "저장한 사본의 식별이나 내용이 달라졌습니다. 후보를 사용하지 않습니다.", 3)
@@ -723,7 +728,7 @@ def copy_verified_file(source: Path, destination: Path, *, expected: FileObserva
 
 @contextmanager
 def verified_file(path: Path, *, expected: FileObservation):
-    """기록 저장 동안 확인한 파일의 쓰기/교체를 막고 진입/종료의 관측을 대조한다."""
+    """확인한 읽기 핸들을 유지하며 쓰기와 교체를 막고 진입과 종료 시 관측을 대조한다."""
     if not isinstance(expected, FileObservation):
         raise Problem("invalid_file_request", "보호할 파일의 식별과 본문 관측이 필요합니다.", 2)
     try:
@@ -731,7 +736,7 @@ def verified_file(path: Path, *, expected: FileObservation):
             observed, _ = observe_stream(stream, path)
             if observed != expected:
                 raise Problem("file_changed", "기록할 파일의 식별이나 내용이 달라졌습니다.", 3)
-            yield
+            yield stream
             if observe_stream(stream, path)[0] != observed:
                 raise Problem("file_changed", "기록 저장 중 파일 관측이 달라졌습니다. 실제 상태를 재확인해 주세요.", 3)
     except OSError as error:
